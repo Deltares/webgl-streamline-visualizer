@@ -5,8 +5,11 @@ precision highp int;
 uniform highp sampler2D u_velocity_values;
 #ifdef GEOGRAPHIC
 #include sample_velocity;
+#include sample_curvilinear;
+#include sample_field;
 #include spawn_table;
 uniform VelocityGrid u_velocity_grid;
+#include streamline_field;
 uniform highp sampler2D u_spawn_table;
 uniform ivec2 u_spawn_table_size;
 #else
@@ -25,7 +28,7 @@ void main() {
         vec2 p, v;
         if (!lookup_spawn_table(u_spawn_table,u_spawn_table_size,uv,p,weight)
             || abs(p.y)>VELOCITY_MERCATOR_MAX_LATITUDE
-            || !sample_velocity(u_velocity_values,u_velocity_grid,p,v)) continue;
+            || !sample_streamline(p,v)) continue;
 #else
         vec4 raw = planar_velocity(u_velocity_values,uv);
         if (raw.a == 0.0) continue;

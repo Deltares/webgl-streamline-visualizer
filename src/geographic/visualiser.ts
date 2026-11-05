@@ -1,3 +1,5 @@
+import { CurvilinearLookupBuilder } from './curvilinear-lookup'
+import { isMultiGridField, VelocityFieldTextures, type StreamlineVelocityField } from './velocity-field'
 import { blendCanvas, blendTransparentCanvas } from '../render/canvas-blend'
 import { resizeTrailTexture, trailSize, validateMaxDisplacement, validateTrailScale } from '../render/fade'
 import { clampFrameDt } from '../utils/frame-time'
@@ -45,7 +47,7 @@ import {
 import {
   RegularVelocityChunk,
   resolveVelocityFieldMetadata,
-  type GeographicVelocityField,
+  setVelocityGridUniforms,
   type VelocityFieldMetadata
 } from './regular-velocity-chunk'
 import { SpawnPyramid, setSpawnProjection } from './spawn-pyramid'
@@ -140,9 +142,10 @@ export class GeographicStreamlineVisualiser {
   private colormapTexture: WebGLTexture | null = null
   private speedCurve: SpeedCurve | null = null
 
-  private field: GeographicVelocityField | null = null
+  private field: StreamlineVelocityField | null = null
   private fieldMeta: VelocityFieldMetadata | null = null
   private meshBounds: MercatorBounds | null = null
+  private fieldTextures: VelocityFieldTextures | null = null
   private velocityTexture: WebGLTexture | null = null
   private ownsVelocityTexture = false
   private dtMin = Infinity
@@ -204,7 +207,7 @@ export class GeographicStreamlineVisualiser {
   }
 
   /** The velocity field, or null if none has been set. */
-  get velocityField(): GeographicVelocityField | null {
+  get velocityField(): StreamlineVelocityField | null {
     return this.field
   }
 
@@ -228,12 +231,19 @@ export class GeographicStreamlineVisualiser {
       programFade.link(),
       compositeCachedProgram.link(),
       spawnPyramid.initialise(),
-      perimeterTree.initialise()
+      perimeterTree.initialise(),
+      CurvilinearLookupBuilder.create(gl)
     ])
+    const lookup = results[5]
+    if (lookup.status === 'fulfilled') {
+      this.fieldTextures = new VelocityFieldTextures(gl, lookup.value)
+    }
     const rejected = results.find(
       (result): result is PromiseRejectedResult => result.status === 'rejected'
     )
     if (rejected || this.isDestroyed) {
+      this.fieldTextures?.destruct()
+      this.fieldTextures = null
       density?.destruct()
       programFade.destruct()
       compositeCachedProgram.destruct()
@@ -325,6 +335,8 @@ export class GeographicStreamlineVisualiser {
     this.particleTexture = null
     this.spriteTexture = null
     this.colormapTexture = null
+    this.fieldTextures?.destruct()
+    this.fieldTextures = null
     this.velocityTexture = null
     this.ownsVelocityTexture = false
     this.field = null
@@ -397,14 +409,47 @@ export class GeographicStreamlineVisualiser {
    *   trails; when false, particles move on in the new field.
    */
   setVelocityField(
-    field: GeographicVelocityField,
+    field: StreamlineVelocityField,
     doResetParticles: boolean
   ): void {
     if (!this.isInitialised) {
       throw new Error('Cannot set velocity field for uninitialised visualiser.')
     }
-    const metadata = resolveVelocityFieldMetadata(field)
-    const bounds = mercatorBoundsOf(metadata)
+    const textures = this.fieldTextures!
+    const multi = isMultiGridField(field)
+    const bounds = mercatorBoundsOf(field)
+    let metadata: VelocityFieldMetadata
+    if (multi) {
+      textures.setField(field)
+      // Perimeter passes use a rectangular envelope. Sample the actual
+      // fields at the envelope edges, including any gaps between grids.
+      const world = 2 * Math.PI * 6378137
+      const dx = (bounds.east - bounds.west) * world
+      const dy = (bounds.north - bounds.south) * world
+      const grid = {
+        crs: 'EPSG:3857' as const, nx: 1, ny: 1, dx, dy,
+        x0: (bounds.west - 0.5) * world + dx / 2,
+        y0: (0.5 - bounds.north) * world + dy / 2
+      }
+      const wraps = dx >= world * (1 - 1e-6)
+      metadata = {
+        grid, wraps, maxVelocity: field.maxVelocity(),
+        setUniforms(program, name) {
+          setVelocityGridUniforms(program, name, grid, wraps, { type: 'float' })
+          // Units 0–5 are reserved for the regular field and render passes.
+          textures.bind(program, 6)
+        }
+      }
+    } else {
+      const regular = resolveVelocityFieldMetadata(field)
+      metadata = {
+        ...regular,
+        setUniforms(program, name) {
+          regular.setUniforms(program, name)
+          program.gl.uniform1i(program.getUniformLocation('u_field_count'), 0)
+        }
+      }
+    }
     const domainChanged =
       bounds.west !== this.meshBounds?.west ||
       bounds.east !== this.meshBounds?.east ||
@@ -414,8 +459,9 @@ export class GeographicStreamlineVisualiser {
     const previous = this.ownsVelocityTexture ? this.velocityTexture : null
     const texture = field instanceof RegularVelocityChunk
       ? field.createTexture(this.gl, previous)
-      : field.texture
+      : multi ? textures.firstTexture : field.texture
     if (previous && previous !== texture) this.gl.deleteTexture(previous)
+    if (!multi) textures.clear()
     this.velocityTexture = texture
     this.ownsVelocityTexture = field instanceof RegularVelocityChunk
     this.field = field
@@ -612,6 +658,7 @@ export class GeographicStreamlineVisualiser {
     this.isCameraMoving = false
 
     this.prepareRenderState()
+    this.fieldTextures?.prepare()
     this.updateSpawnData(programs)
     this.prepareParticles(dt)
     const clampedDt = clampFrameDt(dt, this._options.maxDt)

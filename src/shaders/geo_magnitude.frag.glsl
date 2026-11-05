@@ -4,10 +4,14 @@ precision highp int;
 
 #include is_missing_velocity;
 #include sample_velocity;
+#include sample_curvilinear;
+#include sample_field;
 
 uniform sampler2D u_colormap_texture;
 uniform highp sampler2D u_velocity_values;
+#define COARSE_FIELD
 uniform VelocityGrid u_velocity_grid;
+#include streamline_field;
 
 uniform float u_colormap_start;
 uniform float u_colormap_end;
@@ -27,7 +31,7 @@ void main() {
         return;
     }
     vec2 velocity;
-    if (!sample_velocity(u_velocity_values, u_velocity_grid, lonlat, velocity)) {
+    if (!sample_streamline(lonlat, velocity)) {
         discard;
     }
     float speed = length(velocity);

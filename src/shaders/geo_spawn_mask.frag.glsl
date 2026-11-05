@@ -4,10 +4,13 @@ precision highp int;
 
 #include is_missing_velocity;
 #include sample_velocity;
+#include sample_curvilinear;
+#include sample_field;
 #include spawn_table;
 
 uniform highp sampler2D u_velocity_values;
 uniform VelocityGrid u_velocity_grid;
+#include streamline_field;
 uniform highp sampler2D u_spawn_table;
 uniform ivec2 u_spawn_table_size;
 uniform int u_pyramid_size;
@@ -42,7 +45,7 @@ void main() {
                 continue;
             }
             vec2 velocity;
-            if (sample_velocity(u_velocity_values, u_velocity_grid, position, velocity) &&
+            if (sample_streamline(position, velocity) &&
                 dot(velocity, velocity) > 0.0) {
                 max_acceptance = max(max_acceptance, min(acceptance, 1.0));
                 if (max_acceptance >= 1.0) break;

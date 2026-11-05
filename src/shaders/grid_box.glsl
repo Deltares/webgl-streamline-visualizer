@@ -24,6 +24,11 @@ vec2 box_uv(VelocityGrid grid, vec2 p) {
 }
 
 vec2 box_velocity(highp sampler2D values, VelocityGrid grid, vec2 uv) {
+    if (u_field_count > 0) {
+        vec2 velocity;
+        if (!sample_streamline(box_lonlat(grid, uv), velocity)) return vec2(0.0);
+        return velocity;
+    }
     if (grid.spacing.y < 0.0) uv.y = 1.0-uv.y;
     ivec2 cell = clamp(ivec2(uv*vec2(grid.size)),ivec2(0),grid.size-1);
     vec2 v;
