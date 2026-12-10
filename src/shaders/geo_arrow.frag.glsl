@@ -50,14 +50,20 @@ void main() {
         // Rounded shaft extending from tail into the base of the arrowhead so
         // there is no seam where they meet.
         float r = v_stroke_half_width;
-        float shaft_start = min(y_tail + r, y_base);
-        float shaft_end = min(y_base + 0.5 * r, y_tip - r);
+        bool has_head = v_head_length > 1e-4 && v_head_half_width > 1e-4;
+        float shaft_start = min(y_tail + r, has_head ? y_base : 0.0);
+        float shaft_end = has_head
+            ? min(y_base + 0.5 * r, y_tip - r)
+            : max(y_tip - r, shaft_start);
         float d_shaft = sd_segment(v_local_px, vec2(0.0, shaft_start), vec2(0.0, shaft_end)) - r;
 
-        vec2 p_tri = vec2(v_local_px.x, y_tip - v_local_px.y);
-        float d_head = sd_triangle_isosceles(p_tri, vec2(v_head_half_width, v_head_length));
-
-        d = min(d_shaft, d_head);
+        if (has_head) {
+            vec2 p_tri = vec2(v_local_px.x, y_tip - v_local_px.y);
+            float d_head = sd_triangle_isosceles(p_tri, vec2(v_head_half_width, v_head_length));
+            d = min(d_shaft, d_head);
+        } else {
+            d = d_shaft;
+        }
     }
 
     // Smooth 1.5-device-pixel anti-aliasing edge.

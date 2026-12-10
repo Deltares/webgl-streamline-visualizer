@@ -98,9 +98,15 @@ export class GeographicArrowLayer implements CustomLayerInterface {
     this._visualiser = visualiser
     this.isViewStale = true
 
-    this.initialisation = visualiser.initialise(this.colormap).then(() => {
+    const initialColormap = this.colormap
+    this.initialisation = visualiser.initialise(initialColormap).then(() => {
       // The layer may have been removed while initialising.
       if (this._visualiser !== visualiser) return
+      // Replay any options or colormap updates received before initialise() resolved.
+      visualiser.setOptions(this.arrowOptions)
+      if (this.colormap && this.colormap !== initialColormap) {
+        visualiser.setColorMap(this.colormap)
+      }
       if (this.field) visualiser.setVelocityField(this.field)
       map.triggerRepaint()
     })
@@ -112,6 +118,7 @@ export class GeographicArrowLayer implements CustomLayerInterface {
   onRemove(): void {
     this._visualiser?.destruct()
     this._visualiser = null
+    this.initialisation = null
     this.map = null
     this.previousMatrix = null
     this.previousTransition = Number.NaN
@@ -156,10 +163,12 @@ export class GeographicArrowLayer implements CustomLayerInterface {
   /** Updates arrow styling options synchronously and triggers a map repaint. */
   setOptions(options: Partial<GeographicArrowOptions>): void {
     this.arrowOptions = { ...this.arrowOptions, ...options }
-    if (this._visualiser?.isInitialised) {
+    if (options.spacingPx !== undefined) this.isViewStale = true
+    if (this._visualiser) {
       this._visualiser.setOptions(options)
-      if (options.spacingPx !== undefined) this.isViewStale = true
-      this.map?.triggerRepaint()
+      if (this._visualiser.isInitialised) {
+        this.map?.triggerRepaint()
+      }
     }
   }
 
@@ -242,7 +251,7 @@ export class GeographicArrowLayer implements CustomLayerInterface {
     const left = map.unproject([cx - 0.5, cy])
     const right = map.unproject([cx + 0.5, cy])
     const metresPerCssPixel = left.distanceTo(right)
-    if (metresPerCssPixel > 0) {
+    if (Number.isFinite(metresPerCssPixel) && metresPerCssPixel > 0) {
       this.metresPerPixel = metresPerCssPixel / this.pixelRatio
     }
 
@@ -366,7 +375,14 @@ export function computeVisibleMercatorBounds(
   }
 
   if (largestGap < 0.2) {
-    return { west: 0, east: 1, north, south }
+    // Polar views wrap all longitudes; if the pole falls between grid samples,
+    // extend north/south to the Mercator boundary so arrows around the pole are kept.
+    return {
+      west: 0,
+      east: 1,
+      north: minY < 0.2 ? 0 : north,
+      south: maxY > 0.8 ? 1 : south
+    }
   }
 
   const arcSpan = 1 - largestGap

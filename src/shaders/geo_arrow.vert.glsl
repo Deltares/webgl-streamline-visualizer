@@ -121,7 +121,7 @@ void main() {
 #endif
 
     vec2 ndc = centre.xy / centre.w;
-    float max_half_extent = 0.5 * max(u_max_length, u_stroke_width * 2.0) + u_halo_width + 4.0;
+    float max_half_extent = 0.75 * max(u_max_length, u_stroke_width * 2.0) + u_halo_width + 4.0;
     vec2 ndc_margin = (max_half_extent * 2.0) / u_viewport_size;
     if (any(greaterThan(abs(ndc), vec2(1.0) + ndc_margin))) {
         emit_degenerate();
@@ -205,15 +205,28 @@ void main() {
 
         float speed_span = max(u_max_speed - u_min_speed, 1e-6);
         float speed_t = clamp((speed - u_min_speed) / speed_span, 0.0, 1.0);
-        float curved_t = (u_speed_exponent == 1.0)
+        float curved_t = (speed_t <= 0.0 || u_speed_exponent == 1.0)
             ? speed_t
             : pow(speed_t, u_speed_exponent);
 
         float length_scale = mix(0.4, 1.0, fade);
         float arrow_length = mix(u_min_length, u_max_length, curved_t) * length_scale;
+        if (arrow_length <= 0.001) {
+            emit_degenerate();
+            return;
+        }
         float stroke_half = 0.5 * u_stroke_width;
-        float head_length = clamp(arrow_length * u_head_scale, u_stroke_width * 1.8, arrow_length * 0.65);
-        float head_half_width = max(head_length * 0.55, u_stroke_width * 1.15);
+        float head_length = 0.0;
+        float head_half_width = 0.0;
+        if (u_head_scale > 0.0) {
+            // Avoid clamp(x, minVal, maxVal) where minVal could exceed maxVal
+            // on short fading-in arrows (undefined in GLSL ES 3.00).
+            head_length = min(
+                max(arrow_length * u_head_scale, u_stroke_width * 1.5),
+                arrow_length * 0.65
+            );
+            head_half_width = max(head_length * 0.55, u_stroke_width * 1.15);
+        }
 
         v_length = arrow_length;
         v_stroke_half_width = stroke_half;

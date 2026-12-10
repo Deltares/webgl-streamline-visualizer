@@ -836,3 +836,131 @@ test('GeographicArrowLayer has no idle repaint loop and repaints on updates with
   layer.onRemove()
   expect(layer.visualiser).toBeNull()
 })
+
+test('handles headScale=0, speed===minSpeed with fractional speedExponent, and early fade-in without NaN', async () => {
+  const gl = createContext()
+  const visualiser = await createVisualiser(gl, {
+    spacingPx: 128,
+    minLengthPx: 10,
+    maxLengthPx: 28,
+    strokeWidthPx: 2,
+    headScale: 0,
+    minSpeed: 2,
+    maxSpeed: 20,
+    speedExponent: 0.65,
+    color: '#ffffff'
+  })
+
+  // Exact speed === minSpeed with fractional speedExponent and headScale === 0:
+  // must draw a clean shaft stick without pow(0, 0.65) or triangle 0/0 NaN.
+  visualiser.setVelocityField(globalField(() => [2, 0]))
+  const stickPixels = renderOnce(gl, visualiser, {
+    shaderData: mercatorShaderData,
+    projectionData: makeProjection(worldMatrix),
+    zoom: 0,
+    pixelRatio: 1,
+    metresPerPixel: 40_075_000 / WIDTH,
+    worldCopies: [0, 0]
+  })
+  const stickStats = regionStats(stickPixels, 118, 118, 138, 138)
+  expect(stickStats.nonZeroCount).toBeGreaterThan(8)
+  expect(stickStats.maxX - stickStats.minX).toBeGreaterThan(
+    stickStats.maxY - stickStats.minY
+  )
+
+  // minLengthPx = 0 at speed === minSpeed emits a degenerate quad cleanly (0 pixels).
+  visualiser.setOptions({ minLengthPx: 0, headScale: 0.35 })
+  const zeroLenPixels = renderOnce(gl, visualiser, {
+    shaderData: mercatorShaderData,
+    projectionData: makeProjection(worldMatrix),
+    zoom: 0,
+    pixelRatio: 1,
+    metresPerPixel: 40_075_000 / WIDTH,
+    worldCopies: [0, 0]
+  })
+  expect(regionStats(zeroLenPixels, 118, 118, 138, 138).nonZeroCount).toBe(0)
+
+  // Early fade-in (fade ≈ 0.05) with minLengthPx = 10, strokeWidthPx = 2:
+  // arrow_length ≈ 4.3px must still render cleanly without inverted clamp bounds.
+  visualiser.setOptions({
+    spacingPx: 64,
+    minLengthPx: 10,
+    maxLengthPx: 28,
+    strokeWidthPx: 2,
+    headScale: 0.35
+  })
+  const fadeInPixels = renderOnce(gl, visualiser, {
+    shaderData: mercatorShaderData,
+    projectionData: makeProjection(worldMatrix),
+    zoom: 0.05,
+    pixelRatio: 1,
+    metresPerPixel: 40_075_000 / WIDTH,
+    worldCopies: [0, 0]
+  })
+  // Odd midpoint at (144, 128) renders faintly (~5% alpha) with bounded extent.
+  const midStats = regionStats(fadeInPixels, 140, 124, 148, 132)
+  expect(midStats.maxAlpha).toBeGreaterThan(0)
+  expect(midStats.maxAlpha).toBeLessThan(40)
+
+  visualiser.destruct()
+})
+
+test('GeographicArrowLayer replays setOptions and setColorMap called before initialise resolves', async () => {
+  const gl = createContext()
+  const triggerRepaint = vi.fn()
+  const mockMap = {
+    triggerRepaint,
+    getZoom: () => 0,
+    getCanvas: () => ({ clientWidth: WIDTH, clientHeight: HEIGHT }),
+    unproject: ([x, y]: [number, number]) => ({
+      lng: (x / WIDTH - 0.5) * 360,
+      lat: (0.5 - y / HEIGHT) * 140,
+      distanceTo: () => 40_075_000 / WIDTH
+    }),
+    project: ({ lng, lat }: { lng: number; lat: number }) => ({
+      x: (lng / 360 + 0.5) * WIDTH,
+      y: (0.5 - lat / 140) * HEIGHT
+    })
+  } as unknown as MapLibreMap
+
+  const layer = new GeographicArrowLayer('early-updates', {
+    colormap: createColormap(20),
+    arrowOptions: { spacingPx: 128, minLengthPx: 24, maxLengthPx: 24 }
+  })
+
+  // Start onAdd without awaiting initialise(), then immediately call setOptions and setColorMap.
+  layer.onAdd(mockMap, gl)
+  layer.setOptions({ opacity: 0.5, haloWidthPx: 2 })
+  const greenColormap = new Colormap(
+    [0, 10],
+    [
+      { r: 0, g: 255, b: 0 },
+      { r: 0, g: 255, b: 0 }
+    ]
+  )
+  layer.setColorMap(greenColormap)
+  layer.setVelocityField(globalField(() => [10, 0]))
+
+  await layer.waitForInitialisation()
+  await layer.visualiser!.prepareProjection(mercatorShaderData)
+
+  expect(layer.visualiser!.options.opacity).toBe(0.5)
+  expect(layer.visualiser!.options.haloWidthPx).toBe(2)
+
+  // Verify the updated green colormap actually took effect on render.
+  gl.clearColor(0, 0, 0, 0)
+  gl.clear(gl.COLOR_BUFFER_BIT)
+  layer.render(gl, {
+    shaderData: mercatorShaderData,
+    defaultProjectionData: makeProjection(worldMatrix)
+  } as unknown as CustomRenderMethodInput)
+  // Verify both the updated green colormap and opacity (0.5) took effect on render.
+  const center = pixelAt(readPixels(gl), 128, 128)
+  expect(center[1]).toBeGreaterThan(100)
+  expect(center[0]).toBeLessThan(10)
+  expect(center[2]).toBeLessThan(10)
+  expect(center[3]).toBeGreaterThan(110)
+  expect(center[3]).toBeLessThan(190)
+
+  layer.onRemove()
+})
