@@ -9,7 +9,7 @@ const float SAMPLE_VELOCITY_PI = 3.14159265358979;
 const float MERCATOR_RADIUS = 6378137.0;
 // Latitude limit of Web Mercator, in radians (85.05112878 degrees).
 const float VELOCITY_MERCATOR_MAX_LATITUDE = 1.4844222297;
-// Float values below this are missing (the uploaded sentinel is -3e38).
+// Default float missing threshold (the uploaded sentinel is -3e38).
 const float MISSING_FLOAT_THRESHOLD = -1.0e38;
 
 const int VELOCITY_CRS_LONLAT = 0;
@@ -31,6 +31,8 @@ struct VelocityGrid {
     // VELOCITY_ENCODING_RG8 or VELOCITY_ENCODING_FLOAT.
     int encoding;
     // For RG8: (u scale, u offset, v scale, v offset) per normalised value.
+    // For float: decode.x is the missing threshold (values strictly below it
+    // are missing, alongside NaN and Inf).
     vec4 decode;
 };
 
@@ -73,7 +75,17 @@ bool fetch_velocity(sampler2D values, VelocityGrid grid, ivec2 cell, out vec2 ve
         if (is_missing_velocity(raw)) return false;
         velocity = raw.rg * grid.decode.xz + grid.decode.yw;
     } else {
-        if (raw.r < MISSING_FLOAT_THRESHOLD || raw.g < MISSING_FLOAT_THRESHOLD) return false;
+        float threshold = grid.decode.x;
+        if (
+            raw.r < threshold ||
+            raw.g < threshold ||
+            isnan(raw.r) ||
+            isnan(raw.g) ||
+            isinf(raw.r) ||
+            isinf(raw.g)
+        ) {
+            return false;
+        }
         velocity = raw.rg;
     }
     return true;
