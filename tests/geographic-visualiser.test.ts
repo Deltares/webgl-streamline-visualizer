@@ -37,6 +37,7 @@ import {
   StreamlineVisualiser,
   type StreamlineVisualiserOptions
 } from '@/visualiser'
+import { assertMagnitudeColoredParticleBlending } from './utils'
 
 const EARTH_RADIUS = 6371008.8
 const WIDTH = 256
@@ -72,6 +73,7 @@ interface VisualiserInternals {
   programs: { get(data: ProjectionShaderData): GeographicPrograms | null }
   propagate(programs: GeographicPrograms, dt: number): void
   drawParticles(programs: GeographicPrograms, isSprite: boolean): void
+  drawComposite(programs: GeographicPrograms): void
 }
 
 interface ScreenVisualiserInternals {
@@ -1391,4 +1393,41 @@ test('VelocityTextureField handles omitted maxVelocity and maxVelocity = 0', asy
 
   visualiser.destruct()
   gl.deleteTexture(texture)
+})
+
+test('MagnitudeColoredParticles blends without double-premultiplication and respects particleOverlayOpacity', async () => {
+  const gl = createContext()
+  const visualiser = await createVisualiser(
+    gl,
+    16,
+    createOptions({
+      style: StreamlineStyle.MagnitudeColoredParticles
+    }),
+    createColormap(20)
+  )
+  visualiser.setVelocityField(globalField(() => [20, 0]), true)
+  visualiser.setView(worldView(5000))
+
+  const internals = visualiser as unknown as VisualiserInternals
+  const programs = internals.programs.get(mercatorShaderData)
+  if (!programs) throw new Error('Programs are not ready.')
+  if (!internals.fadeRenderer) throw new Error('Fade renderer not initialised.')
+
+  // Fill the trail texture with a half-faded alpha (128/255).
+  gl.bindFramebuffer(gl.FRAMEBUFFER, internals.fadeRenderer.framebuffer)
+  gl.clearColor(1, 1, 1, 128 / 255)
+  gl.clear(gl.COLOR_BUFFER_BIT)
+  gl.bindFramebuffer(gl.FRAMEBUFFER, null)
+
+  await assertMagnitudeColoredParticleBlending({
+    gl,
+    width: WIDTH,
+    height: HEIGHT,
+    drawComposite: () => internals.drawComposite(programs),
+    setOpacity: particleOverlayOpacity =>
+      visualiser.updateOptions({ particleOverlayOpacity })
+  })
+
+  expect(gl.getError()).toBe(gl.NO_ERROR)
+  visualiser.destruct()
 })

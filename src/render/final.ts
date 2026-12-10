@@ -157,8 +157,7 @@ export class FinalRenderer {
     // of the StreamlineStyle enum.
     gl.uniform1i(this.program.getUniformLocation('u_style'), this.style)
 
-    // Uniform to control the opacity of the particle overlay (used by
-    // LightParticlesOnMagnitude and DarkParticlesOnMagnitude styles).
+    // Uniform to control the opacity of the particle overlay.
     gl.uniform1f(
       this.program.getUniformLocation('u_particle_opacity'),
       this.particleOverlayOpacity

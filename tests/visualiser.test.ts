@@ -3,7 +3,11 @@ import { StreamlineStyle } from '@/render'
 import { Colormap } from '@/utils/colormap'
 import { VelocityImage } from '@/utils/velocity-image'
 import { StreamlineVisualiser } from '@/visualiser'
-import { createWebGl2Context, readTexture } from './utils'
+import {
+  assertMagnitudeColoredParticleBlending,
+  createWebGl2Context,
+  readTexture
+} from './utils'
 
 interface VisualiserInternals {
   trailTexture: WebGLTexture
@@ -195,4 +199,47 @@ test('destruct deletes all textures and framebuffers', async () => {
 
   for (const texture of textures) expect(gl.isTexture(texture)).toBe(false)
   expect(gl.isFramebuffer(framebuffer)).toBe(false)
+})
+
+test('MagnitudeColoredParticles blends without double-premultiplication and respects particleOverlayOpacity', async () => {
+  const gl = createWebGl2Context()
+  const visualiser = new StreamlineVisualiser(gl, 16, 16, 16, {
+    style: StreamlineStyle.MagnitudeColoredParticles,
+    particleSize: 2,
+    speedFactor: 0.1,
+    fadeAmountPerSecond: 1,
+    maxDisplacement: 1,
+    maxAge: 2
+  })
+  const colormap = new Colormap(
+    [0, 1],
+    [
+      { r: 0, g: 0, b: 255 },
+      { r: 255, g: 0, b: 0 }
+    ]
+  )
+  await visualiser.initialise(colormap)
+  const velocityImage = VelocityImage.fromComponents(
+    new Float32Array(16 * 16).fill(1),
+    new Float32Array(16 * 16),
+    16,
+    16
+  )
+  visualiser.setVelocityImage(velocityImage, true)
+  visualiser.start()
+
+  const internals = visualiser as unknown as VisualiserInternals
+  fillTrailTexture(gl, internals, [1, 1, 1, 128 / 255])
+
+  await assertMagnitudeColoredParticleBlending({
+    gl,
+    width: 16,
+    height: 16,
+    drawComposite: () => visualiser.renderCopy(),
+    setOpacity: particleOverlayOpacity =>
+      visualiser.updateOptions({ particleOverlayOpacity })
+  })
+
+  expect(gl.getError()).toBe(gl.NO_ERROR)
+  visualiser.destruct()
 })
