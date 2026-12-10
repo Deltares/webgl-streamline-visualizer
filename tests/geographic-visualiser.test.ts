@@ -1,96 +1,93 @@
-import { expect, test, vi } from 'vitest'
-import type { CustomRenderMethodInput, Map as MapLibreMap } from 'maplibre-gl'
+import { expect, test, vi } from "vite-plus/test";
+import type { CustomRenderMethodInput, Map as MapLibreMap } from "maplibre-gl";
 import {
   NORTH_POLE_Y,
   SOUTH_POLE_Y,
   mercatorBoundsOf,
-  createDomainMeshData
-} from '@/geographic/domain-mesh'
+  createDomainMeshData,
+} from "@/geographic/domain-mesh";
 import {
   GeographicStreamlineLayer,
   buildSpawnTable,
   countCopiesOnScreen,
-  visibleWorldCopies
-} from '@/geographic/layer'
+  visibleWorldCopies,
+} from "@/geographic/layer";
 import type {
   GeographicPrograms,
   ProjectionShaderData,
-  ProjectionUniformData
-} from '@/geographic/programs'
+  ProjectionUniformData,
+} from "@/geographic/programs";
 import {
   MISSING_FLOAT_SENTINEL,
   RegularVelocityChunk,
   type RegularGrid,
-  type VelocityTextureField
-} from '@/geographic/regular-velocity-chunk'
+  type VelocityTextureField,
+} from "@/geographic/regular-velocity-chunk";
 import {
   GeographicStreamlineVisualiser,
   type GeographicView,
-  type SpawnTable
-} from '@/geographic/visualiser'
-import { StreamlineStyle } from '@/render'
-import type { ParticleRenderer } from '@/render/particles'
-import type { ParticleBuffers } from '@/render/propagator'
-import { Colormap } from '@/utils/colormap'
-import { TrailParticleShape } from '@/utils/particle-texture'
-import {
-  StreamlineVisualiser,
-  type StreamlineVisualiserOptions
-} from '@/visualiser'
-import { assertMagnitudeColoredParticleBlending } from './utils'
+  type SpawnTable,
+} from "@/geographic/visualiser";
+import { StreamlineStyle } from "@/render";
+import type { ParticleRenderer } from "@/render/particles";
+import type { ParticleBuffers } from "@/render/propagator";
+import { Colormap } from "@/utils/colormap";
+import { TrailParticleShape } from "@/utils/particle-texture";
+import { StreamlineVisualiser, type StreamlineVisualiserOptions } from "@/visualiser";
+import { assertMagnitudeColoredParticleBlending } from "./utils";
 
-const EARTH_RADIUS = 6371008.8
-const WIDTH = 256
-const HEIGHT = 256
+const EARTH_RADIUS = 6371008.8;
+const WIDTH = 256;
+const HEIGHT = 256;
 
 // MapLibre's Mercator prelude, as `CustomRenderMethodInput.shaderData` gives it.
 const mercatorShaderData: ProjectionShaderData = {
-  variantName: 'mercator',
+  variantName: "mercator",
   vertexShaderPrelude: `const float PI = 3.141592653589793;
 uniform mat4 u_projection_matrix;
 vec4 projectTile(vec2 p) {vec4 result=u_projection_matrix*vec4(p,0.0,1.0);return result;}
 vec4 projectTile(vec2 p,vec2 rawPos) {vec4 result=u_projection_matrix*vec4(p,0.0,1.0);if (rawPos.y <-32767.5 || rawPos.y > 32766.5) {result.z=-10000000.0;}return result;}`,
-  define: '#define PROJECTION_MERCATOR'
-}
+  define: "#define PROJECTION_MERCATOR",
+};
 
 // The whole Mercator world fills the viewport: x 0..1 → clip -1..1, and y 0..1
 // (north to south) → clip 1..-1. Column-major.
-const worldMatrix = [2, 0, 0, 0, 0, -2, 0, 0, 0, 0, 1, 0, -1, 1, 0, 1]
+const worldMatrix = [2, 0, 0, 0, 0, -2, 0, 0, 0, 0, 1, 0, -1, 1, 0, 1];
 const worldProjection: ProjectionUniformData = {
   mainMatrix: worldMatrix,
   fallbackMatrix: worldMatrix,
   tileMercatorCoords: [0, 0, 1, 1],
   clippingPlane: [0, 0, 0, 0],
-  projectionTransition: 0
-}
+  projectionTransition: 0,
+};
 
 interface VisualiserInternals {
-  outputBuffers: ParticleBuffers
-  velocityTexture: WebGLTexture | null
-  meshVertexArray: WebGLVertexArrayObject | null
-  fadeRenderer: { framebuffer: WebGLFramebuffer } | null
-  dtMin: number
-  programs: { get(data: ProjectionShaderData): GeographicPrograms | null }
-  propagate(programs: GeographicPrograms, dt: number): void
-  drawParticles(programs: GeographicPrograms, isSprite: boolean): void
-  drawComposite(programs: GeographicPrograms): void
+  outputBuffers: ParticleBuffers;
+  velocityTexture: WebGLTexture | null;
+  meshVertexArray: WebGLVertexArrayObject | null;
+  fadeRenderer: { framebuffer: WebGLFramebuffer } | null;
+  dtMin: number;
+  programs: { get(data: ProjectionShaderData): GeographicPrograms | null };
+  propagate(programs: GeographicPrograms, dt: number): void;
+  drawParticles(programs: GeographicPrograms, isSprite: boolean): void;
+  drawComposite(programs: GeographicPrograms): void;
 }
 
 interface ScreenVisualiserInternals {
-  particlePropagator: { buffers: ParticleBuffers }
-  particleRenderer: ParticleRenderer
-  spriteRenderer: ParticleRenderer
+  particlePropagator: { buffers: ParticleBuffers };
+  particleRenderer: ParticleRenderer;
+  spriteRenderer: ParticleRenderer;
 }
 
 function createContext(): WebGL2RenderingContext {
-  const canvas = new OffscreenCanvas(WIDTH, HEIGHT)
-  const gl = canvas.getContext('webgl2', { premultipliedAlpha: false })
-  if (!gl) throw new Error('Failed to create WebGL2 context.')
-  return gl
+  const canvas = new OffscreenCanvas(WIDTH, HEIGHT);
+  const gl = canvas.getContext("webgl2", { premultipliedAlpha: false });
+  if (!gl) throw new Error("Failed to create WebGL2 context.");
+  return gl;
 }
 
 function createOptions(
-  overrides: Partial<StreamlineVisualiserOptions> = {}
+  overrides: Partial<StreamlineVisualiserOptions> = {},
 ): StreamlineVisualiserOptions {
   return {
     style: StreamlineStyle.LightParticlesOnMagnitude,
@@ -100,8 +97,8 @@ function createOptions(
     maxDisplacement: 1,
     maxAge: 2,
     speedExponent: 1,
-    ...overrides
-  }
+    ...overrides,
+  };
 }
 
 function createColormap(end = 20): Colormap {
@@ -109,37 +106,37 @@ function createColormap(end = 20): Colormap {
     [0, end],
     [
       { r: 0, g: 0, b: 255 },
-      { r: 255, g: 0, b: 0 }
-    ]
-  )
+      { r: 255, g: 0, b: 0 },
+    ],
+  );
 }
 
 /** A global 1° grid with velocities from a function of lon and lat in degrees. */
 function globalField(
   f: (lon: number, lat: number) => [number, number],
-  spacing = 1
+  spacing = 1,
 ): RegularVelocityChunk {
-  const nx = Math.round(360 / spacing)
-  const ny = Math.round(180 / spacing) + 1
+  const nx = Math.round(360 / spacing);
+  const ny = Math.round(180 / spacing) + 1;
   const grid: RegularGrid = {
-    crs: 'EPSG:4326',
+    crs: "EPSG:4326",
     nx,
     ny,
     x0: -180 + spacing / 2,
     y0: 90,
     dx: spacing,
-    dy: -spacing
-  }
-  const u = new Float32Array(nx * ny)
-  const v = new Float32Array(nx * ny)
+    dy: -spacing,
+  };
+  const u = new Float32Array(nx * ny);
+  const v = new Float32Array(nx * ny);
   for (let row = 0; row < ny; row++) {
     for (let column = 0; column < nx; column++) {
-      const [ui, vi] = f(grid.x0 + column * spacing, grid.y0 - row * spacing)
-      u[row * nx + column] = ui
-      v[row * nx + column] = vi
+      const [ui, vi] = f(grid.x0 + column * spacing, grid.y0 - row * spacing);
+      u[row * nx + column] = ui;
+      v[row * nx + column] = vi;
     }
   }
-  return RegularVelocityChunk.fromComponents(grid, u, v)
+  return RegularVelocityChunk.fromComponents(grid, u, v);
 }
 
 /**
@@ -147,25 +144,20 @@ function globalField(
  * y range, such as {@link worldProjection}.
  */
 function worldSpawnTable(size = 16, west = 0, east = 1): SpawnTable {
-  const data = new Float32Array(4 * size * size)
+  const data = new Float32Array(4 * size * size);
   for (let row = 0; row < size; row++) {
     for (let column = 0; column < size; column++) {
-      const x = west + ((east - west) * (column + 0.5)) / size
-      const y = (row + 0.5) / size
-      const lon = (x - 0.5) * 2 * Math.PI
-      const lat = Math.atan(Math.sinh(Math.PI * (1 - 2 * y)))
+      const x = west + ((east - west) * (column + 0.5)) / size;
+      const y = (row + 0.5) / size;
+      const lon = (x - 0.5) * 2 * Math.PI;
+      const lat = Math.atan(Math.sinh(Math.PI * (1 - 2 * y)));
       data.set(
-        [
-          Math.cos(lat) * Math.cos(lon),
-          Math.cos(lat) * Math.sin(lon),
-          Math.sin(lat),
-          1
-        ],
-        4 * (row * size + column)
-      )
+        [Math.cos(lat) * Math.cos(lon), Math.cos(lat) * Math.sin(lon), Math.sin(lat), 1],
+        4 * (row * size + column),
+      );
     }
   }
-  return { width: size, height: size, data }
+  return { width: size, height: size, data };
 }
 
 function worldView(metresPerPixel: number, cameraChanged = false): GeographicView {
@@ -175,522 +167,499 @@ function worldView(metresPerPixel: number, cameraChanged = false): GeographicVie
     metresPerPixel,
     spawnTable: worldSpawnTable(),
     worldCopies: [0, 0],
-    cameraChanged
-  }
+    cameraChanged,
+  };
 }
 
 async function createVisualiser(
   gl: WebGL2RenderingContext,
   numParticles: number,
   options: StreamlineVisualiserOptions,
-  colormap: Colormap
+  colormap: Colormap,
 ): Promise<GeographicStreamlineVisualiser> {
-  const visualiser = new GeographicStreamlineVisualiser(
-    gl,
-    WIDTH,
-    HEIGHT,
-    numParticles,
-    options
-  )
-  await visualiser.initialise(colormap)
-  await visualiser.prepare(mercatorShaderData)
-  return visualiser
+  const visualiser = new GeographicStreamlineVisualiser(gl, WIDTH, HEIGHT, numParticles, options);
+  await visualiser.initialise(colormap);
+  await visualiser.prepare(mercatorShaderData);
+  return visualiser;
 }
 
 function readParticles(
   gl: WebGL2RenderingContext,
   visualiser: GeographicStreamlineVisualiser,
-  numParticles: number
+  numParticles: number,
 ): { data: Float32Array; ages: Float32Array } {
-  const buffers = (visualiser as unknown as VisualiserInternals).outputBuffers
-  const data = new Float32Array(4 * numParticles)
-  const ages = new Float32Array(numParticles)
-  gl.bindBuffer(gl.ARRAY_BUFFER, buffers.data)
-  gl.getBufferSubData(gl.ARRAY_BUFFER, 0, data)
-  gl.bindBuffer(gl.ARRAY_BUFFER, buffers.age)
-  gl.getBufferSubData(gl.ARRAY_BUFFER, 0, ages)
-  gl.bindBuffer(gl.ARRAY_BUFFER, null)
-  return { data, ages }
+  const buffers = (visualiser as unknown as VisualiserInternals).outputBuffers;
+  const data = new Float32Array(4 * numParticles);
+  const ages = new Float32Array(numParticles);
+  gl.bindBuffer(gl.ARRAY_BUFFER, buffers.data);
+  gl.getBufferSubData(gl.ARRAY_BUFFER, 0, data);
+  gl.bindBuffer(gl.ARRAY_BUFFER, buffers.age);
+  gl.getBufferSubData(gl.ARRAY_BUFFER, 0, ages);
+  gl.bindBuffer(gl.ARRAY_BUFFER, null);
+  return { data, ages };
 }
 
 function writeParticles(
   visualiser: GeographicStreamlineVisualiser,
   data: Float32Array,
-  ages: Float32Array
+  ages: Float32Array,
 ): void {
-  const buffers = (visualiser as unknown as VisualiserInternals).outputBuffers
-  buffers.initialise(data, ages)
+  const buffers = (visualiser as unknown as VisualiserInternals).outputBuffers;
+  buffers.initialise(data, ages);
 }
 
 /**
  * Runs propagation steps directly, so that particles are neither drawn nor
  * resampled from the spawn table.
  */
-function propagate(
-  visualiser: GeographicStreamlineVisualiser,
-  dt: number,
-  numSteps: number
-): void {
-  const internals = visualiser as unknown as VisualiserInternals
-  const programs = internals.programs.get(mercatorShaderData)
-  if (!programs) throw new Error('Programs are not ready.')
-  for (let i = 0; i < numSteps; i++) internals.propagate(programs, dt)
+function propagate(visualiser: GeographicStreamlineVisualiser, dt: number, numSteps: number): void {
+  const internals = visualiser as unknown as VisualiserInternals;
+  const programs = internals.programs.get(mercatorShaderData);
+  if (!programs) throw new Error("Programs are not ready.");
+  for (let i = 0; i < numSteps; i++) internals.propagate(programs, dt);
 }
 
 // With speedExponent 1, a speed s moves s · speedFactor clip units per second,
 // and one clip unit is HEIGHT / 2 pixels. This scale makes that s m/s.
-const physicalMetresPerPixel = (speedFactor: number) =>
-  2 / (HEIGHT * speedFactor)
+const physicalMetresPerPixel = (speedFactor: number) => 2 / (HEIGHT * speedFactor);
 
 function wrapAngle(angle: number): number {
-  return angle - 2 * Math.PI * Math.round(angle / (2 * Math.PI))
+  return angle - 2 * Math.PI * Math.round(angle / (2 * Math.PI));
 }
 
-test('advects solid-body rotation exactly along latitude circles', async () => {
-  const gl = createContext()
-  const speed = 100 // m/s at the equator
-  const options = createOptions({ maxAge: 1e9, speedFactor: 0.1 })
+test("advects solid-body rotation exactly along latitude circles", async () => {
+  const gl = createContext();
+  const speed = 100; // m/s at the equator
+  const options = createOptions({ maxAge: 1e9, speedFactor: 0.1 });
   // Never let the visibility test reject a particle.
-  const field = globalField(
-    (_, lat) => [speed * Math.cos((lat * Math.PI) / 180), 0],
-    0.25
-  )
-  const colormap = createColormap()
-  const latitudes = [0, 0.5, -1.0, 1.3, -1.4]
-  const visualiser = await createVisualiser(gl, latitudes.length, options, colormap)
-  visualiser.setVelocityField(field, true)
-  visualiser.setView(worldView(physicalMetresPerPixel(options.speedFactor)))
+  const field = globalField((_, lat) => [speed * Math.cos((lat * Math.PI) / 180), 0], 0.25);
+  const colormap = createColormap();
+  const latitudes = [0, 0.5, -1.0, 1.3, -1.4];
+  const visualiser = await createVisualiser(gl, latitudes.length, options, colormap);
+  visualiser.setVelocityField(field, true);
+  visualiser.setView(worldView(physicalMetresPerPixel(options.speedFactor)));
 
-  const startLongitude = 2.5 // radians, so particles cross the antimeridian
-  const data = new Float32Array(4 * latitudes.length)
+  const startLongitude = 2.5; // radians, so particles cross the antimeridian
+  const data = new Float32Array(4 * latitudes.length);
   latitudes.forEach((lat, i) => {
-    const clipSpeed = speed * Math.cos(lat) * options.speedFactor
-    data.set([startLongitude, lat, clipSpeed, 0], 4 * i)
-  })
-  writeParticles(visualiser, data, new Float32Array(latitudes.length))
+    const clipSpeed = speed * Math.cos(lat) * options.speedFactor;
+    data.set([startLongitude, lat, clipSpeed, 0], 4 * i);
+  });
+  writeParticles(visualiser, data, new Float32Array(latitudes.length));
 
   // 1000 steps of 60 s: 1.5 rad of longitude at the equator, more than the
   // displacement of a particle's lifetime on screen.
-  const dt = 60
-  const numSteps = 1000
-  propagate(visualiser, dt, numSteps)
-  const { data: result } = readParticles(gl, visualiser, latitudes.length)
-  expect(gl.getError()).toBe(gl.NO_ERROR)
+  const dt = 60;
+  const numSteps = 1000;
+  propagate(visualiser, dt, numSteps);
+  const { data: result } = readParticles(gl, visualiser, latitudes.length);
+  expect(gl.getError()).toBe(gl.NO_ERROR);
 
   // Solid-body rotation: every latitude turns by the same angle.
-  const expectedAngle = (speed * dt * numSteps) / EARTH_RADIUS
+  const expectedAngle = (speed * dt * numSteps) / EARTH_RADIUS;
   latitudes.forEach((lat, i) => {
-    const lon = result[4 * i] as number
-    const newLat = result[4 * i + 1] as number
-    expect(Math.abs(newLat - lat), `latitude of particle ${i}`).toBeLessThan(1e-5)
-    const turned = wrapAngle(lon - startLongitude)
+    const lon = result[4 * i] as number;
+    const newLat = result[4 * i + 1] as number;
+    expect(Math.abs(newLat - lat), `latitude of particle ${i}`).toBeLessThan(1e-5);
+    const turned = wrapAngle(lon - startLongitude);
     expect(
       Math.abs(turned - wrapAngle(expectedAngle)) / expectedAngle,
-      `longitude of particle ${i}`
-    ).toBeLessThan(1e-3)
-  })
-  visualiser.destruct()
-})
+      `longitude of particle ${i}`,
+    ).toBeLessThan(1e-3);
+  });
+  visualiser.destruct();
+});
 
-test('crosses the antimeridian and high latitudes without drifting', async () => {
-  const gl = createContext()
-  const speed = 100
-  const options = createOptions({ maxAge: 1e9, speedFactor: 0.1 })
+test("crosses the antimeridian and high latitudes without drifting", async () => {
+  const gl = createContext();
+  const speed = 100;
+  const options = createOptions({ maxAge: 1e9, speedFactor: 0.1 });
   // Rotation about an axis at 180° E, 30° N, so paths cross the antimeridian
   // and reach high latitudes. Particles stay within Mercator's latitudes, so
   // they never reach the poles.
-  const tilt = (60 * Math.PI) / 180
-  const axis = [-Math.sin(tilt), 0, Math.cos(tilt)] as const
+  const tilt = (60 * Math.PI) / 180;
+  const axis = [-Math.sin(tilt), 0, Math.cos(tilt)] as const;
   const velocityAt = (lonRad: number, latRad: number): [number, number] => {
     const x = [
       Math.cos(latRad) * Math.cos(lonRad),
       Math.cos(latRad) * Math.sin(lonRad),
-      Math.sin(latRad)
-    ]
+      Math.sin(latRad),
+    ];
     const v = [
       speed * (axis[1] * x[2]! - axis[2] * x[1]!),
       speed * (axis[2] * x[0]! - axis[0] * x[2]!),
-      speed * (axis[0] * x[1]! - axis[1] * x[0]!)
-    ]
-    const east = [-Math.sin(lonRad), Math.cos(lonRad), 0]
+      speed * (axis[0] * x[1]! - axis[1] * x[0]!),
+    ];
+    const east = [-Math.sin(lonRad), Math.cos(lonRad), 0];
     const north = [
       -Math.sin(latRad) * Math.cos(lonRad),
       -Math.sin(latRad) * Math.sin(lonRad),
-      Math.cos(latRad)
-    ]
-    const dot = (a: number[], b: number[]) =>
-      a[0]! * b[0]! + a[1]! * b[1]! + a[2]! * b[2]!
-    return [dot(v, east), dot(v, north)]
-  }
+      Math.cos(latRad),
+    ];
+    const dot = (a: number[], b: number[]) => a[0]! * b[0]! + a[1]! * b[1]! + a[2]! * b[2]!;
+    return [dot(v, east), dot(v, north)];
+  };
   const field = globalField(
     (lon, lat) => velocityAt((lon * Math.PI) / 180, (lat * Math.PI) / 180),
-    0.25
-  )
+    0.25,
+  );
   // Start points at 50° and 40° from the axis; the first circle reaches 80° N.
   const starts: [number, number][] = [
     [Math.PI, (-20 * Math.PI) / 180],
-    [Math.PI, (-10 * Math.PI) / 180]
-  ]
-  const visualiser = await createVisualiser(
-    gl,
-    starts.length,
-    options,
-    createColormap()
-  )
-  visualiser.setVelocityField(field, true)
-  visualiser.setView(worldView(physicalMetresPerPixel(options.speedFactor)))
+    [Math.PI, (-10 * Math.PI) / 180],
+  ];
+  const visualiser = await createVisualiser(gl, starts.length, options, createColormap());
+  visualiser.setVelocityField(field, true);
+  visualiser.setView(worldView(physicalMetresPerPixel(options.speedFactor)));
 
-  const data = new Float32Array(4 * starts.length)
+  const data = new Float32Array(4 * starts.length);
   starts.forEach(([lon, lat], i) => {
-    const [ve, vn] = velocityAt(lon, lat)
-    data.set([lon, lat, ve * options.speedFactor, vn * options.speedFactor], 4 * i)
-  })
-  writeParticles(visualiser, data, new Float32Array(starts.length))
+    const [ve, vn] = velocityAt(lon, lat);
+    data.set([lon, lat, ve * options.speedFactor, vn * options.speedFactor], 4 * i);
+  });
+  writeParticles(visualiser, data, new Float32Array(starts.length));
 
   const toUnit = ([lon, lat]: [number, number]) => [
     Math.cos(lat) * Math.cos(lon),
     Math.cos(lat) * Math.sin(lon),
-    Math.sin(lat)
-  ]
-  const dotAxis = (x: number[]) =>
-    x[0]! * axis[0] + x[1]! * axis[1] + x[2]! * axis[2]
+    Math.sin(lat),
+  ];
+  const dotAxis = (x: number[]) => x[0]! * axis[0] + x[1]! * axis[1] + x[2]! * axis[2];
 
   // Follow the particles in chunks and check that they stay on their circles
   // around the axis, and turn at the right rate.
-  const dt = 60
-  const stepsPerCheck = 500
-  const numChecks = 6
-  const expectedAngle = (speed * dt * stepsPerCheck * numChecks) / EARTH_RADIUS
-  let maxDrift = 0
-  let crossedAntimeridian = false
-  const previous = starts.map(([lon]) => lon)
+  const dt = 60;
+  const stepsPerCheck = 500;
+  const numChecks = 6;
+  const expectedAngle = (speed * dt * stepsPerCheck * numChecks) / EARTH_RADIUS;
+  let maxDrift = 0;
+  let crossedAntimeridian = false;
+  const previous = starts.map(([lon]) => lon);
   for (let check = 0; check < numChecks; check++) {
-    propagate(visualiser, dt, stepsPerCheck)
-    const { data: result } = readParticles(gl, visualiser, starts.length)
+    propagate(visualiser, dt, stepsPerCheck);
+    const { data: result } = readParticles(gl, visualiser, starts.length);
     starts.forEach((start, i) => {
-      const position: [number, number] = [result[4 * i]!, result[4 * i + 1]!]
-      maxDrift = Math.max(
-        maxDrift,
-        Math.abs(dotAxis(toUnit(position)) - dotAxis(toUnit(start)))
-      )
-      if (Math.abs(position[0] - previous[i]!) > Math.PI) crossedAntimeridian = true
-      previous[i] = position[0]
-    })
+      const position: [number, number] = [result[4 * i]!, result[4 * i + 1]!];
+      maxDrift = Math.max(maxDrift, Math.abs(dotAxis(toUnit(position)) - dotAxis(toUnit(start))));
+      if (Math.abs(position[0] - previous[i]!) > Math.PI) crossedAntimeridian = true;
+      previous[i] = position[0];
+    });
   }
-  expect(crossedAntimeridian).toBe(true)
+  expect(crossedAntimeridian).toBe(true);
   // After 2.8 rad (about 18 000 km, far beyond a particle's lifetime) the
   // particles are within 1e-4 (about 600 m) of their circles: float32
   // rounding and the bilinear interpolation of the 0.25° field.
-  expect(maxDrift).toBeLessThan(1e-4)
+  expect(maxDrift).toBeLessThan(1e-4);
 
   // Total angle turned about the axis.
-  const { data: result } = readParticles(gl, visualiser, starts.length)
+  const { data: result } = readParticles(gl, visualiser, starts.length);
   starts.forEach((start, i) => {
     const project = (x: number[]) => {
-      const d = dotAxis(x)
-      return [x[0]! - d * axis[0], x[1]! - d * axis[1], x[2]! - d * axis[2]]
-    }
-    const a = project(toUnit(start))
-    const b = project(toUnit([result[4 * i]!, result[4 * i + 1]!]))
+      const d = dotAxis(x);
+      return [x[0]! - d * axis[0], x[1]! - d * axis[1], x[2]! - d * axis[2]];
+    };
+    const a = project(toUnit(start));
+    const b = project(toUnit([result[4 * i]!, result[4 * i + 1]!]));
     const cross = [
       a[1]! * b[2]! - a[2]! * b[1]!,
       a[2]! * b[0]! - a[0]! * b[2]!,
-      a[0]! * b[1]! - a[1]! * b[0]!
-    ]
-    const sin = cross[0]! * axis[0] + cross[1]! * axis[1] + cross[2]! * axis[2]
-    const cos = a[0]! * b[0]! + a[1]! * b[1]! + a[2]! * b[2]!
-    const turned = Math.atan2(sin, cos)
-    expect(Math.abs(turned - wrapAngle(expectedAngle)) / expectedAngle).toBeLessThan(1e-3)
-  })
-  expect(gl.getError()).toBe(gl.NO_ERROR)
-  visualiser.destruct()
-})
+      a[0]! * b[1]! - a[1]! * b[0]!,
+    ];
+    const sin = cross[0]! * axis[0] + cross[1]! * axis[1] + cross[2]! * axis[2];
+    const cos = a[0]! * b[0]! + a[1]! * b[1]! + a[2]! * b[2]!;
+    const turned = Math.atan2(sin, cos);
+    expect(Math.abs(turned - wrapAngle(expectedAngle)) / expectedAngle).toBeLessThan(1e-3);
+  });
+  expect(gl.getError()).toBe(gl.NO_ERROR);
+  visualiser.destruct();
+});
 
-test('spawns particles on screen and moves them at the screen speed of screen mode', async () => {
-  const gl = createContext()
-  const numParticles = 2000
-  const options = createOptions({ maxAge: 5, speedFactor: 0.1 })
+test("spawns particles on screen and moves them at the screen speed of screen mode", async () => {
+  const gl = createContext();
+  const numParticles = 2000;
+  const options = createOptions({ maxAge: 5, speedFactor: 0.1 });
   // Uniform 10 m/s eastward wind.
-  const field = globalField(() => [10, 0])
-  const visualiser = await createVisualiser(gl, numParticles, options, createColormap())
-  visualiser.setVelocityField(field, true)
-  const metresPerPixel = 5000
-  visualiser.setView(worldView(metresPerPixel))
-  visualiser.start()
+  const field = globalField(() => [10, 0]);
+  const visualiser = await createVisualiser(gl, numParticles, options, createColormap());
+  visualiser.setVelocityField(field, true);
+  const metresPerPixel = 5000;
+  visualiser.setView(worldView(metresPerPixel));
+  visualiser.start();
 
   // The first frame spawns everything.
-  visualiser.renderFrame(1 / 60)
-  const before = readParticles(gl, visualiser, numParticles)
+  visualiser.renderFrame(1 / 60);
+  const before = readParticles(gl, visualiser, numParticles);
   const live = Array.from({ length: numParticles }, (_, i) => i).filter(
-    i => before.data[4 * i + 2] !== 0
-  )
-  expect(live.length).toBeGreaterThan(0.95 * numParticles)
+    (i) => before.data[4 * i + 2] !== 0,
+  );
+  expect(live.length).toBeGreaterThan(0.95 * numParticles);
 
   // Every particle is in Mercator's latitudes and has an eastward velocity.
   for (const i of live) {
-    expect(Math.abs(before.data[4 * i + 1]!)).toBeLessThanOrEqual(1.4844223)
-    expect(before.data[4 * i + 2]).toBeCloseTo(10 * options.speedFactor, 4)
-    expect(Math.abs(before.data[4 * i + 3]!)).toBeLessThan(1e-4)
+    expect(Math.abs(before.data[4 * i + 1]!)).toBeLessThanOrEqual(1.4844223);
+    expect(before.data[4 * i + 2]).toBeCloseTo(10 * options.speedFactor, 4);
+    expect(Math.abs(before.data[4 * i + 3]!)).toBeLessThan(1e-4);
   }
 
   // Screen mode moves 10 m/s × speedFactor = 1 clip unit per second, i.e.
   // HEIGHT / 2 pixels per second. Here that is HEIGHT / 2 × metresPerPixel
   // metres per second along the ground.
-  const dt = 1 / 30
-  visualiser.renderFrame(dt)
-  const after = readParticles(gl, visualiser, numParticles)
-  const expectedMetres = ((10 * options.speedFactor * HEIGHT) / 2) * metresPerPixel * dt
-  let numChecked = 0
+  const dt = 1 / 30;
+  visualiser.renderFrame(dt);
+  const after = readParticles(gl, visualiser, numParticles);
+  const expectedMetres = ((10 * options.speedFactor * HEIGHT) / 2) * metresPerPixel * dt;
+  let numChecked = 0;
   for (const i of live) {
     // Skip particles that were respawned in between.
-    if (Math.abs(after.ages[i]! - before.ages[i]! - dt) > 1e-6) continue
-    const lat = before.data[4 * i + 1]!
-    const dLon = wrapAngle(after.data[4 * i]! - before.data[4 * i]!)
-    const metres = dLon * EARTH_RADIUS * Math.cos(lat)
-    expect(Math.abs(metres - expectedMetres) / expectedMetres).toBeLessThan(0.01)
-    numChecked++
+    if (Math.abs(after.ages[i]! - before.ages[i]! - dt) > 1e-6) continue;
+    const lat = before.data[4 * i + 1]!;
+    const dLon = wrapAngle(after.data[4 * i]! - before.data[4 * i]!);
+    const metres = dLon * EARTH_RADIUS * Math.cos(lat);
+    expect(Math.abs(metres - expectedMetres) / expectedMetres).toBeLessThan(0.01);
+    numChecked++;
   }
-  expect(numChecked).toBeGreaterThan(0.9 * live.length)
-  expect(gl.getError()).toBe(gl.NO_ERROR)
-  visualiser.destruct()
-})
+  expect(numChecked).toBeGreaterThan(0.9 * live.length);
+  expect(gl.getError()).toBe(gl.NO_ERROR);
+  visualiser.destruct();
+});
 
-test('keeps particles out of areas without data and draws the composite there', async () => {
-  const gl = createContext()
-  const numParticles = 2000
+test("keeps particles out of areas without data and draws the composite there", async () => {
+  const gl = createContext();
+  const numParticles = 2000;
   // Data only in the eastern hemisphere.
-  const field = globalField(lon => (lon > 0 ? [5, 5] : [NaN, NaN]))
-  const visualiser = await createVisualiser(
-    gl,
-    numParticles,
-    createOptions(),
-    createColormap()
-  )
-  visualiser.setVelocityField(field, true)
+  const field = globalField((lon) => (lon > 0 ? [5, 5] : [NaN, NaN]));
+  const visualiser = await createVisualiser(gl, numParticles, createOptions(), createColormap());
+  visualiser.setVelocityField(field, true);
   // Spawn table masks the western half out explicitly (e.g. off-globe cells).
-  const table = worldSpawnTable()
+  const table = worldSpawnTable();
   for (let row = 0; row < table.height; row++) {
     for (let column = 0; column < table.width / 2; column++) {
-      table.data[4 * (row * table.width + column) + 3] = 0
+      table.data[4 * (row * table.width + column) + 3] = 0;
     }
   }
-  visualiser.setView({ ...worldView(5000), spawnTable: table })
-  visualiser.start()
+  visualiser.setView({ ...worldView(5000), spawnTable: table });
+  visualiser.start();
 
-  gl.bindFramebuffer(gl.FRAMEBUFFER, null)
-  gl.clearColor(0, 0, 0, 0)
-  gl.clear(gl.COLOR_BUFFER_BIT)
-  for (let frame = 0; frame < 10; frame++) visualiser.renderFrame(1 / 60)
+  gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+  gl.clearColor(0, 0, 0, 0);
+  gl.clear(gl.COLOR_BUFFER_BIT);
+  for (let frame = 0; frame < 10; frame++) visualiser.renderFrame(1 / 60);
 
-  const { data } = readParticles(gl, visualiser, numParticles)
+  const { data } = readParticles(gl, visualiser, numParticles);
   for (let i = 0; i < numParticles; i++) {
-    if (data[4 * i + 2] === 0 && data[4 * i + 3] === 0) continue
+    if (data[4 * i + 2] === 0 && data[4 * i + 3] === 0) continue;
     // Live particles are in the eastern hemisphere (allowing for the edge
     // cell, interpolated to just across 0°).
-    expect(data[4 * i]!).toBeGreaterThan(-0.02)
+    expect(data[4 * i]!).toBeGreaterThan(-0.02);
   }
 
   // The composite covers the eastern half of the canvas only.
-  const pixels = new Uint8Array(4 * WIDTH * HEIGHT)
-  gl.readPixels(0, 0, WIDTH, HEIGHT, gl.RGBA, gl.UNSIGNED_BYTE, pixels)
-  const alphaAt = (x: number, y: number) => pixels[4 * (y * WIDTH + x) + 3]!
-  expect(alphaAt(WIDTH / 4, HEIGHT / 2)).toBe(0)
-  expect(alphaAt((3 * WIDTH) / 4, HEIGHT / 2)).toBeGreaterThan(0)
-  expect(gl.getError()).toBe(gl.NO_ERROR)
-  visualiser.destruct()
-})
+  const pixels = new Uint8Array(4 * WIDTH * HEIGHT);
+  gl.readPixels(0, 0, WIDTH, HEIGHT, gl.RGBA, gl.UNSIGNED_BYTE, pixels);
+  const alphaAt = (x: number, y: number) => pixels[4 * (y * WIDTH + x) + 3]!;
+  expect(alphaAt(WIDTH / 4, HEIGHT / 2)).toBe(0);
+  expect(alphaAt((3 * WIDTH) / 4, HEIGHT / 2)).toBeGreaterThan(0);
+  expect(gl.getError()).toBe(gl.NO_ERROR);
+  visualiser.destruct();
+});
 
-test('respawns particles that leave the screen', async () => {
-  const gl = createContext()
-  const numParticles = 500
-  const options = createOptions({ maxAge: 1e9 })
-  const field = globalField(() => [10, 0])
-  const visualiser = await createVisualiser(gl, numParticles, options, createColormap())
-  visualiser.setVelocityField(field, true)
+test("respawns particles that leave the screen", async () => {
+  const gl = createContext();
+  const numParticles = 500;
+  const options = createOptions({ maxAge: 1e9 });
+  const field = globalField(() => [10, 0]);
+  const visualiser = await createVisualiser(gl, numParticles, options, createColormap());
+  visualiser.setVelocityField(field, true);
   // Only the middle of the world is on screen: x 0.25..0.75 fills clip space.
-  const zoomed = [4, 0, 0, 0, 0, -2, 0, 0, 0, 0, 1, 0, -2, 1, 0, 1]
+  const zoomed = [4, 0, 0, 0, 0, -2, 0, 0, 0, 0, 1, 0, -2, 1, 0, 1];
   visualiser.setView({
     ...worldView(5000),
     projectionData: { ...worldProjection, mainMatrix: zoomed, fallbackMatrix: zoomed },
-    spawnTable: worldSpawnTable(16, 0.25, 0.75)
-  })
+    spawnTable: worldSpawnTable(16, 0.25, 0.75),
+  });
   // A particle far east, off screen, and one on screen.
   writeParticles(
     visualiser,
     new Float32Array([2.5, 0, 1, 0, 0, 0, 1, 0]),
-    new Float32Array([1, 1])
-  )
-  propagate(visualiser, 1 / 60, 1)
-  const { data, ages } = readParticles(gl, visualiser, 2)
+    new Float32Array([1, 1]),
+  );
+  propagate(visualiser, 1 / 60, 1);
+  const { data, ages } = readParticles(gl, visualiser, 2);
   // Off screen: respawned somewhere on screen (|lon| < π/2), with age 0.
-  expect(ages[0]).toBe(0)
-  expect(Math.abs(data[0]!)).toBeLessThan(Math.PI / 2)
+  expect(ages[0]).toBe(0);
+  expect(Math.abs(data[0]!)).toBeLessThan(Math.PI / 2);
   // On screen: moved on.
-  expect(ages[1]).toBeCloseTo(1 + 1 / 60, 5)
-  visualiser.destruct()
-})
+  expect(ages[1]).toBeCloseTo(1 + 1 / 60, 5);
+  visualiser.destruct();
+});
 
 /** Width and height in pixels of what was drawn to the default framebuffer. */
 function drawnSize(gl: WebGL2RenderingContext): [number, number] {
-  const pixels = new Uint8Array(4 * WIDTH * HEIGHT)
-  gl.readPixels(0, 0, WIDTH, HEIGHT, gl.RGBA, gl.UNSIGNED_BYTE, pixels)
-  let [xMin, xMax, yMin, yMax] = [WIDTH, -1, HEIGHT, -1]
+  const pixels = new Uint8Array(4 * WIDTH * HEIGHT);
+  gl.readPixels(0, 0, WIDTH, HEIGHT, gl.RGBA, gl.UNSIGNED_BYTE, pixels);
+  let [xMin, xMax, yMin, yMax] = [WIDTH, -1, HEIGHT, -1];
   for (let y = 0; y < HEIGHT; y++) {
     for (let x = 0; x < WIDTH; x++) {
-      if (pixels[4 * (y * WIDTH + x) + 3]! < 128) continue
-      xMin = Math.min(xMin, x)
-      xMax = Math.max(xMax, x)
-      yMin = Math.min(yMin, y)
-      yMax = Math.max(yMax, y)
+      if (pixels[4 * (y * WIDTH + x) + 3]! < 128) continue;
+      xMin = Math.min(xMin, x);
+      xMax = Math.max(xMax, x);
+      yMin = Math.min(yMin, y);
+      yMax = Math.max(yMax, y);
     }
   }
-  return [xMax - xMin + 1, yMax - yMin + 1]
+  return [xMax - xMin + 1, yMax - yMin + 1];
 }
 
 async function createSpriteUrl(): Promise<URL> {
-  const canvas = new OffscreenCanvas(8, 8)
-  const context = canvas.getContext('2d')
-  if (!context) throw new Error('Failed to create 2D context.')
-  context.fillRect(0, 0, 8, 8)
-  return new URL(URL.createObjectURL(await canvas.convertToBlob()))
+  const canvas = new OffscreenCanvas(8, 8);
+  const context = canvas.getContext("2d");
+  if (!context) throw new Error("Failed to create 2D context.");
+  context.fillRect(0, 0, 8, 8);
+  return new URL(URL.createObjectURL(await canvas.convertToBlob()));
 }
 
 test.each([
-  { pass: 'trail particles', isSprite: false },
-  { pass: 'sprites', isSprite: true }
-])('draws $pass at the same size as screen mode', async ({ isSprite }) => {
-  const particleSize = 32
+  { pass: "trail particles", isSprite: false },
+  { pass: "sprites", isSprite: true },
+])("draws $pass at the same size as screen mode", async ({ isSprite }) => {
+  const particleSize = 32;
   const options = createOptions({
     particleSize,
     growthRate: 100,
     trailParticleOptions: { shape: TrailParticleShape.Rectangle, doRotate: false },
-    spriteUrl: isSprite ? await createSpriteUrl() : undefined
-  })
-  const ages = new Float32Array([1])
+    spriteUrl: isSprite ? await createSpriteUrl() : undefined,
+  });
+  const ages = new Float32Array([1]);
 
   // One particle in the middle of the screen, at its full size.
-  const screenGl = createContext()
-  const screen = new StreamlineVisualiser(screenGl, WIDTH, HEIGHT, 1, options)
-  await screen.initialise(createColormap())
-  const screenInternals = screen as unknown as ScreenVisualiserInternals
-  const buffers = screenInternals.particlePropagator.buffers
-  buffers.initialise(new Float32Array([0, 0, 1, 0]), ages)
-  const renderer = isSprite
-    ? screenInternals.spriteRenderer
-    : screenInternals.particleRenderer
-  screenGl.bindFramebuffer(screenGl.FRAMEBUFFER, null)
-  screenGl.viewport(0, 0, WIDTH, HEIGHT)
-  renderer.render(buffers, { scaleX: 1, scaleY: 1, offsetX: 0, offsetY: 0 })
-  const screenSize = drawnSize(screenGl)
-  screen.destruct()
+  const screenGl = createContext();
+  const screen = new StreamlineVisualiser(screenGl, WIDTH, HEIGHT, 1, options);
+  await screen.initialise(createColormap());
+  const screenInternals = screen as unknown as ScreenVisualiserInternals;
+  const buffers = screenInternals.particlePropagator.buffers;
+  buffers.initialise(new Float32Array([0, 0, 1, 0]), ages);
+  const renderer = isSprite ? screenInternals.spriteRenderer : screenInternals.particleRenderer;
+  screenGl.bindFramebuffer(screenGl.FRAMEBUFFER, null);
+  screenGl.viewport(0, 0, WIDTH, HEIGHT);
+  renderer.render(buffers, { scaleX: 1, scaleY: 1, offsetX: 0, offsetY: 0 });
+  const screenSize = drawnSize(screenGl);
+  screen.destruct();
 
   // The same particle at 0° E, 0° N, which this view puts in the middle too.
-  const geoGl = createContext()
-  const geographic = await createVisualiser(geoGl, 1, options, createColormap())
-  geographic.setView(worldView(5000))
-  writeParticles(geographic, new Float32Array([0, 0, 1, 0]), ages)
-  const geoInternals = geographic as unknown as VisualiserInternals
-  const programs = geoInternals.programs.get(mercatorShaderData)
-  if (!programs) throw new Error('Programs are not ready.')
-  geoGl.bindFramebuffer(geoGl.FRAMEBUFFER, null)
-  geoGl.viewport(0, 0, WIDTH, HEIGHT)
-  geoInternals.drawParticles(programs, isSprite)
-  const geoSize = drawnSize(geoGl)
-  expect(geoGl.getError()).toBe(geoGl.NO_ERROR)
-  geographic.destruct()
+  const geoGl = createContext();
+  const geographic = await createVisualiser(geoGl, 1, options, createColormap());
+  geographic.setView(worldView(5000));
+  writeParticles(geographic, new Float32Array([0, 0, 1, 0]), ages);
+  const geoInternals = geographic as unknown as VisualiserInternals;
+  const programs = geoInternals.programs.get(mercatorShaderData);
+  if (!programs) throw new Error("Programs are not ready.");
+  geoGl.bindFramebuffer(geoGl.FRAMEBUFFER, null);
+  geoGl.viewport(0, 0, WIDTH, HEIGHT);
+  geoInternals.drawParticles(programs, isSprite);
+  const geoSize = drawnSize(geoGl);
+  expect(geoGl.getError()).toBe(geoGl.NO_ERROR);
+  geographic.destruct();
 
-  const expectedSize = (particleSize * devicePixelRatio) / 2
-  expect(Math.abs(screenSize[0] - expectedSize)).toBeLessThanOrEqual(1)
-  expect(Math.abs(screenSize[1] - expectedSize)).toBeLessThanOrEqual(1)
-  expect(Math.abs(geoSize[0] - screenSize[0])).toBeLessThanOrEqual(1)
-  expect(Math.abs(geoSize[1] - screenSize[1])).toBeLessThanOrEqual(1)
-})
+  const expectedSize = (particleSize * devicePixelRatio) / 2;
+  expect(Math.abs(screenSize[0] - expectedSize)).toBeLessThanOrEqual(1);
+  expect(Math.abs(screenSize[1] - expectedSize)).toBeLessThanOrEqual(1);
+  expect(Math.abs(geoSize[0] - screenSize[0])).toBeLessThanOrEqual(1);
+  expect(Math.abs(geoSize[1] - screenSize[1])).toBeLessThanOrEqual(1);
+});
 
-test('finds the visible world copies from the Mercator matrix', () => {
-  expect(visibleWorldCopies(worldMatrix)).toEqual([0, 0])
+test("finds the visible world copies from the Mercator matrix", () => {
+  expect(visibleWorldCopies(worldMatrix)).toEqual([0, 0]);
   // Zoomed out: x -1..2 fills clip space.
-  const wide = [2 / 3, 0, 0, 0, 0, -2, 0, 0, 0, 0, 1, 0, -1 / 3, 1, 0, 1]
-  expect(visibleWorldCopies(wide)).toEqual([-1, 1])
+  const wide = [2 / 3, 0, 0, 0, 0, -2, 0, 0, 0, 0, 1, 0, -1 / 3, 1, 0, 1];
+  expect(visibleWorldCopies(wide)).toEqual([-1, 1]);
   // Panned east by half a world: x 0.5..1.5.
-  const panned = [2, 0, 0, 0, 0, -2, 0, 0, 0, 0, 1, 0, -2, 1, 0, 1]
-  expect(visibleWorldCopies(panned)).toEqual([0, 1])
+  const panned = [2, 0, 0, 0, 0, -2, 0, 0, 0, 0, 1, 0, -2, 1, 0, 1];
+  expect(visibleWorldCopies(panned)).toEqual([0, 1]);
 
   // Three whole worlds: every location shows three times.
-  expect(countCopiesOnScreen(wide, 170, 0, [-1, 1])).toBe(3)
+  expect(countCopiesOnScreen(wide, 170, 0, [-1, 1])).toBe(3);
   // x 0.25..1.75: 0° E (x 0.5) shows twice, 170° E (x 0.97) once.
-  const oneAndAHalf = [4 / 3, 0, 0, 0, 0, -2, 0, 0, 0, 0, 1, 0, -4 / 3, 1, 0, 1]
-  expect(visibleWorldCopies(oneAndAHalf)).toEqual([0, 1])
-  expect(countCopiesOnScreen(oneAndAHalf, 0, 0, [0, 1])).toBe(2)
-  expect(countCopiesOnScreen(oneAndAHalf, 170, 0, [0, 1])).toBe(1)
-  expect(countCopiesOnScreen(worldMatrix, 0, 0, [0, 0])).toBe(1)
-})
+  const oneAndAHalf = [4 / 3, 0, 0, 0, 0, -2, 0, 0, 0, 0, 1, 0, -4 / 3, 1, 0, 1];
+  expect(visibleWorldCopies(oneAndAHalf)).toEqual([0, 1]);
+  expect(countCopiesOnScreen(oneAndAHalf, 0, 0, [0, 1])).toBe(2);
+  expect(countCopiesOnScreen(oneAndAHalf, 170, 0, [0, 1])).toBe(1);
+  expect(countCopiesOnScreen(worldMatrix, 0, 0, [0, 0])).toBe(1);
+});
 
-test('spawns evenly over the screen, also near its edges', async () => {
-  const gl = createContext()
-  const numParticles = 20000
-  const field = globalField(() => [1, 0])
+test("spawns evenly over the screen, also near its edges", async () => {
+  const gl = createContext();
+  const numParticles = 20000;
+  const field = globalField(() => [1, 0]);
   const visualiser = await createVisualiser(
     gl,
     numParticles,
     createOptions({ maxAge: 1e9 }),
-    createColormap()
-  )
-  visualiser.setVelocityField(field, true)
-  visualiser.setView(worldView(1))
-  visualiser.start()
+    createColormap(),
+  );
+  visualiser.setVelocityField(field, true);
+  visualiser.setView(worldView(1));
+  visualiser.start();
   // One step spawns all particles.
-  propagate(visualiser, 1e-6, 1)
-  const { data } = readParticles(gl, visualiser, numParticles)
+  propagate(visualiser, 1e-6, 1);
+  const { data } = readParticles(gl, visualiser, numParticles);
 
   // Histogram of screen x (Mercator x for this view) in 32 bins.
-  const bins = new Array(32).fill(0)
+  const bins = new Array(32).fill(0);
   for (let i = 0; i < numParticles; i++) {
-    const x = data[4 * i]! / (2 * Math.PI) + 0.5
-    bins[Math.min(Math.floor(x * 32), 31)]++
+    const x = data[4 * i]! / (2 * Math.PI) + 0.5;
+    bins[Math.min(Math.floor(x * 32), 31)]++;
   }
-  const expected = numParticles / 32
+  const expected = numParticles / 32;
   for (const count of bins) {
     // Clamping at the edges used to pile particles onto the outer cell
     // centres and leave the outer half-cells empty.
-    expect(Math.abs(count - expected) / expected).toBeLessThan(0.2)
+    expect(Math.abs(count - expected) / expected).toBeLessThan(0.2);
   }
-  visualiser.destruct()
-})
+  visualiser.destruct();
+});
 
-test('builds the domain mesh over the outer cell edges', () => {
-  const grid: RegularGrid = { crs: 'EPSG:4326', nx: 281, ny: 169, x0: -25, y0: 72, dx: 0.25, dy: -0.25 }
+test("builds the domain mesh over the outer cell edges", () => {
+  const grid: RegularGrid = {
+    crs: "EPSG:4326",
+    nx: 281,
+    ny: 169,
+    x0: -25,
+    y0: 72,
+    dx: 0.25,
+    dy: -0.25,
+  };
   const chunk = RegularVelocityChunk.fromComponents(
     grid,
     new Float32Array(281 * 169),
-    new Float32Array(281 * 169)
-  )
-  const bounds = mercatorBoundsOf(chunk)
-  expect(bounds.west).toBeCloseTo(-25.125 / 360 + 0.5, 10)
-  expect(bounds.east).toBeCloseTo(45.125 / 360 + 0.5, 10)
-  expect(bounds.north).toBeLessThan(bounds.south)
+    new Float32Array(281 * 169),
+  );
+  const bounds = mercatorBoundsOf(chunk);
+  expect(bounds.west).toBeCloseTo(-25.125 / 360 + 0.5, 10);
+  expect(bounds.east).toBeCloseTo(45.125 / 360 + 0.5, 10);
+  expect(bounds.north).toBeLessThan(bounds.south);
 
-  const { vertices, indices } = createDomainMeshData(bounds)
+  const { vertices, indices } = createDomainMeshData(bounds);
   // About one quad per 2°: 70.25° → 36 quads, 42.25° → 22 quads.
-  expect(vertices).toHaveLength(2 * 37 * 23)
-  expect(indices).toHaveLength(6 * 36 * 22)
-  expect(Math.max(...indices)).toBe(37 * 23 - 1)
-  expect(vertices[0]).toBeCloseTo(bounds.west, 6)
-  expect(vertices[1]).toBeCloseTo(bounds.north, 6)
-  expect(vertices[vertices.length - 2]).toBeCloseTo(bounds.east, 6)
-  expect(vertices[vertices.length - 1]).toBeCloseTo(bounds.south, 6)
+  expect(vertices).toHaveLength(2 * 37 * 23);
+  expect(indices).toHaveLength(6 * 36 * 22);
+  expect(Math.max(...indices)).toBe(37 * 23 - 1);
+  expect(vertices[0]).toBeCloseTo(bounds.west, 6);
+  expect(vertices[1]).toBeCloseTo(bounds.north, 6);
+  expect(vertices[vertices.length - 2]).toBeCloseTo(bounds.east, 6);
+  expect(vertices[vertices.length - 1]).toBeCloseTo(bounds.south, 6);
 
   // A global grid wraps: the mesh spans the whole world, and is extended to
   // both poles.
-  const global = globalField(() => [0, 0])
-  const globalBounds = mercatorBoundsOf(global)
-  expect(globalBounds.east - globalBounds.west).toBeCloseTo(1, 10)
-  const globalMesh = createDomainMeshData(globalBounds)
-  const ys = globalMesh.vertices.filter((_, i) => i % 2 === 1)
-  expect(ys[0]).toBe(NORTH_POLE_Y)
-  expect(ys[ys.length - 1]).toBe(SOUTH_POLE_Y)
+  const global = globalField(() => [0, 0]);
+  const globalBounds = mercatorBoundsOf(global);
+  expect(globalBounds.east - globalBounds.west).toBeCloseTo(1, 10);
+  const globalMesh = createDomainMeshData(globalBounds);
+  const ys = globalMesh.vertices.filter((_, i) => i % 2 === 1);
+  expect(ys[0]).toBe(NORTH_POLE_Y);
+  expect(ys[ys.length - 1]).toBe(SOUTH_POLE_Y);
   // The regional grid above does not reach the poles.
-  expect(Math.min(...vertices.filter((_, i) => i % 2 === 1))).toBeGreaterThan(0)
-})
+  expect(Math.min(...vertices.filter((_, i) => i % 2 === 1))).toBeGreaterThan(0);
+});
 
 /** Creates a caller-owned RG32F or RG16F velocity texture for a regular grid. */
 function createFloatVelocityTexture(
@@ -698,38 +667,28 @@ function createFloatVelocityTexture(
   grid: RegularGrid,
   f: (lon: number, lat: number) => [number, number] | null,
   internalFormat: number = gl.RG32F,
-  sentinel = MISSING_FLOAT_SENTINEL
+  sentinel = MISSING_FLOAT_SENTINEL,
 ): WebGLTexture {
-  const data = new Float32Array(2 * grid.nx * grid.ny)
+  const data = new Float32Array(2 * grid.nx * grid.ny);
   for (let row = 0; row < grid.ny; row++) {
     for (let column = 0; column < grid.nx; column++) {
-      const value = f(grid.x0 + column * grid.dx, grid.y0 + row * grid.dy)
-      const i = 2 * (row * grid.nx + column)
-      data[i] = value ? value[0] : sentinel
-      data[i + 1] = value ? value[1] : sentinel
+      const value = f(grid.x0 + column * grid.dx, grid.y0 + row * grid.dy);
+      const i = 2 * (row * grid.nx + column);
+      data[i] = value ? value[0] : sentinel;
+      data[i + 1] = value ? value[1] : sentinel;
     }
   }
-  const texture = gl.createTexture()
-  if (!texture) throw new Error('Failed to create texture.')
-  gl.bindTexture(gl.TEXTURE_2D, texture)
-  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE)
-  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE)
-  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST)
-  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST)
-  gl.texStorage2D(gl.TEXTURE_2D, 1, internalFormat, grid.nx, grid.ny)
-  gl.texSubImage2D(
-    gl.TEXTURE_2D,
-    0,
-    0,
-    0,
-    grid.nx,
-    grid.ny,
-    gl.RG,
-    gl.FLOAT,
-    data
-  )
-  gl.bindTexture(gl.TEXTURE_2D, null)
-  return texture
+  const texture = gl.createTexture();
+  if (!texture) throw new Error("Failed to create texture.");
+  gl.bindTexture(gl.TEXTURE_2D, texture);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+  gl.texStorage2D(gl.TEXTURE_2D, 1, internalFormat, grid.nx, grid.ny);
+  gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, grid.nx, grid.ny, gl.RG, gl.FLOAT, data);
+  gl.bindTexture(gl.TEXTURE_2D, null);
+  return texture;
 }
 
 /** Creates a caller-owned RG8 velocity texture with offset/scale encoding. */
@@ -740,694 +699,679 @@ function createRG8VelocityTexture(
   uScale: number,
   uOffset: number,
   vScale: number,
-  vOffset: number
+  vOffset: number,
 ): WebGLTexture {
-  const data = new Uint8Array(2 * grid.nx * grid.ny)
+  const data = new Uint8Array(2 * grid.nx * grid.ny);
   for (let row = 0; row < grid.ny; row++) {
     for (let column = 0; column < grid.nx; column++) {
-      const value = f(grid.x0 + column * grid.dx, grid.y0 + row * grid.dy)
-      const i = 2 * (row * grid.nx + column)
+      const value = f(grid.x0 + column * grid.dx, grid.y0 + row * grid.dy);
+      const i = 2 * (row * grid.nx + column);
       if (!value) {
-        data[i] = 255
-        data[i + 1] = 255
+        data[i] = 255;
+        data[i + 1] = 255;
       } else {
-        data[i] = Math.min(
-          254,
-          Math.max(0, Math.round(((value[0] - uOffset) / uScale) * 255))
-        )
-        data[i + 1] = Math.min(
-          254,
-          Math.max(0, Math.round(((value[1] - vOffset) / vScale) * 255))
-        )
+        data[i] = Math.min(254, Math.max(0, Math.round(((value[0] - uOffset) / uScale) * 255)));
+        data[i + 1] = Math.min(254, Math.max(0, Math.round(((value[1] - vOffset) / vScale) * 255)));
       }
     }
   }
-  const texture = gl.createTexture()
-  if (!texture) throw new Error('Failed to create texture.')
-  gl.bindTexture(gl.TEXTURE_2D, texture)
-  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE)
-  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE)
-  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST)
-  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST)
-  gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RG8, grid.nx, grid.ny)
-  const previousAlignment = gl.getParameter(gl.UNPACK_ALIGNMENT) as number
-  gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1)
-  gl.texSubImage2D(
-    gl.TEXTURE_2D,
-    0,
-    0,
-    0,
-    grid.nx,
-    grid.ny,
-    gl.RG,
-    gl.UNSIGNED_BYTE,
-    data
-  )
-  gl.pixelStorei(gl.UNPACK_ALIGNMENT, previousAlignment)
-  gl.bindTexture(gl.TEXTURE_2D, null)
-  return texture
+  const texture = gl.createTexture();
+  if (!texture) throw new Error("Failed to create texture.");
+  gl.bindTexture(gl.TEXTURE_2D, texture);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+  gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RG8, grid.nx, grid.ny);
+  const previousAlignment = gl.getParameter(gl.UNPACK_ALIGNMENT) as number;
+  gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+  gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, grid.nx, grid.ny, gl.RG, gl.UNSIGNED_BYTE, data);
+  gl.pixelStorei(gl.UNPACK_ALIGNMENT, previousAlignment);
+  gl.bindTexture(gl.TEXTURE_2D, null);
+  return texture;
 }
 
 function globalGrid(spacing = 1): RegularGrid {
   return {
-    crs: 'EPSG:4326',
+    crs: "EPSG:4326",
     nx: Math.round(360 / spacing),
     ny: Math.round(180 / spacing) + 1,
     x0: -180 + spacing / 2,
     y0: 90,
     dx: spacing,
-    dy: -spacing
-  }
+    dy: -spacing,
+  };
 }
 
 test.each([
-  { name: 'RG32F', format: 'RG32F' as const, sentinel: MISSING_FLOAT_SENTINEL, missingThreshold: undefined },
-  { name: 'RG16F with MISSING_FLOAT_SENTINEL', format: 'RG16F' as const, sentinel: MISSING_FLOAT_SENTINEL, missingThreshold: undefined },
-  { name: 'RG16F with custom threshold', format: 'RG16F' as const, sentinel: -65504, missingThreshold: -65000 }
-])('accepts a caller-owned float texture ($name) and spawns only on wet cells', async ({ format, sentinel, missingThreshold }) => {
-  const gl = createContext()
-  const numParticles = 2000
-  const options = createOptions({ maxAge: 5, speedFactor: 0.1 })
-  const grid = globalGrid(1)
-  const texture = createFloatVelocityTexture(
-    gl,
-    grid,
-    lon => (lon > 0 ? [6, 0] : null),
-    format === 'RG32F' ? gl.RG32F : gl.RG16F,
-    sentinel
-  )
-  const field: VelocityTextureField = {
-    grid,
-    texture,
-    encoding:
-      missingThreshold === undefined
-        ? { type: 'float' }
-        : { type: 'float', missingThreshold },
-    maxVelocity: [6, 0]
-  }
-  const visualiser = await createVisualiser(gl, numParticles, options, createColormap())
-  visualiser.setVelocityField(field, true)
-  // Purely geometric spawn table: valid across the entire globe, no CPU masking.
-  visualiser.setView(worldView(5000))
-  visualiser.start()
+  {
+    name: "RG32F",
+    format: "RG32F" as const,
+    sentinel: MISSING_FLOAT_SENTINEL,
+    missingThreshold: undefined,
+  },
+  {
+    name: "RG16F with MISSING_FLOAT_SENTINEL",
+    format: "RG16F" as const,
+    sentinel: MISSING_FLOAT_SENTINEL,
+    missingThreshold: undefined,
+  },
+  {
+    name: "RG16F with custom threshold",
+    format: "RG16F" as const,
+    sentinel: -65504,
+    missingThreshold: -65000,
+  },
+])(
+  "accepts a caller-owned float texture ($name) and spawns only on wet cells",
+  async ({ format, sentinel, missingThreshold }) => {
+    const gl = createContext();
+    const numParticles = 2000;
+    const options = createOptions({ maxAge: 5, speedFactor: 0.1 });
+    const grid = globalGrid(1);
+    const texture = createFloatVelocityTexture(
+      gl,
+      grid,
+      (lon) => (lon > 0 ? [6, 0] : null),
+      format === "RG32F" ? gl.RG32F : gl.RG16F,
+      sentinel,
+    );
+    const field: VelocityTextureField = {
+      grid,
+      texture,
+      encoding:
+        missingThreshold === undefined ? { type: "float" } : { type: "float", missingThreshold },
+      maxVelocity: [6, 0],
+    };
+    const visualiser = await createVisualiser(gl, numParticles, options, createColormap());
+    visualiser.setVelocityField(field, true);
+    // Purely geometric spawn table: valid across the entire globe, no CPU masking.
+    visualiser.setView(worldView(5000));
+    visualiser.start();
 
-  gl.bindFramebuffer(gl.FRAMEBUFFER, null)
-  gl.clearColor(0, 0, 0, 0)
-  gl.clear(gl.COLOR_BUFFER_BIT)
-  visualiser.renderFrame(1 / 60)
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    gl.clearColor(0, 0, 0, 0);
+    gl.clear(gl.COLOR_BUFFER_BIT);
+    visualiser.renderFrame(1 / 60);
 
-  const { data } = readParticles(gl, visualiser, numParticles)
-  let liveCount = 0
-  for (let i = 0; i < numParticles; i++) {
-    const u = data[4 * i + 2]!
-    const v = data[4 * i + 3]!
-    if (u === 0 && v === 0) continue
-    liveCount++
-    expect(data[4 * i]!).toBeGreaterThan(-0.02)
-    expect(u).toBeCloseTo(6 * options.speedFactor, 3)
-    expect(Math.abs(v)).toBeLessThan(1e-3)
-  }
-  expect(liveCount).toBeGreaterThan(0.95 * numParticles)
+    const { data } = readParticles(gl, visualiser, numParticles);
+    let liveCount = 0;
+    for (let i = 0; i < numParticles; i++) {
+      const u = data[4 * i + 2]!;
+      const v = data[4 * i + 3]!;
+      if (u === 0 && v === 0) continue;
+      liveCount++;
+      expect(data[4 * i]!).toBeGreaterThan(-0.02);
+      expect(u).toBeCloseTo(6 * options.speedFactor, 3);
+      expect(Math.abs(v)).toBeLessThan(1e-3);
+    }
+    expect(liveCount).toBeGreaterThan(0.95 * numParticles);
 
-  // Composite draws only in the eastern half.
-  const pixels = new Uint8Array(4 * WIDTH * HEIGHT)
-  gl.readPixels(0, 0, WIDTH, HEIGHT, gl.RGBA, gl.UNSIGNED_BYTE, pixels)
-  const alphaAt = (x: number, y: number) => pixels[4 * (y * WIDTH + x) + 3]!
-  expect(alphaAt(WIDTH / 4, HEIGHT / 2)).toBe(0)
-  expect(alphaAt((3 * WIDTH) / 4, HEIGHT / 2)).toBeGreaterThan(0)
+    // Composite draws only in the eastern half.
+    const pixels = new Uint8Array(4 * WIDTH * HEIGHT);
+    gl.readPixels(0, 0, WIDTH, HEIGHT, gl.RGBA, gl.UNSIGNED_BYTE, pixels);
+    const alphaAt = (x: number, y: number) => pixels[4 * (y * WIDTH + x) + 3]!;
+    expect(alphaAt(WIDTH / 4, HEIGHT / 2)).toBe(0);
+    expect(alphaAt((3 * WIDTH) / 4, HEIGHT / 2)).toBeGreaterThan(0);
 
-  expect(gl.getError()).toBe(gl.NO_ERROR)
-  visualiser.destruct()
-  // Caller still owns the texture after destruct().
-  expect(gl.isTexture(texture)).toBe(true)
-  gl.deleteTexture(texture)
-})
+    expect(gl.getError()).toBe(gl.NO_ERROR);
+    visualiser.destruct();
+    // Caller still owns the texture after destruct().
+    expect(gl.isTexture(texture)).toBe(true);
+    gl.deleteTexture(texture);
+  },
+);
 
-test('accepts a caller-owned RG8 texture with offset and scale decoding', async () => {
-  const gl = createContext()
-  const numParticles = 2000
-  const options = createOptions({ maxAge: 5, speedFactor: 0.1 })
-  const grid = globalGrid(1)
-  const uScale = 20
-  const uOffset = -10
-  const vScale = 20
-  const vOffset = -10
+test("accepts a caller-owned RG8 texture with offset and scale decoding", async () => {
+  const gl = createContext();
+  const numParticles = 2000;
+  const options = createOptions({ maxAge: 5, speedFactor: 0.1 });
+  const grid = globalGrid(1);
+  const uScale = 20;
+  const uOffset = -10;
+  const vScale = 20;
+  const vOffset = -10;
   const texture = createRG8VelocityTexture(
     gl,
     grid,
-    lon => (lon < 0 ? [-4, 8] : null),
+    (lon) => (lon < 0 ? [-4, 8] : null),
     uScale,
     uOffset,
     vScale,
-    vOffset
-  )
+    vOffset,
+  );
   const field: VelocityTextureField = {
     grid,
     texture,
-    encoding: { type: 'rg8', uScale, uOffset, vScale, vOffset }
-  }
-  const visualiser = await createVisualiser(gl, numParticles, options, createColormap())
-  visualiser.setVelocityField(field, true)
-  visualiser.setView(worldView(5000))
-  visualiser.start()
-  visualiser.renderFrame(1 / 60)
+    encoding: { type: "rg8", uScale, uOffset, vScale, vOffset },
+  };
+  const visualiser = await createVisualiser(gl, numParticles, options, createColormap());
+  visualiser.setVelocityField(field, true);
+  visualiser.setView(worldView(5000));
+  visualiser.start();
+  visualiser.renderFrame(1 / 60);
 
-  const { data } = readParticles(gl, visualiser, numParticles)
-  let liveCount = 0
+  const { data } = readParticles(gl, visualiser, numParticles);
+  let liveCount = 0;
   for (let i = 0; i < numParticles; i++) {
-    const u = data[4 * i + 2]!
-    const v = data[4 * i + 3]!
-    if (u === 0 && v === 0) continue
-    liveCount++
+    const u = data[4 * i + 2]!;
+    const v = data[4 * i + 3]!;
+    if (u === 0 && v === 0) continue;
+    liveCount++;
     // All live particles are in the western hemisphere.
-    expect(data[4 * i]!).toBeLessThan(0.02)
-    expect(Math.abs(u - -4 * options.speedFactor)).toBeLessThan(0.02)
-    expect(Math.abs(v - 8 * options.speedFactor)).toBeLessThan(0.02)
+    expect(data[4 * i]!).toBeLessThan(0.02);
+    expect(Math.abs(u - -4 * options.speedFactor)).toBeLessThan(0.02);
+    expect(Math.abs(v - 8 * options.speedFactor)).toBeLessThan(0.02);
   }
-  expect(liveCount).toBeGreaterThan(0.95 * numParticles)
-  expect(gl.getError()).toBe(gl.NO_ERROR)
-  visualiser.destruct()
-  expect(gl.isTexture(texture)).toBe(true)
-  gl.deleteTexture(texture)
-})
+  expect(liveCount).toBeGreaterThan(0.95 * numParticles);
+  expect(gl.getError()).toBe(gl.NO_ERROR);
+  visualiser.destruct();
+  expect(gl.isTexture(texture)).toBe(true);
+  gl.deleteTexture(texture);
+});
 
-test('preserves caller-owned textures on replacement and destruct while deleting chunk textures', async () => {
-  const gl = createContext()
-  const visualiser = await createVisualiser(gl, 64, createOptions(), createColormap())
-  const internals = visualiser as unknown as VisualiserInternals
-  const grid = globalGrid(10)
+test("preserves caller-owned textures on replacement and destruct while deleting chunk textures", async () => {
+  const gl = createContext();
+  const visualiser = await createVisualiser(gl, 64, createOptions(), createColormap());
+  const internals = visualiser as unknown as VisualiserInternals;
+  const grid = globalGrid(10);
 
   // 1. CPU chunk: owned by visualiser.
-  visualiser.setVelocityField(globalField(() => [1, 0], 10), true)
-  const chunkTex1 = internals.velocityTexture!
-  expect(gl.isTexture(chunkTex1)).toBe(true)
+  visualiser.setVelocityField(
+    globalField(() => [1, 0], 10),
+    true,
+  );
+  const chunkTex1 = internals.velocityTexture!;
+  expect(gl.isTexture(chunkTex1)).toBe(true);
 
   // 2. Replace with caller-owned texture 1: chunkTex1 must be deleted.
-  const extTex1 = createFloatVelocityTexture(gl, grid, () => [2, 0])
-  visualiser.setVelocityField({ grid, texture: extTex1, maxVelocity: 2 }, false)
-  expect(gl.isTexture(chunkTex1)).toBe(false)
-  expect(gl.isTexture(extTex1)).toBe(true)
+  const extTex1 = createFloatVelocityTexture(gl, grid, () => [2, 0]);
+  visualiser.setVelocityField({ grid, texture: extTex1, maxVelocity: 2 }, false);
+  expect(gl.isTexture(chunkTex1)).toBe(false);
+  expect(gl.isTexture(extTex1)).toBe(true);
 
   // 3. Replace with caller-owned texture 2: extTex1 must NOT be deleted.
-  const extTex2 = createFloatVelocityTexture(gl, grid, () => [3, 0])
-  visualiser.setVelocityField({ grid, texture: extTex2, maxVelocity: 3 }, false)
-  expect(gl.isTexture(extTex1)).toBe(true)
-  expect(gl.isTexture(extTex2)).toBe(true)
+  const extTex2 = createFloatVelocityTexture(gl, grid, () => [3, 0]);
+  visualiser.setVelocityField({ grid, texture: extTex2, maxVelocity: 3 }, false);
+  expect(gl.isTexture(extTex1)).toBe(true);
+  expect(gl.isTexture(extTex2)).toBe(true);
 
   // 4. Replace with another CPU chunk: extTex2 must NOT be deleted.
-  visualiser.setVelocityField(globalField(() => [4, 0], 10), false)
-  const chunkTex2 = internals.velocityTexture!
-  expect(gl.isTexture(extTex2)).toBe(true)
-  expect(gl.isTexture(chunkTex2)).toBe(true)
+  visualiser.setVelocityField(
+    globalField(() => [4, 0], 10),
+    false,
+  );
+  const chunkTex2 = internals.velocityTexture!;
+  expect(gl.isTexture(extTex2)).toBe(true);
+  expect(gl.isTexture(chunkTex2)).toBe(true);
 
   // 5. Switch back to extTex1 and destruct: chunkTex2 deleted, extTex1 preserved.
-  visualiser.setVelocityField({ grid, texture: extTex1, maxVelocity: 2 }, false)
-  expect(gl.isTexture(chunkTex2)).toBe(false)
-  visualiser.destruct()
-  expect(gl.isTexture(extTex1)).toBe(true)
-  expect(gl.isTexture(extTex2)).toBe(true)
-  expect(gl.getError()).toBe(gl.NO_ERROR)
+  visualiser.setVelocityField({ grid, texture: extTex1, maxVelocity: 2 }, false);
+  expect(gl.isTexture(chunkTex2)).toBe(false);
+  visualiser.destruct();
+  expect(gl.isTexture(extTex1)).toBe(true);
+  expect(gl.isTexture(extTex2)).toBe(true);
+  expect(gl.getError()).toBe(gl.NO_ERROR);
 
-  gl.deleteTexture(extTex1)
-  gl.deleteTexture(extTex2)
-})
+  gl.deleteTexture(extTex1);
+  gl.deleteTexture(extTex2);
+});
 
-test('updates a caller-owned texture in place without recreating the domain mesh or resetting particles', async () => {
-  const gl = createContext()
-  const numParticles = 500
-  const options = createOptions({ maxAge: 10, speedFactor: 0.1 })
-  const grid = globalGrid(10)
-  const texture = createFloatVelocityTexture(gl, grid, () => [8, 0])
-  const field: VelocityTextureField = { grid, texture, maxVelocity: [8, 8] }
+test("updates a caller-owned texture in place without recreating the domain mesh or resetting particles", async () => {
+  const gl = createContext();
+  const numParticles = 500;
+  const options = createOptions({ maxAge: 10, speedFactor: 0.1 });
+  const grid = globalGrid(10);
+  const texture = createFloatVelocityTexture(gl, grid, () => [8, 0]);
+  const field: VelocityTextureField = { grid, texture, maxVelocity: [8, 8] };
 
-  const visualiser = await createVisualiser(gl, numParticles, options, createColormap())
-  const internals = visualiser as unknown as VisualiserInternals
-  visualiser.setVelocityField(field, true)
-  const initialMeshVao = internals.meshVertexArray
-  visualiser.setView(worldView(5000))
-  visualiser.start()
+  const visualiser = await createVisualiser(gl, numParticles, options, createColormap());
+  const internals = visualiser as unknown as VisualiserInternals;
+  visualiser.setVelocityField(field, true);
+  const initialMeshVao = internals.meshVertexArray;
+  visualiser.setView(worldView(5000));
+  visualiser.start();
 
-  visualiser.renderFrame(1 / 60)
-  const before = readParticles(gl, visualiser, numParticles)
+  visualiser.renderFrame(1 / 60);
+  const before = readParticles(gl, visualiser, numParticles);
 
   // Overwrite the texture in place with northward velocity, same grid.
-  const updated = new Float32Array(2 * grid.nx * grid.ny)
+  const updated = new Float32Array(2 * grid.nx * grid.ny);
   for (let i = 0; i < grid.nx * grid.ny; i++) {
-    updated[2 * i] = 0
-    updated[2 * i + 1] = 8
+    updated[2 * i] = 0;
+    updated[2 * i + 1] = 8;
   }
-  gl.bindTexture(gl.TEXTURE_2D, texture)
-  gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, grid.nx, grid.ny, gl.RG, gl.FLOAT, updated)
-  gl.bindTexture(gl.TEXTURE_2D, null)
+  gl.bindTexture(gl.TEXTURE_2D, texture);
+  gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, grid.nx, grid.ny, gl.RG, gl.FLOAT, updated);
+  gl.bindTexture(gl.TEXTURE_2D, null);
 
-  visualiser.setVelocityField(field, false)
-  expect(internals.meshVertexArray).toBe(initialMeshVao)
-  expect(gl.isTexture(texture)).toBe(true)
+  visualiser.setVelocityField(field, false);
+  expect(internals.meshVertexArray).toBe(initialMeshVao);
+  expect(gl.isTexture(texture)).toBe(true);
 
-  const dt = 1 / 60
-  visualiser.renderFrame(dt)
-  const after = readParticles(gl, visualiser, numParticles)
+  const dt = 1 / 60;
+  visualiser.renderFrame(dt);
+  const after = readParticles(gl, visualiser, numParticles);
 
-  let continuedCount = 0
+  let continuedCount = 0;
   for (let i = 0; i < numParticles; i++) {
-    if (Math.abs(after.ages[i]! - before.ages[i]! - dt) > 1e-5) continue
+    if (Math.abs(after.ages[i]! - before.ages[i]! - dt) > 1e-5) continue;
     // A particle spawned right at +85.05° N can step past Mercator's limit and
     // go dormant on its first northward step.
-    if (after.data[4 * i + 2] === 0 && after.data[4 * i + 3] === 0) continue
-    continuedCount++
-    expect(Math.abs(after.data[4 * i + 2]!)).toBeLessThan(1e-3)
-    expect(after.data[4 * i + 3]).toBeCloseTo(8 * options.speedFactor, 3)
+    if (after.data[4 * i + 2] === 0 && after.data[4 * i + 3] === 0) continue;
+    continuedCount++;
+    expect(Math.abs(after.data[4 * i + 2]!)).toBeLessThan(1e-3);
+    expect(after.data[4 * i + 3]).toBeCloseTo(8 * options.speedFactor, 3);
   }
-  expect(continuedCount).toBeGreaterThan(0.9 * numParticles)
-  expect(gl.getError()).toBe(gl.NO_ERROR)
-  visualiser.destruct()
-  gl.deleteTexture(texture)
-})
+  expect(continuedCount).toBeGreaterThan(0.9 * numParticles);
+  expect(gl.getError()).toBe(gl.NO_ERROR);
+  visualiser.destruct();
+  gl.deleteTexture(texture);
+});
 
-test('spawns particles inside a narrow channel far thinner than one spawn-table cell', async () => {
-  const gl = createContext()
-  const numParticles = 2000
-  const options = createOptions({ maxAge: 5, speedFactor: 0.1 })
+test("spawns particles inside a narrow channel far thinner than one spawn-table cell", async () => {
+  const gl = createContext();
+  const numParticles = 2000;
+  const options = createOptions({ maxAge: 5, speedFactor: 0.1 });
   // Channel spanning 5° of longitude (~1.39% of the 360° viewport, < 0.5 cells
   // of the 32×32 geometric spawn table), with dry land everywhere else.
-  const channelWest = 20
-  const channelEast = 25
-  const grid = globalGrid(0.5)
-  const texture = createFloatVelocityTexture(gl, grid, lon =>
-    lon >= channelWest && lon <= channelEast ? [0, 10] : null
-  )
+  const channelWest = 20;
+  const channelEast = 25;
+  const grid = globalGrid(0.5);
+  const texture = createFloatVelocityTexture(gl, grid, (lon) =>
+    lon >= channelWest && lon <= channelEast ? [0, 10] : null,
+  );
 
-  const visualiser = await createVisualiser(gl, numParticles, options, createColormap())
-  visualiser.setVelocityField({ grid, texture, maxVelocity: 10 }, true)
+  const visualiser = await createVisualiser(gl, numParticles, options, createColormap());
+  visualiser.setVelocityField({ grid, texture, maxVelocity: 10 }, true);
   // Coarse 32×32 purely geometric spawn table (all cells w = 1).
-  visualiser.setView({ ...worldView(5000), spawnTable: worldSpawnTable(32) })
-  visualiser.start()
+  visualiser.setView({ ...worldView(5000), spawnTable: worldSpawnTable(32) });
+  visualiser.start();
 
-  visualiser.renderFrame(1 / 60)
-  const { data } = readParticles(gl, visualiser, numParticles)
+  visualiser.renderFrame(1 / 60);
+  const { data } = readParticles(gl, visualiser, numParticles);
 
-  let liveCount = 0
-  const deg = 180 / Math.PI
+  let liveCount = 0;
+  const deg = 180 / Math.PI;
   for (let i = 0; i < numParticles; i++) {
-    const u = data[4 * i + 2]!
-    const v = data[4 * i + 3]!
-    if (u === 0 && v === 0) continue
-    liveCount++
-    const lonDeg = data[4 * i]! * deg
+    const u = data[4 * i + 2]!;
+    const v = data[4 * i + 3]!;
+    if (u === 0 && v === 0) continue;
+    liveCount++;
+    const lonDeg = data[4 * i]! * deg;
     // Nearest-cell half-spacing tolerance (0.25°) on each bank.
-    expect(lonDeg).toBeGreaterThanOrEqual(channelWest - 0.5)
-    expect(lonDeg).toBeLessThanOrEqual(channelEast + 0.5)
-    expect(v).toBeCloseTo(10 * options.speedFactor, 3)
+    expect(lonDeg).toBeGreaterThanOrEqual(channelWest - 0.5);
+    expect(lonDeg).toBeLessThanOrEqual(channelEast + 0.5);
+    expect(v).toBeCloseTo(10 * options.speedFactor, 3);
   }
   // Even on frame 1, the GPU importance pyramid places nearly all particles in
   // the 1.39%-wide channel instead of wasting attempts on dry land.
-  expect(liveCount).toBeGreaterThan(0.85 * numParticles)
-  expect(gl.getError()).toBe(gl.NO_ERROR)
-  visualiser.destruct()
-  gl.deleteTexture(texture)
-})
+  expect(liveCount).toBeGreaterThan(0.85 * numParticles);
+  expect(gl.getError()).toBe(gl.NO_ERROR);
+  visualiser.destruct();
+  gl.deleteTexture(texture);
+});
 
-test('keeps all particles dormant when no wet cells are visible', async () => {
-  const gl = createContext()
-  const numParticles = 500
-  const grid = globalGrid(10)
-  const texture = createFloatVelocityTexture(gl, grid, () => null)
+test("keeps all particles dormant when no wet cells are visible", async () => {
+  const gl = createContext();
+  const numParticles = 500;
+  const grid = globalGrid(10);
+  const texture = createFloatVelocityTexture(gl, grid, () => null);
 
-  const visualiser = await createVisualiser(gl, numParticles, createOptions(), createColormap())
-  visualiser.setVelocityField({ grid, texture, maxVelocity: 1 }, true)
-  visualiser.setView(worldView(5000))
-  visualiser.start()
-  visualiser.renderFrame(1 / 60)
+  const visualiser = await createVisualiser(gl, numParticles, createOptions(), createColormap());
+  visualiser.setVelocityField({ grid, texture, maxVelocity: 1 }, true);
+  visualiser.setView(worldView(5000));
+  visualiser.start();
+  visualiser.renderFrame(1 / 60);
 
-  const { data } = readParticles(gl, visualiser, numParticles)
+  const { data } = readParticles(gl, visualiser, numParticles);
   for (let i = 0; i < numParticles; i++) {
-    expect(data[4 * i + 2]).toBe(0)
-    expect(data[4 * i + 3]).toBe(0)
+    expect(data[4 * i + 2]).toBe(0);
+    expect(data[4 * i + 3]).toBe(0);
   }
-  expect(gl.getError()).toBe(gl.NO_ERROR)
-  visualiser.destruct()
-  gl.deleteTexture(texture)
-})
+  expect(gl.getError()).toBe(gl.NO_ERROR);
+  visualiser.destruct();
+  gl.deleteTexture(texture);
+});
 
-test('weights GPU spawning by world-copy acceptance in the geometric spawn table', async () => {
-  const gl = createContext()
-  const numParticles = 20000
-  const field = globalField(() => [1, 0], 2)
+test("weights GPU spawning by world-copy acceptance in the geometric spawn table", async () => {
+  const gl = createContext();
+  const numParticles = 20000;
+  const field = globalField(() => [1, 0], 2);
   const visualiser = await createVisualiser(
     gl,
     numParticles,
     createOptions({ maxAge: 1e9 }),
-    createColormap()
-  )
-  visualiser.setVelocityField(field, true)
+    createColormap(),
+  );
+  visualiser.setVelocityField(field, true);
   // Left half shown in 2 world copies (w = 0.5); right half shown once (w = 1).
-  const table = worldSpawnTable(32)
+  const table = worldSpawnTable(32);
   for (let row = 0; row < table.height; row++) {
     for (let col = 0; col < table.width / 2; col++) {
-      table.data[4 * (row * table.width + col) + 3] = 0.5
+      table.data[4 * (row * table.width + col) + 3] = 0.5;
     }
   }
-  visualiser.setView({ ...worldView(1), spawnTable: table })
-  visualiser.start()
-  propagate(visualiser, 1e-6, 1)
+  visualiser.setView({ ...worldView(1), spawnTable: table });
+  visualiser.start();
+  propagate(visualiser, 1e-6, 1);
 
-  const { data } = readParticles(gl, visualiser, numParticles)
-  let westCount = 0
-  let eastCount = 0
+  const { data } = readParticles(gl, visualiser, numParticles);
+  let westCount = 0;
+  let eastCount = 0;
   for (let i = 0; i < numParticles; i++) {
-    if (data[4 * i + 2] === 0 && data[4 * i + 3] === 0) continue
-    if (data[4 * i]! < 0) westCount++
-    else eastCount++
+    if (data[4 * i + 2] === 0 && data[4 * i + 3] === 0) continue;
+    if (data[4 * i]! < 0) westCount++;
+    else eastCount++;
   }
   // Right half has 2× the acceptance weight of the left half.
-  const ratio = eastCount / westCount
-  expect(ratio).toBeGreaterThan(1.85)
-  expect(ratio).toBeLessThan(2.15)
-  expect(gl.getError()).toBe(gl.NO_ERROR)
-  visualiser.destruct()
-})
+  const ratio = eastCount / westCount;
+  expect(ratio).toBeGreaterThan(1.85);
+  expect(ratio).toBeLessThan(2.15);
+  expect(gl.getError()).toBe(gl.NO_ERROR);
+  visualiser.destruct();
+});
 
-test('GeographicStreamlineLayer builds spawn table geometrically and skips rebuilds on time updates', async () => {
-  const gl = createContext()
+test("GeographicStreamlineLayer builds spawn table geometrically and skips rebuilds on time updates", async () => {
+  const gl = createContext();
   const unproject = vi.fn(([x, y]: [number, number]) => {
-    const lon = (x / WIDTH - 0.5) * 360
-    const mercY = y / HEIGHT
-    const lat =
-      (Math.atan(Math.sinh(Math.PI * (1 - 2 * mercY))) * 180) / Math.PI
+    const lon = (x / WIDTH - 0.5) * 360;
+    const mercY = y / HEIGHT;
+    const lat = (Math.atan(Math.sinh(Math.PI * (1 - 2 * mercY))) * 180) / Math.PI;
     return {
       lng: lon,
       lat,
       distanceTo(other: { lng: number; lat: number }) {
-        return Math.abs(other.lng - lon) * 111320
-      }
-    }
-  })
+        return Math.abs(other.lng - lon) * 111320;
+      },
+    };
+  });
   const project = vi.fn(({ lng, lat }: { lng: number; lat: number }) => {
-    const phi = (lat * Math.PI) / 180
-    const mercY = 0.5 - Math.log(Math.tan(Math.PI / 4 + phi / 2)) / (2 * Math.PI)
-    return { x: (lng / 360 + 0.5) * WIDTH, y: mercY * HEIGHT }
-  })
+    const phi = (lat * Math.PI) / 180;
+    const mercY = 0.5 - Math.log(Math.tan(Math.PI / 4 + phi / 2)) / (2 * Math.PI);
+    return { x: (lng / 360 + 0.5) * WIDTH, y: mercY * HEIGHT };
+  });
   const mockMap = {
     getCanvas: () => ({ clientWidth: WIDTH, clientHeight: HEIGHT }),
     unproject,
     project,
-    triggerRepaint: vi.fn()
-  } as unknown as MapLibreMap
+    triggerRepaint: vi.fn(),
+  } as unknown as MapLibreMap;
 
   // Purely geometric buildSpawnTable produces valid unit vectors without any field.
-  const table = buildSpawnTable(mockMap, WIDTH, HEIGHT, 8)
-  expect(table.width).toBe(8)
-  expect(table.height).toBe(8)
+  const table = buildSpawnTable(mockMap, WIDTH, HEIGHT, 8);
+  expect(table.width).toBe(8);
+  expect(table.height).toBe(8);
   for (let i = 0; i < 64; i++) {
-    expect(table.data[4 * i + 3]).toBe(1)
+    expect(table.data[4 * i + 3]).toBe(1);
   }
-  unproject.mockClear()
+  unproject.mockClear();
 
-  const layer = new GeographicStreamlineLayer('test-geo', {
+  const layer = new GeographicStreamlineLayer("test-geo", {
     numParticles: 256,
     colormap: createColormap(),
     visualiserOptions: createOptions(),
-    spawnTableSize: 8
-  })
-  layer.onAdd(mockMap, gl)
-  await layer.waitForInitialisation()
-  await layer.visualiser!.prepare(mercatorShaderData)
+    spawnTableSize: 8,
+  });
+  layer.onAdd(mockMap, gl);
+  await layer.waitForInitialisation();
+  await layer.visualiser!.prepare(mercatorShaderData);
 
-  const chunk1 = globalField(() => [5, 0], 10)
-  const sampleSpy1 = vi.spyOn(chunk1, 'sample')
-  layer.setVelocityField(chunk1, true)
+  const chunk1 = globalField(() => [5, 0], 10);
+  const sampleSpy1 = vi.spyOn(chunk1, "sample");
+  layer.setVelocityField(chunk1, true);
 
   const renderArgs = {
     shaderData: mercatorShaderData,
-    defaultProjectionData: worldProjection
-  } as unknown as CustomRenderMethodInput
+    defaultProjectionData: worldProjection,
+  } as unknown as CustomRenderMethodInput;
 
   // First render builds the geometric spawn table once without calling field.sample().
-  layer.render(gl, renderArgs)
-  const unprojectAfterFrame1 = unproject.mock.calls.length
-  expect(unprojectAfterFrame1).toBeGreaterThan(0)
-  expect(sampleSpy1).not.toHaveBeenCalled()
+  layer.render(gl, renderArgs);
+  const unprojectAfterFrame1 = unproject.mock.calls.length;
+  expect(unprojectAfterFrame1).toBeGreaterThan(0);
+  expect(sampleSpy1).not.toHaveBeenCalled();
 
   // Time-step update with another chunk: must NOT rebuild the spawn table or call sample().
-  const chunk2 = globalField(() => [0, 5], 10)
-  const sampleSpy2 = vi.spyOn(chunk2, 'sample')
-  layer.setVelocityField(chunk2, false)
-  layer.render(gl, renderArgs)
-  expect(unproject.mock.calls).toHaveLength(unprojectAfterFrame1)
-  expect(sampleSpy2).not.toHaveBeenCalled()
+  const chunk2 = globalField(() => [0, 5], 10);
+  const sampleSpy2 = vi.spyOn(chunk2, "sample");
+  layer.setVelocityField(chunk2, false);
+  layer.render(gl, renderArgs);
+  expect(unproject.mock.calls).toHaveLength(unprojectAfterFrame1);
+  expect(sampleSpy2).not.toHaveBeenCalled();
 
   // Switch to a caller-owned WebGLTexture: still no spawn-table rebuild, and
   // the texture survives layer.onRemove().
-  const grid = globalGrid(10)
-  const extTex = createFloatVelocityTexture(gl, grid, () => [3, 4])
-  layer.setVelocityField({ grid, texture: extTex, maxVelocity: 5 }, false)
-  layer.render(gl, renderArgs)
-  expect(unproject.mock.calls).toHaveLength(unprojectAfterFrame1)
-  expect(gl.getError()).toBe(gl.NO_ERROR)
+  const grid = globalGrid(10);
+  const extTex = createFloatVelocityTexture(gl, grid, () => [3, 4]);
+  layer.setVelocityField({ grid, texture: extTex, maxVelocity: 5 }, false);
+  layer.render(gl, renderArgs);
+  expect(unproject.mock.calls).toHaveLength(unprojectAfterFrame1);
+  expect(gl.getError()).toBe(gl.NO_ERROR);
 
-  layer.onRemove()
-  expect(gl.isTexture(extTex)).toBe(true)
-  gl.deleteTexture(extTex)
-})
+  layer.onRemove();
+  expect(gl.isTexture(extTex)).toBe(true);
+  gl.deleteTexture(extTex);
+});
 
-test('rejects invalid VelocityTextureField descriptors without corrupting state', async () => {
-  const gl = createContext()
-  const visualiser = await createVisualiser(gl, 64, createOptions(), createColormap())
-  const grid = globalGrid(10)
-  const texture = createFloatVelocityTexture(gl, grid, () => [1, 0])
+test("rejects invalid VelocityTextureField descriptors without corrupting state", async () => {
+  const gl = createContext();
+  const visualiser = await createVisualiser(gl, 64, createOptions(), createColormap());
+  const grid = globalGrid(10);
+  const texture = createFloatVelocityTexture(gl, grid, () => [1, 0]);
 
   expect(() =>
-    visualiser.setVelocityField(
-      { grid, texture: null as unknown as WebGLTexture },
-      true
-    )
-  ).toThrow()
-  expect(() =>
-    visualiser.setVelocityField({ grid: { ...grid, dx: -1 }, texture }, true)
-  ).toThrow()
+    visualiser.setVelocityField({ grid, texture: null as unknown as WebGLTexture }, true),
+  ).toThrow();
+  expect(() => visualiser.setVelocityField({ grid: { ...grid, dx: -1 }, texture }, true)).toThrow();
   expect(() =>
     visualiser.setVelocityField(
       {
         grid,
         texture,
-        encoding: { type: 'rg8', uScale: NaN, uOffset: 0, vScale: 1, vOffset: 0 }
+        encoding: { type: "rg8", uScale: NaN, uOffset: 0, vScale: 1, vOffset: 0 },
       },
-      true
-    )
-  ).toThrow()
+      true,
+    ),
+  ).toThrow();
+  expect(() => visualiser.setVelocityField({ grid, texture, maxVelocity: -1 }, true)).toThrow();
   expect(() =>
-    visualiser.setVelocityField({ grid, texture, maxVelocity: -1 }, true)
-  ).toThrow()
-  expect(() =>
-    visualiser.setVelocityField({ grid, texture, maxVelocity: [1, NaN] }, true)
-  ).toThrow()
+    visualiser.setVelocityField({ grid, texture, maxVelocity: [1, NaN] }, true),
+  ).toThrow();
   expect(() =>
     visualiser.setVelocityField(
-      { grid, texture, encoding: { type: 'float', missingThreshold: Infinity } },
-      true
-    )
-  ).toThrow()
+      { grid, texture, encoding: { type: "float", missingThreshold: Infinity } },
+      true,
+    ),
+  ).toThrow();
 
-  expect(gl.isTexture(texture)).toBe(true)
-  visualiser.destruct()
-  expect(visualiser.isInitialised).toBe(false)
-  expect(() => visualiser.setVelocityField({ grid, texture }, true)).toThrow()
-  gl.deleteTexture(texture)
-})
+  expect(gl.isTexture(texture)).toBe(true);
+  visualiser.destruct();
+  expect(visualiser.isInitialised).toBe(false);
+  expect(() => visualiser.setVelocityField({ grid, texture }, true)).toThrow();
+  gl.deleteTexture(texture);
+});
 
-test('fades the entire trail texture on a frame that rebuilds the spawn pyramid', async () => {
-  const gl = createContext()
+test("fades the entire trail texture on a frame that rebuilds the spawn pyramid", async () => {
+  const gl = createContext();
   const visualiser = await createVisualiser(
     gl,
     16,
     createOptions({ fadeAmountPerSecond: 30, particleSize: 1 }),
-    createColormap(20)
-  )
-  const grid = globalGrid(10)
-  const texture = createFloatVelocityTexture(gl, grid, () => [5, 0])
-  visualiser.setVelocityField({ grid, texture, maxVelocity: 5 }, true)
-  visualiser.setView(worldView(5000))
-  visualiser.start()
+    createColormap(20),
+  );
+  const grid = globalGrid(10);
+  const texture = createFloatVelocityTexture(gl, grid, () => [5, 0]);
+  visualiser.setVelocityField({ grid, texture, maxVelocity: 5 }, true);
+  visualiser.setView(worldView(5000));
+  visualiser.start();
 
   // First frame builds the pyramid cleanly.
-  visualiser.renderFrame(1 / 60)
+  visualiser.renderFrame(1 / 60);
 
-  const internals = visualiser as unknown as VisualiserInternals
-  if (!internals.fadeRenderer) throw new Error('Fade renderer not initialised.')
+  const internals = visualiser as unknown as VisualiserInternals;
+  if (!internals.fadeRenderer) throw new Error("Fade renderer not initialised.");
 
   // Fill the entire trail texture with opaque white, then update the velocity
   // field in place without resetting particles (marking the pyramid stale).
-  gl.bindFramebuffer(gl.FRAMEBUFFER, internals.fadeRenderer.framebuffer)
-  gl.clearColor(1, 1, 1, 1)
-  gl.clear(gl.COLOR_BUFFER_BIT)
-  gl.bindFramebuffer(gl.FRAMEBUFFER, null)
+  gl.bindFramebuffer(gl.FRAMEBUFFER, internals.fadeRenderer.framebuffer);
+  gl.clearColor(1, 1, 1, 1);
+  gl.clear(gl.COLOR_BUFFER_BIT);
+  gl.bindFramebuffer(gl.FRAMEBUFFER, null);
 
-  visualiser.setVelocityField({ grid, texture, maxVelocity: 5 }, false)
-  visualiser.setView({ ...worldView(5000), cameraChanged: false })
+  visualiser.setVelocityField({ grid, texture, maxVelocity: 5 }, false);
+  visualiser.setView({ ...worldView(5000), cameraChanged: false });
   // Fade by 0.5 (fadeAmountPerSecond=30 * dt=1/60) without moving the camera.
-  visualiser.renderFrame(1 / 60)
+  visualiser.renderFrame(1 / 60);
 
   // Sample several pixels away from (0, 0) in the trail texture to confirm the
   // full viewport was faded rather than only the 1x1 pyramid root corner.
-  gl.bindFramebuffer(gl.FRAMEBUFFER, internals.fadeRenderer.framebuffer)
-  const sample = new Uint8Array(4)
+  gl.bindFramebuffer(gl.FRAMEBUFFER, internals.fadeRenderer.framebuffer);
+  const sample = new Uint8Array(4);
   const points: Array<[number, number]> = [
     [WIDTH / 2, HEIGHT / 2],
     [WIDTH - 10, HEIGHT - 10],
-    [WIDTH / 4, (3 * HEIGHT) / 4]
-  ]
+    [WIDTH / 4, (3 * HEIGHT) / 4],
+  ];
   for (const [x, y] of points) {
-    gl.readPixels(x, y, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, sample)
-    expect(sample[3]!).toBeLessThan(200)
+    gl.readPixels(x, y, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, sample);
+    expect(sample[3]!).toBeLessThan(200);
   }
-  gl.bindFramebuffer(gl.FRAMEBUFFER, null)
+  gl.bindFramebuffer(gl.FRAMEBUFFER, null);
 
-  expect(gl.getError()).toBe(gl.NO_ERROR)
-  visualiser.destruct()
-  gl.deleteTexture(texture)
-})
+  expect(gl.getError()).toBe(gl.NO_ERROR);
+  visualiser.destruct();
+  gl.deleteTexture(texture);
+});
 
-test('rebuilds spawn pyramid when an external texture wet mask changes in place', async () => {
-  const gl = createContext()
-  const numParticles = 1000
+test("rebuilds spawn pyramid when an external texture wet mask changes in place", async () => {
+  const gl = createContext();
+  const numParticles = 1000;
   const visualiser = await createVisualiser(
     gl,
     numParticles,
     createOptions({ maxAge: 0.5 }),
-    createColormap(20)
-  )
-  const grid = globalGrid(10)
+    createColormap(20),
+  );
+  const grid = globalGrid(10);
   // Initially only the eastern hemisphere is wet.
-  const texture = createFloatVelocityTexture(gl, grid, lon =>
-    lon > 20 ? [5, 0] : [MISSING_FLOAT_SENTINEL, MISSING_FLOAT_SENTINEL]
-  )
-  visualiser.setVelocityField({ grid, texture, maxVelocity: 5 }, true)
-  visualiser.setView(worldView(5000))
-  visualiser.start()
+  const texture = createFloatVelocityTexture(gl, grid, (lon) =>
+    lon > 20 ? [5, 0] : [MISSING_FLOAT_SENTINEL, MISSING_FLOAT_SENTINEL],
+  );
+  visualiser.setVelocityField({ grid, texture, maxVelocity: 5 }, true);
+  visualiser.setView(worldView(5000));
+  visualiser.start();
 
-  for (let frame = 0; frame < 10; frame++) visualiser.renderFrame(1 / 60)
-  const eastBatch = readParticles(gl, visualiser, numParticles)
-  let eastCount = 0
+  for (let frame = 0; frame < 10; frame++) visualiser.renderFrame(1 / 60);
+  const eastBatch = readParticles(gl, visualiser, numParticles);
+  let eastCount = 0;
   for (let i = 0; i < numParticles; i++) {
     if (eastBatch.data[4 * i + 2] !== 0 || eastBatch.data[4 * i + 3] !== 0) {
-      expect(eastBatch.data[4 * i]!).toBeGreaterThan(0)
-      eastCount++
+      expect(eastBatch.data[4 * i]!).toBeGreaterThan(0);
+      eastCount++;
     }
   }
-  expect(eastCount).toBeGreaterThan(numParticles * 0.5)
+  expect(eastCount).toBeGreaterThan(numParticles * 0.5);
 
   // Mutate the same WebGLTexture in place so only the western hemisphere is wet.
-  const updated = new Float32Array(grid.nx * grid.ny * 2)
+  const updated = new Float32Array(grid.nx * grid.ny * 2);
   for (let row = 0; row < grid.ny; row++) {
     for (let col = 0; col < grid.nx; col++) {
-      const lon = grid.x0 + col * grid.dx
-      const offset = 2 * (row * grid.nx + col)
+      const lon = grid.x0 + col * grid.dx;
+      const offset = 2 * (row * grid.nx + col);
       if (lon < -20) {
-        updated[offset] = 5
-        updated[offset + 1] = 0
+        updated[offset] = 5;
+        updated[offset + 1] = 0;
       } else {
-        updated[offset] = MISSING_FLOAT_SENTINEL
-        updated[offset + 1] = MISSING_FLOAT_SENTINEL
+        updated[offset] = MISSING_FLOAT_SENTINEL;
+        updated[offset + 1] = MISSING_FLOAT_SENTINEL;
       }
     }
   }
-  gl.bindTexture(gl.TEXTURE_2D, texture)
-  gl.texSubImage2D(
-    gl.TEXTURE_2D,
-    0,
-    0,
-    0,
-    grid.nx,
-    grid.ny,
-    gl.RG,
-    gl.FLOAT,
-    updated
-  )
-  gl.bindTexture(gl.TEXTURE_2D, null)
+  gl.bindTexture(gl.TEXTURE_2D, texture);
+  gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, grid.nx, grid.ny, gl.RG, gl.FLOAT, updated);
+  gl.bindTexture(gl.TEXTURE_2D, null);
 
   // Notify visualiser without resetting particles; existing eastern particles
   // become dormant on dry land and respawn into the newly wet western hemisphere.
-  visualiser.setVelocityField({ grid, texture, maxVelocity: 5 }, false)
-  for (let frame = 0; frame < 15; frame++) visualiser.renderFrame(1 / 60)
+  visualiser.setVelocityField({ grid, texture, maxVelocity: 5 }, false);
+  for (let frame = 0; frame < 15; frame++) visualiser.renderFrame(1 / 60);
 
-  const westBatch = readParticles(gl, visualiser, numParticles)
-  let westCount = 0
+  const westBatch = readParticles(gl, visualiser, numParticles);
+  let westCount = 0;
   for (let i = 0; i < numParticles; i++) {
     if (westBatch.data[4 * i + 2] !== 0 || westBatch.data[4 * i + 3] !== 0) {
-      expect(westBatch.data[4 * i]!).toBeLessThan(0)
-      westCount++
+      expect(westBatch.data[4 * i]!).toBeLessThan(0);
+      westCount++;
     }
   }
-  expect(westCount).toBeGreaterThan(numParticles * 0.5)
-  expect(gl.getError()).toBe(gl.NO_ERROR)
+  expect(westCount).toBeGreaterThan(numParticles * 0.5);
+  expect(gl.getError()).toBe(gl.NO_ERROR);
 
-  visualiser.destruct()
-  gl.deleteTexture(texture)
-})
+  visualiser.destruct();
+  gl.deleteTexture(texture);
+});
 
-test('VelocityTextureField handles omitted maxVelocity and maxVelocity = 0', async () => {
-  const gl = createContext()
-  const visualiser = await createVisualiser(
-    gl,
-    128,
-    createOptions(),
-    createColormap(20)
-  )
-  const grid = globalGrid(10)
-  const texture = createFloatVelocityTexture(gl, grid, () => [5, 0])
-  const internals = visualiser as unknown as VisualiserInternals
+test("VelocityTextureField handles omitted maxVelocity and maxVelocity = 0", async () => {
+  const gl = createContext();
+  const visualiser = await createVisualiser(gl, 128, createOptions(), createColormap(20));
+  const grid = globalGrid(10);
+  const texture = createFloatVelocityTexture(gl, grid, () => [5, 0]);
+  const internals = visualiser as unknown as VisualiserInternals;
 
   // Omitting maxVelocity falls back to colormap.end (20) for substep dtMin.
-  visualiser.setVelocityField({ grid, texture }, true)
-  expect(Number.isFinite(internals.dtMin)).toBe(true)
-  expect(internals.dtMin).toBeGreaterThan(0)
+  visualiser.setVelocityField({ grid, texture }, true);
+  expect(Number.isFinite(internals.dtMin)).toBe(true);
+  expect(internals.dtMin).toBeGreaterThan(0);
 
   // maxVelocity: 0 produces dtMin = Infinity (no substepping) without errors.
-  visualiser.setVelocityField({ grid, texture, maxVelocity: 0 }, false)
-  expect(internals.dtMin).toBe(Infinity)
+  visualiser.setVelocityField({ grid, texture, maxVelocity: 0 }, false);
+  expect(internals.dtMin).toBe(Infinity);
 
-  visualiser.setView(worldView(5000))
-  visualiser.start()
-  visualiser.renderFrame(1 / 60)
-  expect(gl.getError()).toBe(gl.NO_ERROR)
+  visualiser.setView(worldView(5000));
+  visualiser.start();
+  visualiser.renderFrame(1 / 60);
+  expect(gl.getError()).toBe(gl.NO_ERROR);
 
-  visualiser.destruct()
-  gl.deleteTexture(texture)
-})
+  visualiser.destruct();
+  gl.deleteTexture(texture);
+});
 
-test('MagnitudeColoredParticles blends without double-premultiplication and respects particleOverlayOpacity', async () => {
-  const gl = createContext()
+test("MagnitudeColoredParticles blends without double-premultiplication and respects particleOverlayOpacity", async () => {
+  const gl = createContext();
   const visualiser = await createVisualiser(
     gl,
     16,
     createOptions({
-      style: StreamlineStyle.MagnitudeColoredParticles
+      style: StreamlineStyle.MagnitudeColoredParticles,
     }),
-    createColormap(20)
-  )
-  visualiser.setVelocityField(globalField(() => [20, 0]), true)
-  visualiser.setView(worldView(5000))
+    createColormap(20),
+  );
+  visualiser.setVelocityField(
+    globalField(() => [20, 0]),
+    true,
+  );
+  visualiser.setView(worldView(5000));
 
-  const internals = visualiser as unknown as VisualiserInternals
-  const programs = internals.programs.get(mercatorShaderData)
-  if (!programs) throw new Error('Programs are not ready.')
-  if (!internals.fadeRenderer) throw new Error('Fade renderer not initialised.')
+  const internals = visualiser as unknown as VisualiserInternals;
+  const programs = internals.programs.get(mercatorShaderData);
+  if (!programs) throw new Error("Programs are not ready.");
+  if (!internals.fadeRenderer) throw new Error("Fade renderer not initialised.");
 
   // Fill the trail texture with a half-faded alpha (128/255).
-  gl.bindFramebuffer(gl.FRAMEBUFFER, internals.fadeRenderer.framebuffer)
-  gl.clearColor(1, 1, 1, 128 / 255)
-  gl.clear(gl.COLOR_BUFFER_BIT)
-  gl.bindFramebuffer(gl.FRAMEBUFFER, null)
+  gl.bindFramebuffer(gl.FRAMEBUFFER, internals.fadeRenderer.framebuffer);
+  gl.clearColor(1, 1, 1, 128 / 255);
+  gl.clear(gl.COLOR_BUFFER_BIT);
+  gl.bindFramebuffer(gl.FRAMEBUFFER, null);
 
   await assertMagnitudeColoredParticleBlending({
     gl,
     width: WIDTH,
     height: HEIGHT,
     drawComposite: () => internals.drawComposite(programs),
-    setOpacity: particleOverlayOpacity =>
-      visualiser.updateOptions({ particleOverlayOpacity })
-  })
+    setOpacity: (particleOverlayOpacity) => visualiser.updateOptions({ particleOverlayOpacity }),
+  });
 
-  expect(gl.getError()).toBe(gl.NO_ERROR)
-  visualiser.destruct()
-})
+  expect(gl.getError()).toBe(gl.NO_ERROR);
+  visualiser.destruct();
+});
