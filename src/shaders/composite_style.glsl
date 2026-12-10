@@ -17,9 +17,7 @@ vec4 composite_style(vec4 magnitude_color, vec4 particle_color) {
         return color;
     } else if (u_style == 2) {
         // Particles coloured by velocity magnitude on a transparent background.
-        vec4 color = magnitude_color * particle_color.a;
-        color.a = particle_color.a;
-        return color;
+        return vec4(magnitude_color.rgb, particle_color.a * u_particle_opacity);
     } else if (u_style == 3) {
         // Coloured particles on velocity magnitude.
         vec4 color = magnitude_color;

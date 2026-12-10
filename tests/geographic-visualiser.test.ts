@@ -57,9 +57,11 @@ const worldProjection: ProjectionUniformData = {
 
 interface VisualiserInternals {
   outputBuffers: ParticleBuffers
+  fadeRenderer: { framebuffer: WebGLFramebuffer }
   programs: { get(data: ProjectionShaderData): GeographicPrograms | null }
   propagate(programs: GeographicPrograms, dt: number): void
   drawParticles(programs: GeographicPrograms, isSprite: boolean): void
+  drawComposite(programs: GeographicPrograms): void
 }
 
 interface ScreenVisualiserInternals {
@@ -677,4 +679,71 @@ test('builds the domain mesh over the outer cell edges', () => {
   expect(ys[ys.length - 1]).toBe(SOUTH_POLE_Y)
   // The regional grid above does not reach the poles.
   expect(Math.min(...vertices.filter((_, i) => i % 2 === 1))).toBeGreaterThan(0)
+})
+
+test('MagnitudeColoredParticles blends without double-premultiplication and respects particleOverlayOpacity', async () => {
+  const gl = createContext()
+  const visualiser = await createVisualiser(
+    gl,
+    16,
+    createOptions({
+      style: StreamlineStyle.MagnitudeColoredParticles
+    }),
+    createColormap(20)
+  )
+  visualiser.setVelocityField(globalField(() => [20, 0]), true)
+  visualiser.setView(worldView(5000))
+
+  const internals = visualiser as unknown as VisualiserInternals
+  const programs = internals.programs.get(mercatorShaderData)
+  if (!programs) throw new Error('Programs are not ready.')
+
+  // Fill the trail texture with a half-faded alpha (128/255).
+  gl.bindFramebuffer(gl.FRAMEBUFFER, internals.fadeRenderer.framebuffer)
+  gl.clearColor(1, 1, 1, 128 / 255)
+  gl.clear(gl.COLOR_BUFFER_BIT)
+  gl.bindFramebuffer(gl.FRAMEBUFFER, null)
+
+  const renderOnBackground = (bg: [number, number, number, number]) => {
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null)
+    gl.viewport(0, 0, WIDTH, HEIGHT)
+    gl.clearColor(...bg)
+    gl.clear(gl.COLOR_BUFFER_BIT)
+    internals.drawComposite(programs)
+    const pixel = new Uint8Array(4)
+    gl.readPixels(WIDTH / 2, HEIGHT / 2, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, pixel)
+    return Array.from(pixel.subarray(0, 3))
+  }
+
+  // With opacity 1.0 and trail alpha 128/255 (~0.502), straight-alpha blending
+  // of red (255, 0, 0) onto white yields ~(255, 127, 127), not darkened ~(191, 127, 127).
+  const onWhiteFull = renderOnBackground([1, 1, 1, 1])
+  expect(Math.abs(onWhiteFull[0]! - 255)).toBeLessThanOrEqual(1)
+  expect(Math.abs(onWhiteFull[1]! - 127)).toBeLessThanOrEqual(1)
+  expect(Math.abs(onWhiteFull[2]! - 127)).toBeLessThanOrEqual(1)
+
+  // Blending onto black yields linear a * 255 (~128), not a^2 * 255 (~64).
+  const onBlackFull = renderOnBackground([0, 0, 0, 1])
+  expect(Math.abs(onBlackFull[0]! - 128)).toBeLessThanOrEqual(1)
+  expect(onBlackFull[1]).toBe(0)
+  expect(onBlackFull[2]).toBe(0)
+
+  // particleOverlayOpacity = 0.5 halves the effective alpha (~0.251).
+  await visualiser.updateOptions({ particleOverlayOpacity: 0.5 })
+  const onWhiteHalf = renderOnBackground([1, 1, 1, 1])
+  expect(Math.abs(onWhiteHalf[0]! - 255)).toBeLessThanOrEqual(1)
+  expect(Math.abs(onWhiteHalf[1]! - 191)).toBeLessThanOrEqual(1)
+  expect(Math.abs(onWhiteHalf[2]! - 191)).toBeLessThanOrEqual(1)
+
+  const onBlackHalf = renderOnBackground([0, 0, 0, 1])
+  expect(Math.abs(onBlackHalf[0]! - 64)).toBeLessThanOrEqual(1)
+  expect(onBlackHalf[1]).toBe(0)
+  expect(onBlackHalf[2]).toBe(0)
+
+  // particleOverlayOpacity = 0 leaves the background untouched.
+  await visualiser.updateOptions({ particleOverlayOpacity: 0 })
+  expect(renderOnBackground([1, 1, 1, 1])).toEqual([255, 255, 255])
+
+  expect(gl.getError()).toBe(gl.NO_ERROR)
+  visualiser.destruct()
 })
