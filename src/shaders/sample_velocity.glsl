@@ -9,8 +9,6 @@ const float SAMPLE_VELOCITY_PI = 3.14159265358979;
 const float MERCATOR_RADIUS = 6378137.0;
 // Latitude limit of Web Mercator, in radians (85.05112878 degrees).
 const float VELOCITY_MERCATOR_MAX_LATITUDE = 1.4844222297;
-// Float values below this are missing (the uploaded sentinel is -3e38).
-const float MISSING_FLOAT_THRESHOLD = -1.0e38;
 
 const int VELOCITY_CRS_LONLAT = 0;
 const int VELOCITY_CRS_MERCATOR = 1;
@@ -31,6 +29,8 @@ struct VelocityGrid {
     // VELOCITY_ENCODING_RG8 or VELOCITY_ENCODING_FLOAT.
     int encoding;
     // For RG8: (u scale, u offset, v scale, v offset) per normalised value.
+    // For float: decode.x is the missing threshold (values strictly below it
+    // are missing, alongside NaN and Inf).
     vec4 decode;
 };
 
@@ -59,7 +59,7 @@ vec2 velocity_grid_position(VelocityGrid grid, vec2 lonlat) {
 }
 
 // Reads one cell. Returns false if it is missing or outside the grid.
-bool fetch_velocity(sampler2D values, VelocityGrid grid, ivec2 cell, out vec2 velocity) {
+bool fetch_velocity(highp sampler2D values, VelocityGrid grid, ivec2 cell, out vec2 velocity) {
     velocity = vec2(0.0);
     if (grid.wraps) {
         // GLSL's % is undefined for negative operands.
@@ -73,7 +73,17 @@ bool fetch_velocity(sampler2D values, VelocityGrid grid, ivec2 cell, out vec2 ve
         if (is_missing_velocity(raw)) return false;
         velocity = raw.rg * grid.decode.xz + grid.decode.yw;
     } else {
-        if (raw.r < MISSING_FLOAT_THRESHOLD || raw.g < MISSING_FLOAT_THRESHOLD) return false;
+        float threshold = grid.decode.x;
+        if (
+            raw.r < threshold ||
+            raw.g < threshold ||
+            isnan(raw.r) ||
+            isnan(raw.g) ||
+            isinf(raw.r) ||
+            isinf(raw.g)
+        ) {
+            return false;
+        }
         velocity = raw.rg;
     }
     return true;
@@ -85,7 +95,7 @@ bool fetch_velocity(sampler2D values, VelocityGrid grid, ivec2 cell, out vec2 ve
 // Otherwise the velocity is interpolated bilinearly over the four surrounding
 // cells, leaving out missing ones and renormalising the weights. The nearest
 // cell always has a weight of at least 1/4, so the weights never sum to zero.
-bool sample_velocity(sampler2D values, VelocityGrid grid, vec2 lonlat, out vec2 velocity) {
+bool sample_velocity(highp sampler2D values, VelocityGrid grid, vec2 lonlat, out vec2 velocity) {
     velocity = vec2(0.0);
     vec2 position = velocity_grid_position(grid, lonlat);
 

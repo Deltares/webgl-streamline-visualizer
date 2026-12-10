@@ -11,7 +11,7 @@ uniform vec3 u_particle_color;
 
 uniform sampler2D u_particle_texture;
 uniform sampler2D u_colormap_texture;
-uniform sampler2D u_velocity_values;
+uniform highp sampler2D u_velocity_values;
 uniform VelocityGrid u_velocity_grid;
 
 uniform float u_colormap_start;

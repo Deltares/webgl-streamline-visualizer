@@ -1,4 +1,4 @@
-import type { RegularVelocityChunk } from './regular-velocity-chunk'
+import { gridWraps, type RegularGrid } from './regular-velocity-chunk'
 
 /** A rectangle in Web Mercator 0..1, with y running from north to south. */
 export interface MercatorBounds {
@@ -27,9 +27,12 @@ function mercatorYToLatitude(y: number): number {
   return (Math.atan(Math.sinh(Math.PI * (1 - 2 * y))) * 180) / Math.PI
 }
 
-/** Returns the outer cell edges of a chunk's grid in Web Mercator 0..1. */
-export function mercatorBoundsOf(chunk: RegularVelocityChunk): MercatorBounds {
-  const { crs, nx, ny, x0, y0, dx, dy } = chunk.grid
+/** Returns the outer cell edges of a field's grid in Web Mercator 0..1. */
+export function mercatorBoundsOf(field: {
+  grid: Readonly<RegularGrid>
+  wraps?: boolean
+}): MercatorBounds {
+  const { crs, nx, ny, x0, y0, dx, dy } = field.grid
   const westEdge = x0 - 0.5 * dx
   const eastEdge = x0 + (nx - 0.5) * dx
   const yEdgeA = y0 - 0.5 * dy
@@ -53,7 +56,8 @@ export function mercatorBoundsOf(chunk: RegularVelocityChunk): MercatorBounds {
     north = latitudeToMercatorY(northEdge)
     south = latitudeToMercatorY(southEdge)
   }
-  if (chunk.wraps) east = west + 1
+  const wraps = field.wraps ?? gridWraps(field.grid)
+  if (wraps) east = west + 1
   return { west, east, north, south }
 }
 

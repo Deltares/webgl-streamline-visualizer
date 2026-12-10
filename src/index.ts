@@ -18,8 +18,13 @@ export { VelocityImage } from './utils/velocity-image'
 export {
   RegularVelocityChunk,
   MISSING_FLOAT_SENTINEL,
+  type FloatVelocityEncoding,
+  type GeographicVelocityField,
+  type RG8VelocityEncoding,
   type RegularGrid,
-  type RegularGridCrs
+  type RegularGridCrs,
+  type VelocityTextureEncoding,
+  type VelocityTextureField
 } from './geographic/regular-velocity-chunk'
 export {
   GeographicStreamlineLayer,
