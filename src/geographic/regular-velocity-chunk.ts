@@ -38,8 +38,11 @@ const DEFAULT_MISSING_FLOAT_THRESHOLD = -1e38
  * storing physical `(u, v)` directly in the R and G channels.
  *
  * Components strictly below {@link missingThreshold} (default `-1e38`, matching
- * {@link MISSING_FLOAT_SENTINEL}), as well as `NaN` and `±Infinity` (e.g.
- * `-3e38` stored in `RG16F`), are treated as missing.
+ * {@link MISSING_FLOAT_SENTINEL}), as well as `NaN` and `±Infinity`, are
+ * treated as missing. Note that when rendering into an `RG16F` render target,
+ * OpenGL ES 3.0 allows float16 overflow to clamp to `-65504.0` instead of
+ * producing `-Infinity`; callers targeting `RG16F` FBOs should pass an explicit
+ * {@link missingThreshold} (e.g. `-65000`) or write `NaN`/`-Infinity`.
  */
 export interface FloatVelocityEncoding {
   type: 'float'
@@ -421,6 +424,9 @@ export function resolveVelocityFieldMetadata(
     }
   }
 
+  if (!field.texture) {
+    throw new Error('VelocityTextureField requires a WebGLTexture.')
+  }
   validateGrid(field.grid)
   const grid: RegularGrid = { ...field.grid }
   const wraps = gridWraps(grid)

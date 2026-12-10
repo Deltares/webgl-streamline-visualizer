@@ -9,8 +9,6 @@ const float SAMPLE_VELOCITY_PI = 3.14159265358979;
 const float MERCATOR_RADIUS = 6378137.0;
 // Latitude limit of Web Mercator, in radians (85.05112878 degrees).
 const float VELOCITY_MERCATOR_MAX_LATITUDE = 1.4844222297;
-// Default float missing threshold (the uploaded sentinel is -3e38).
-const float MISSING_FLOAT_THRESHOLD = -1.0e38;
 
 const int VELOCITY_CRS_LONLAT = 0;
 const int VELOCITY_CRS_MERCATOR = 1;
@@ -61,7 +59,7 @@ vec2 velocity_grid_position(VelocityGrid grid, vec2 lonlat) {
 }
 
 // Reads one cell. Returns false if it is missing or outside the grid.
-bool fetch_velocity(sampler2D values, VelocityGrid grid, ivec2 cell, out vec2 velocity) {
+bool fetch_velocity(highp sampler2D values, VelocityGrid grid, ivec2 cell, out vec2 velocity) {
     velocity = vec2(0.0);
     if (grid.wraps) {
         // GLSL's % is undefined for negative operands.
@@ -97,7 +95,7 @@ bool fetch_velocity(sampler2D values, VelocityGrid grid, ivec2 cell, out vec2 ve
 // Otherwise the velocity is interpolated bilinearly over the four surrounding
 // cells, leaving out missing ones and renormalising the weights. The nearest
 // cell always has a weight of at least 1/4, so the weights never sum to zero.
-bool sample_velocity(sampler2D values, VelocityGrid grid, vec2 lonlat, out vec2 velocity) {
+bool sample_velocity(highp sampler2D values, VelocityGrid grid, vec2 lonlat, out vec2 velocity) {
     velocity = vec2(0.0);
     vec2 position = velocity_grid_position(grid, lonlat);
 

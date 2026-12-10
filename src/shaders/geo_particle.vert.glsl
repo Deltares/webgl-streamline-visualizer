@@ -11,7 +11,7 @@ precision highp int;
 #include sphere;
 #include spawn_table;
 
-uniform sampler2D u_velocity_values;
+uniform highp sampler2D u_velocity_values;
 uniform VelocityGrid u_velocity_grid;
 
 // Maps the screen to the sphere: unit vector in xyz, geometric acceptance in w.
@@ -56,8 +56,8 @@ uint hash(uint x) {
 }
 
 float random_float(inout uint state) {
-    state = hash(state);
-    return float(state >> 8u) / 16777216.0;
+    state += 0x9e3779b9u;
+    return float(hash(state) >> 8u) / 16777216.0;
 }
 
 // Picks a wet, visible screen position by descending the GPU importance

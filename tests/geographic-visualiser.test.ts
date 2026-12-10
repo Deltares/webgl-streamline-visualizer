@@ -67,6 +67,8 @@ interface VisualiserInternals {
   outputBuffers: ParticleBuffers
   velocityTexture: WebGLTexture | null
   meshVertexArray: WebGLVertexArrayObject | null
+  fadeRenderer: { framebuffer: WebGLFramebuffer } | null
+  dtMin: number
   programs: { get(data: ProjectionShaderData): GeographicPrograms | null }
   propagate(programs: GeographicPrograms, dt: number): void
   drawParticles(programs: GeographicPrograms, isSprite: boolean): void
@@ -463,8 +465,7 @@ test('keeps particles out of areas without data and draws the composite there', 
     createColormap()
   )
   visualiser.setVelocityField(field, true)
-  // Spawn table marks the western half invalid, as GeographicStreamlineLayer
-  // does from the field's coverage.
+  // Spawn table masks the western half out explicitly (e.g. off-globe cells).
   const table = worldSpawnTable()
   for (let row = 0; row < table.height; row++) {
     for (let column = 0; column < table.width / 2; column++) {
@@ -1194,6 +1195,12 @@ test('rejects invalid VelocityTextureField descriptors without corrupting state'
   const texture = createFloatVelocityTexture(gl, grid, () => [1, 0])
 
   expect(() =>
+    visualiser.setVelocityField(
+      { grid, texture: null as unknown as WebGLTexture },
+      true
+    )
+  ).toThrow()
+  expect(() =>
     visualiser.setVelocityField({ grid: { ...grid, dx: -1 }, texture }, true)
   ).toThrow()
   expect(() =>
@@ -1220,6 +1227,168 @@ test('rejects invalid VelocityTextureField descriptors without corrupting state'
   ).toThrow()
 
   expect(gl.isTexture(texture)).toBe(true)
+  visualiser.destruct()
+  expect(visualiser.isInitialised).toBe(false)
+  expect(() => visualiser.setVelocityField({ grid, texture }, true)).toThrow()
+  gl.deleteTexture(texture)
+})
+
+test('fades the entire trail texture on a frame that rebuilds the spawn pyramid', async () => {
+  const gl = createContext()
+  const visualiser = await createVisualiser(
+    gl,
+    16,
+    createOptions({ fadeAmountPerSecond: 30, particleSize: 1 }),
+    createColormap(20)
+  )
+  const grid = globalGrid(10)
+  const texture = createFloatVelocityTexture(gl, grid, () => [5, 0])
+  visualiser.setVelocityField({ grid, texture, maxVelocity: 5 }, true)
+  visualiser.setView(worldView(5000))
+  visualiser.start()
+
+  // First frame builds the pyramid cleanly.
+  visualiser.renderFrame(1 / 60)
+
+  const internals = visualiser as unknown as VisualiserInternals
+  if (!internals.fadeRenderer) throw new Error('Fade renderer not initialised.')
+
+  // Fill the entire trail texture with opaque white, then update the velocity
+  // field in place without resetting particles (marking the pyramid stale).
+  gl.bindFramebuffer(gl.FRAMEBUFFER, internals.fadeRenderer.framebuffer)
+  gl.clearColor(1, 1, 1, 1)
+  gl.clear(gl.COLOR_BUFFER_BIT)
+  gl.bindFramebuffer(gl.FRAMEBUFFER, null)
+
+  visualiser.setVelocityField({ grid, texture, maxVelocity: 5 }, false)
+  visualiser.setView({ ...worldView(5000), cameraChanged: false })
+  // Fade by 0.5 (fadeAmountPerSecond=30 * dt=1/60) without moving the camera.
+  visualiser.renderFrame(1 / 60)
+
+  // Sample several pixels away from (0, 0) in the trail texture to confirm the
+  // full viewport was faded rather than only the 1x1 pyramid root corner.
+  gl.bindFramebuffer(gl.FRAMEBUFFER, internals.fadeRenderer.framebuffer)
+  const sample = new Uint8Array(4)
+  const points: Array<[number, number]> = [
+    [WIDTH / 2, HEIGHT / 2],
+    [WIDTH - 10, HEIGHT - 10],
+    [WIDTH / 4, (3 * HEIGHT) / 4]
+  ]
+  for (const [x, y] of points) {
+    gl.readPixels(x, y, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, sample)
+    expect(sample[3]!).toBeLessThan(200)
+  }
+  gl.bindFramebuffer(gl.FRAMEBUFFER, null)
+
+  expect(gl.getError()).toBe(gl.NO_ERROR)
+  visualiser.destruct()
+  gl.deleteTexture(texture)
+})
+
+test('rebuilds spawn pyramid when an external texture wet mask changes in place', async () => {
+  const gl = createContext()
+  const numParticles = 1000
+  const visualiser = await createVisualiser(
+    gl,
+    numParticles,
+    createOptions({ maxAge: 0.5 }),
+    createColormap(20)
+  )
+  const grid = globalGrid(10)
+  // Initially only the eastern hemisphere is wet.
+  const texture = createFloatVelocityTexture(gl, grid, lon =>
+    lon > 20 ? [5, 0] : [MISSING_FLOAT_SENTINEL, MISSING_FLOAT_SENTINEL]
+  )
+  visualiser.setVelocityField({ grid, texture, maxVelocity: 5 }, true)
+  visualiser.setView(worldView(5000))
+  visualiser.start()
+
+  for (let frame = 0; frame < 10; frame++) visualiser.renderFrame(1 / 60)
+  const eastBatch = readParticles(gl, visualiser, numParticles)
+  let eastCount = 0
+  for (let i = 0; i < numParticles; i++) {
+    if (eastBatch.data[4 * i + 2] !== 0 || eastBatch.data[4 * i + 3] !== 0) {
+      expect(eastBatch.data[4 * i]!).toBeGreaterThan(0)
+      eastCount++
+    }
+  }
+  expect(eastCount).toBeGreaterThan(numParticles * 0.5)
+
+  // Mutate the same WebGLTexture in place so only the western hemisphere is wet.
+  const updated = new Float32Array(grid.nx * grid.ny * 2)
+  for (let row = 0; row < grid.ny; row++) {
+    for (let col = 0; col < grid.nx; col++) {
+      const lon = grid.x0 + col * grid.dx
+      const offset = 2 * (row * grid.nx + col)
+      if (lon < -20) {
+        updated[offset] = 5
+        updated[offset + 1] = 0
+      } else {
+        updated[offset] = MISSING_FLOAT_SENTINEL
+        updated[offset + 1] = MISSING_FLOAT_SENTINEL
+      }
+    }
+  }
+  gl.bindTexture(gl.TEXTURE_2D, texture)
+  gl.texSubImage2D(
+    gl.TEXTURE_2D,
+    0,
+    0,
+    0,
+    grid.nx,
+    grid.ny,
+    gl.RG,
+    gl.FLOAT,
+    updated
+  )
+  gl.bindTexture(gl.TEXTURE_2D, null)
+
+  // Notify visualiser without resetting particles; existing eastern particles
+  // become dormant on dry land and respawn into the newly wet western hemisphere.
+  visualiser.setVelocityField({ grid, texture, maxVelocity: 5 }, false)
+  for (let frame = 0; frame < 15; frame++) visualiser.renderFrame(1 / 60)
+
+  const westBatch = readParticles(gl, visualiser, numParticles)
+  let westCount = 0
+  for (let i = 0; i < numParticles; i++) {
+    if (westBatch.data[4 * i + 2] !== 0 || westBatch.data[4 * i + 3] !== 0) {
+      expect(westBatch.data[4 * i]!).toBeLessThan(0)
+      westCount++
+    }
+  }
+  expect(westCount).toBeGreaterThan(numParticles * 0.5)
+  expect(gl.getError()).toBe(gl.NO_ERROR)
+
+  visualiser.destruct()
+  gl.deleteTexture(texture)
+})
+
+test('VelocityTextureField handles omitted maxVelocity and maxVelocity = 0', async () => {
+  const gl = createContext()
+  const visualiser = await createVisualiser(
+    gl,
+    128,
+    createOptions(),
+    createColormap(20)
+  )
+  const grid = globalGrid(10)
+  const texture = createFloatVelocityTexture(gl, grid, () => [5, 0])
+  const internals = visualiser as unknown as VisualiserInternals
+
+  // Omitting maxVelocity falls back to colormap.end (20) for substep dtMin.
+  visualiser.setVelocityField({ grid, texture }, true)
+  expect(Number.isFinite(internals.dtMin)).toBe(true)
+  expect(internals.dtMin).toBeGreaterThan(0)
+
+  // maxVelocity: 0 produces dtMin = Infinity (no substepping) without errors.
+  visualiser.setVelocityField({ grid, texture, maxVelocity: 0 }, false)
+  expect(internals.dtMin).toBe(Infinity)
+
+  visualiser.setView(worldView(5000))
+  visualiser.start()
+  visualiser.renderFrame(1 / 60)
+  expect(gl.getError()).toBe(gl.NO_ERROR)
+
   visualiser.destruct()
   gl.deleteTexture(texture)
 })

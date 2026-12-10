@@ -134,7 +134,11 @@ export class SpawnPyramid {
     gl.bindFramebuffer(gl.FRAMEBUFFER, null)
     this.tempFbo = tempFbo
 
-    this.emptyVao = gl.createVertexArray()
+    const emptyVao = gl.createVertexArray()
+    if (emptyVao === null) {
+      throw new Error('Failed to create spawn pyramid vertex array.')
+    }
+    this.emptyVao = emptyVao
   }
 
   /** Rebuilds the wet-mask level 0 and reduces it up to the 1×1 root. */

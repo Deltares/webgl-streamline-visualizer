@@ -212,13 +212,18 @@ export class GeographicStreamlineVisualiser {
 
   destruct(): void {
     const gl = this.gl
+    this.isRendering = false
     this.programs.destruct()
     this.fadeRenderer?.destruct()
+    this.fadeRenderer = null
     this.spawnPyramid?.destruct()
     this.spawnPyramid = null
     this.inputBuffers?.destroy()
+    this.inputBuffers = null
     this.outputBuffers?.destroy()
+    this.outputBuffers = null
     gl.deleteTransformFeedback(this.transformFeedback)
+    this.transformFeedback = null
     for (const texture of [
       this.particleDataTexture,
       this.particleAgeTexture,
@@ -231,8 +236,20 @@ export class GeographicStreamlineVisualiser {
     ]) {
       gl.deleteTexture(texture)
     }
+    this.particleDataTexture = null
+    this.particleAgeTexture = null
+    this.trailTexture = null
+    this.particleTexture = null
+    this.spriteTexture = null
+    this.colormapTexture = null
     this.velocityTexture = null
     this.ownsVelocityTexture = false
+    this.field = null
+    this.fieldMeta = null
+    this.meshBounds = null
+    this.spawnTable = null
+    this.spawnTableTexture = null
+    this.isSpawnPyramidStale = true
     this.deleteQuad()
     this.deleteMesh()
   }
@@ -402,8 +419,10 @@ export class GeographicStreamlineVisualiser {
     // moves, so clear them. The particles themselves stay on the map.
     if (this.view.cameraChanged) this.fadeRenderer.clear()
 
-    this.fadeRenderer.render(this.computeFadeAmount(dt))
+    // Restore the viewport before fading, since updateSpawnPyramid() ends at
+    // the 1×1 pyramid root.
     gl.viewport(0, 0, this.width, this.height)
+    this.fadeRenderer.render(this.computeFadeAmount(dt))
 
     const needSubstepping = dt > this.dtMin
     const numSubSteps = needSubstepping

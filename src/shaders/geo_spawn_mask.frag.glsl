@@ -6,7 +6,7 @@ precision highp int;
 #include sample_velocity;
 #include spawn_table;
 
-uniform sampler2D u_velocity_values;
+uniform highp sampler2D u_velocity_values;
 uniform VelocityGrid u_velocity_grid;
 uniform highp sampler2D u_spawn_table;
 uniform ivec2 u_spawn_table_size;
@@ -44,7 +44,7 @@ void main() {
             vec2 velocity;
             if (sample_velocity(u_velocity_values, u_velocity_grid, position, velocity) &&
                 dot(velocity, velocity) > 0.0) {
-                max_acceptance = max(max_acceptance, acceptance);
+                max_acceptance = max(max_acceptance, min(acceptance, 1.0));
                 if (max_acceptance >= 1.0) break;
             }
         }
