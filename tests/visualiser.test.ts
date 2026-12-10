@@ -3,7 +3,11 @@ import { StreamlineStyle } from '@/render'
 import { Colormap } from '@/utils/colormap'
 import { VelocityImage } from '@/utils/velocity-image'
 import { StreamlineVisualiser } from '@/visualiser'
-import { createWebGl2Context, readTexture } from './utils'
+import {
+  assertMagnitudeColoredParticleBlending,
+  createWebGl2Context,
+  readTexture
+} from './utils'
 
 interface VisualiserInternals {
   trailTexture: WebGLTexture
@@ -227,45 +231,14 @@ test('MagnitudeColoredParticles blends without double-premultiplication and resp
   const internals = visualiser as unknown as VisualiserInternals
   fillTrailTexture(gl, internals, [1, 1, 1, 128 / 255])
 
-  const renderOnBackground = (bg: [number, number, number, number]) => {
-    gl.bindFramebuffer(gl.FRAMEBUFFER, null)
-    gl.viewport(0, 0, 16, 16)
-    gl.clearColor(...bg)
-    gl.clear(gl.COLOR_BUFFER_BIT)
-    visualiser.renderCopy()
-    const pixel = new Uint8Array(4)
-    gl.readPixels(8, 8, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, pixel)
-    return Array.from(pixel.subarray(0, 3))
-  }
-
-  // With opacity 1.0 and trail alpha 128/255 (~0.502), straight-alpha blending
-  // of red (255, 0, 0) onto white yields ~(255, 127, 127), not darkened ~(191, 127, 127).
-  const onWhiteFull = renderOnBackground([1, 1, 1, 1])
-  expect(Math.abs(onWhiteFull[0]! - 255)).toBeLessThanOrEqual(1)
-  expect(Math.abs(onWhiteFull[1]! - 127)).toBeLessThanOrEqual(1)
-  expect(Math.abs(onWhiteFull[2]! - 127)).toBeLessThanOrEqual(1)
-
-  // Blending onto black yields linear a * 255 (~128), not a^2 * 255 (~64).
-  const onBlackFull = renderOnBackground([0, 0, 0, 1])
-  expect(Math.abs(onBlackFull[0]! - 128)).toBeLessThanOrEqual(1)
-  expect(onBlackFull[1]).toBe(0)
-  expect(onBlackFull[2]).toBe(0)
-
-  // particleOverlayOpacity = 0.5 halves the effective alpha (~0.251).
-  await visualiser.updateOptions({ particleOverlayOpacity: 0.5 })
-  const onWhiteHalf = renderOnBackground([1, 1, 1, 1])
-  expect(Math.abs(onWhiteHalf[0]! - 255)).toBeLessThanOrEqual(1)
-  expect(Math.abs(onWhiteHalf[1]! - 191)).toBeLessThanOrEqual(1)
-  expect(Math.abs(onWhiteHalf[2]! - 191)).toBeLessThanOrEqual(1)
-
-  const onBlackHalf = renderOnBackground([0, 0, 0, 1])
-  expect(Math.abs(onBlackHalf[0]! - 64)).toBeLessThanOrEqual(1)
-  expect(onBlackHalf[1]).toBe(0)
-  expect(onBlackHalf[2]).toBe(0)
-
-  // particleOverlayOpacity = 0 leaves the background untouched.
-  await visualiser.updateOptions({ particleOverlayOpacity: 0 })
-  expect(renderOnBackground([1, 1, 1, 1])).toEqual([255, 255, 255])
+  await assertMagnitudeColoredParticleBlending({
+    gl,
+    width: 16,
+    height: 16,
+    drawComposite: () => visualiser.renderCopy(),
+    setOpacity: particleOverlayOpacity =>
+      visualiser.updateOptions({ particleOverlayOpacity })
+  })
 
   expect(gl.getError()).toBe(gl.NO_ERROR)
   visualiser.destruct()
