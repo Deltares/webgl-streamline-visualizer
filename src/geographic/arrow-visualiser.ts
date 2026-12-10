@@ -138,6 +138,18 @@ interface ResolvedArrowOptions {
   haloWidthPx: number
 }
 
+function assertPositiveFinite(name: string, value: number): void {
+  if (!Number.isFinite(value) || value <= 0) {
+    throw new RangeError(`${name} must be a finite positive number.`)
+  }
+}
+
+function assertNonNegativeFinite(name: string, value: number): void {
+  if (!Number.isFinite(value) || value < 0) {
+    throw new RangeError(`${name} must be a finite non-negative number.`)
+  }
+}
+
 function resolveArrowOptions(
   options: GeographicArrowOptions
 ): ResolvedArrowOptions {
@@ -154,36 +166,18 @@ function resolveArrowOptions(
   const haloColor = options.haloColor ?? DEFAULT_HALO_COLOR
   const haloWidthPx = options.haloWidthPx ?? DEFAULT_HALO_WIDTH_PX
 
-  if (!Number.isFinite(spacingPx) || spacingPx <= 0) {
-    throw new Error('spacingPx must be a finite positive number.')
-  }
-  if (!Number.isFinite(minLengthPx) || minLengthPx < 0) {
-    throw new Error('minLengthPx must be a finite non-negative number.')
-  }
-  if (!Number.isFinite(maxLengthPx) || maxLengthPx < 0) {
-    throw new Error('maxLengthPx must be a finite non-negative number.')
-  }
-  if (!Number.isFinite(strokeWidthPx) || strokeWidthPx <= 0) {
-    throw new Error('strokeWidthPx must be a finite positive number.')
-  }
-  if (!Number.isFinite(headScale) || headScale < 0) {
-    throw new Error('headScale must be a finite non-negative number.')
-  }
-  if (!Number.isFinite(minSpeed) || minSpeed < 0) {
-    throw new Error('minSpeed must be a finite non-negative number.')
-  }
-  if (maxSpeed !== undefined && (!Number.isFinite(maxSpeed) || maxSpeed < 0)) {
-    throw new Error('maxSpeed must be a finite non-negative number.')
-  }
-  if (!Number.isFinite(speedExponent) || speedExponent <= 0) {
-    throw new Error('speedExponent must be a finite positive number.')
-  }
+  assertPositiveFinite('spacingPx', spacingPx)
+  assertNonNegativeFinite('minLengthPx', minLengthPx)
+  assertNonNegativeFinite('maxLengthPx', maxLengthPx)
+  assertPositiveFinite('strokeWidthPx', strokeWidthPx)
+  assertNonNegativeFinite('headScale', headScale)
+  assertNonNegativeFinite('minSpeed', minSpeed)
+  if (maxSpeed !== undefined) assertNonNegativeFinite('maxSpeed', maxSpeed)
+  assertPositiveFinite('speedExponent', speedExponent)
   if (!Number.isFinite(opacity)) {
-    throw new Error('opacity must be a finite number.')
+    throw new TypeError('opacity must be a finite number.')
   }
-  if (!Number.isFinite(haloWidthPx) || haloWidthPx < 0) {
-    throw new Error('haloWidthPx must be a finite non-negative number.')
-  }
+  assertNonNegativeFinite('haloWidthPx', haloWidthPx)
 
   return {
     spacingPx,
@@ -231,6 +225,100 @@ export function computeDyadicLevel(
   return { zCont, levelBase, levelFine, cellSize }
 }
 
+interface LatticeSlice {
+  iyMin: number
+  iyMax: number
+  n: number
+  delta: number
+}
+
+function computeGlobeIntervalPass(
+  fieldRange: [number, number],
+  viewRange: [number, number],
+  slice: LatticeSlice
+): ArrowDrawPass | null {
+  const w = Math.max(fieldRange[0], viewRange[0])
+  const e = Math.min(fieldRange[1], viewRange[1])
+  if (w > e) return null
+  const ixMin = Math.max(0, Math.ceil(w / slice.delta))
+  const ixMax = Math.min(slice.n - 1, Math.floor(e / slice.delta))
+  return ixMin <= ixMax
+    ? { ixMin, ixMax, iyMin: slice.iyMin, iyMax: slice.iyMax, worldOffset: 0 }
+    : null
+}
+
+function computeGlobeDrawPasses(
+  fieldBounds: MercatorBounds,
+  fieldWraps: boolean,
+  visibleBounds: MercatorBounds | null,
+  slice: LatticeSlice
+): ArrowDrawPass[] {
+  const fieldIntervals: [number, number][] = fieldWraps
+    ? [[0, 1]]
+    : wrapUnitIntervals(fieldBounds.west, fieldBounds.east)
+  const viewIntervals: [number, number][] = visibleBounds
+    ? wrapUnitIntervals(visibleBounds.west, visibleBounds.east)
+    : [[0, 1]]
+
+  const passes: ArrowDrawPass[] = []
+  for (const fieldRange of fieldIntervals) {
+    for (const viewRange of viewIntervals) {
+      const pass = computeGlobeIntervalPass(fieldRange, viewRange, slice)
+      if (pass) passes.push(pass)
+    }
+  }
+  return passes
+}
+
+function computeMercatorCopyPass(
+  fieldBounds: MercatorBounds,
+  fieldWraps: boolean,
+  visibleBounds: MercatorBounds | null,
+  copy: number,
+  slice: LatticeSlice
+): ArrowDrawPass | null {
+  const fw = fieldWraps ? copy : fieldBounds.west + copy
+  const fe = fieldWraps ? copy + 1 : fieldBounds.east + copy
+  const w = visibleBounds ? Math.max(fw, visibleBounds.west) : fw
+  const e = visibleBounds ? Math.min(fe, visibleBounds.east) : fe
+  if (w > e) return null
+
+  const rawMin = Math.ceil((w - copy) / slice.delta)
+  const rawMax = Math.floor((e - copy) / slice.delta)
+  const ixMin = fieldWraps ? Math.max(0, rawMin) : rawMin
+  const ixMax = fieldWraps ? Math.min(slice.n - 1, rawMax) : rawMax
+  return ixMin <= ixMax
+    ? {
+        ixMin,
+        ixMax,
+        iyMin: slice.iyMin,
+        iyMax: slice.iyMax,
+        worldOffset: copy
+      }
+    : null
+}
+
+function computeMercatorDrawPasses(
+  fieldBounds: MercatorBounds,
+  fieldWraps: boolean,
+  visibleBounds: MercatorBounds | null,
+  worldCopies: [number, number],
+  slice: LatticeSlice
+): ArrowDrawPass[] {
+  const passes: ArrowDrawPass[] = []
+  for (let copy = worldCopies[0]; copy <= worldCopies[1]; copy++) {
+    const pass = computeMercatorCopyPass(
+      fieldBounds,
+      fieldWraps,
+      visibleBounds,
+      copy,
+      slice
+    )
+    if (pass) passes.push(pass)
+  }
+  return passes
+}
+
 /**
  * Computes the lattice index rectangles to draw for the current field and view.
  */
@@ -255,52 +343,18 @@ export function computeArrowDrawPasses(
   const iyMax = Math.min(n - 1, Math.floor(south / delta))
   if (iyMin > iyMax) return []
 
-  const passes: ArrowDrawPass[] = []
-
+  const slice: LatticeSlice = { iyMin, iyMax, n, delta }
   if (isGlobe) {
-    const fieldIntervals: [number, number][] = fieldWraps
-      ? [[0, 1]]
-      : wrapUnitIntervals(fieldBounds.west, fieldBounds.east)
-    const viewIntervals: [number, number][] = visibleBounds
-      ? wrapUnitIntervals(visibleBounds.west, visibleBounds.east)
-      : [[0, 1]]
-
-    for (const [fw, fe] of fieldIntervals) {
-      for (const [vw, ve] of viewIntervals) {
-        const w = Math.max(fw, vw)
-        const e = Math.min(fe, ve)
-        if (w > e) continue
-        const ixMin = Math.max(0, Math.ceil(w / delta))
-        const ixMax = Math.min(n - 1, Math.floor(e / delta))
-        if (ixMin <= ixMax) {
-          passes.push({ ixMin, ixMax, iyMin, iyMax, worldOffset: 0 })
-        }
-      }
-    }
-    return passes
+    return computeGlobeDrawPasses(fieldBounds, fieldWraps, visibleBounds, slice)
   }
 
-  for (let copy = worldCopies[0]; copy <= worldCopies[1]; copy++) {
-    const fw = fieldWraps ? copy : fieldBounds.west + copy
-    const fe = fieldWraps ? copy + 1 : fieldBounds.east + copy
-    const w = visibleBounds ? Math.max(fw, visibleBounds.west) : fw
-    const e = visibleBounds ? Math.min(fe, visibleBounds.east) : fe
-    if (w > e) continue
-
-    const localW = w - copy
-    const localE = e - copy
-    const ixMin = fieldWraps
-      ? Math.max(0, Math.ceil(localW / delta))
-      : Math.ceil(localW / delta)
-    const ixMax = fieldWraps
-      ? Math.min(n - 1, Math.floor(localE / delta))
-      : Math.floor(localE / delta)
-    if (ixMin <= ixMax) {
-      passes.push({ ixMin, ixMax, iyMin, iyMax, worldOffset: copy })
-    }
-  }
-
-  return passes
+  return computeMercatorDrawPasses(
+    fieldBounds,
+    fieldWraps,
+    visibleBounds,
+    worldCopies,
+    slice
+  )
 }
 
 async function createArrowProgram(
@@ -393,7 +447,7 @@ export class GeographicArrowVisualiser {
   }
 
   /** Allocates the static quad geometry and optional colormap texture. */
-  async initialise(colormap?: Colormap): Promise<void> {
+  initialise(colormap?: Colormap): void {
     const gl = this.gl
 
     this.quadVertexArray = gl.createVertexArray()

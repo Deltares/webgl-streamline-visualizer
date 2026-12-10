@@ -209,7 +209,7 @@ async function createVisualiser(
   shaderData: ProjectionShaderData = mercatorShaderData
 ): Promise<GeographicArrowVisualiser> {
   const visualiser = new GeographicArrowVisualiser(gl, WIDTH, HEIGHT, options)
-  await visualiser.initialise(colormap)
+  visualiser.initialise(colormap)
   await visualiser.prepareProjection(shaderData)
   return visualiser
 }

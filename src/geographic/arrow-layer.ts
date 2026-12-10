@@ -56,7 +56,6 @@ export class GeographicArrowLayer implements CustomLayerInterface {
 
   private map: Map | null = null
   private _visualiser: GeographicArrowVisualiser | null = null
-  private initialisation: Promise<void> | null = null
   private field: GeographicVelocityField | null = null
   private colormap: Colormap | undefined
   private arrowOptions: GeographicArrowOptions
@@ -98,27 +97,18 @@ export class GeographicArrowLayer implements CustomLayerInterface {
     this._visualiser = visualiser
     this.isViewStale = true
 
-    const initialColormap = this.colormap
-    this.initialisation = visualiser.initialise(initialColormap).then(() => {
-      // The layer may have been removed while initialising.
-      if (this._visualiser !== visualiser) return
-      // Replay any options or colormap updates received before initialise() resolved.
-      visualiser.setOptions(this.arrowOptions)
-      if (this.colormap && this.colormap !== initialColormap) {
-        visualiser.setColorMap(this.colormap)
-      }
+    try {
+      visualiser.initialise(this.colormap)
       if (this.field) visualiser.setVelocityField(this.field)
       map.triggerRepaint()
-    })
-    this.initialisation.catch(error =>
+    } catch (error) {
       console.error('Failed to initialise the arrow visualiser:', error)
-    )
+    }
   }
 
   onRemove(): void {
     this._visualiser?.destruct()
     this._visualiser = null
-    this.initialisation = null
     this.map = null
     this.previousMatrix = null
     this.previousTransition = Number.NaN
@@ -128,9 +118,13 @@ export class GeographicArrowLayer implements CustomLayerInterface {
     this.visibleBounds = null
   }
 
-  /** Resolves when the layer has been added and its visualiser is ready. */
-  async waitForInitialisation(): Promise<void> {
-    await this.initialisation
+  /**
+   * Resolves when the layer has been added and its visualiser is ready.
+   *
+   * Kept as a Promise-returning method to mirror `GeographicStreamlineLayer`.
+   */
+  waitForInitialisation(): Promise<void> {
+    return Promise.resolve()
   }
 
   /**
@@ -281,6 +275,114 @@ function latitudeToMercatorY(lat: number): number {
   return 0.5 - Math.log(Math.tan(Math.PI / 4 + phi / 2)) / (2 * Math.PI)
 }
 
+interface ViewportSampleSummary {
+  minX: number
+  maxX: number
+  minY: number
+  maxY: number
+  skyCount: number
+  unitXs: number[]
+}
+
+function sampleViewportPoint(
+  map: Map,
+  x: number,
+  y: number
+): { mx: number; my: number } | null {
+  const location = map.unproject([x, y])
+  if (!Number.isFinite(location.lng) || !Number.isFinite(location.lat)) {
+    return null
+  }
+  const back = map.project(location)
+  if (Math.hypot(back.x - x, back.y - y) > 2) return null
+  return {
+    mx: location.lng / 360 + 0.5,
+    my: latitudeToMercatorY(location.lat)
+  }
+}
+
+function sampleViewportMercator(
+  map: Map,
+  cssWidth: number,
+  cssHeight: number,
+  isGlobe: boolean
+): ViewportSampleSummary {
+  const unitXs: number[] = []
+  let minX = Infinity
+  let maxX = -Infinity
+  let minY = Infinity
+  let maxY = -Infinity
+  let skyCount = 0
+
+  const last = VIEW_SAMPLE_GRID_SIZE - 1
+  for (let row = 0; row < VIEW_SAMPLE_GRID_SIZE; row++) {
+    const y = (row / last) * cssHeight
+    for (let col = 0; col < VIEW_SAMPLE_GRID_SIZE; col++) {
+      const sample = sampleViewportPoint(map, (col / last) * cssWidth, y)
+      if (!sample) {
+        skyCount++
+        continue
+      }
+      minX = Math.min(minX, sample.mx)
+      maxX = Math.max(maxX, sample.mx)
+      minY = Math.min(minY, sample.my)
+      maxY = Math.max(maxY, sample.my)
+      if (isGlobe) unitXs.push(sample.mx - Math.floor(sample.mx))
+    }
+  }
+
+  return { minX, maxX, minY, maxY, skyCount, unitXs }
+}
+
+function findLargestCircularGap(sortedXs: number[]): {
+  largestGap: number
+  gapStart: number
+  gapEnd: number
+} {
+  let largestGap = -1
+  let gapStart = 0
+  let gapEnd = 1
+  for (let i = 0; i < sortedXs.length; i++) {
+    const current = sortedXs[i]!
+    const next = i + 1 < sortedXs.length ? sortedXs[i + 1]! : sortedXs[0]! + 1
+    const gap = next - current
+    if (gap > largestGap) {
+      largestGap = gap
+      gapStart = current
+      gapEnd = next >= 1 ? next - 1 : next
+    }
+  }
+  return { largestGap, gapStart, gapEnd }
+}
+
+function computeGlobeVisibleBounds(
+  sample: ViewportSampleSummary,
+  north: number,
+  south: number,
+  padFactor: number,
+  cellMargin: number
+): MercatorBounds {
+  sample.unitXs.sort((a, b) => a - b)
+  const { largestGap, gapStart, gapEnd } = findLargestCircularGap(sample.unitXs)
+
+  if (largestGap < 0.2) {
+    // Polar views wrap all longitudes; if the pole falls between grid samples,
+    // extend north/south to the Mercator boundary so arrows around the pole are kept.
+    return {
+      west: 0,
+      east: 1,
+      north: sample.minY < 0.2 ? 0 : north,
+      south: sample.maxY > 0.8 ? 1 : south
+    }
+  }
+
+  const arcSpan = 1 - largestGap
+  const padX = Math.max(arcSpan * padFactor, cellMargin)
+  const west = gapEnd - padX
+  const east = (gapStart < gapEnd ? gapStart + 1 : gapStart) + padX
+  return { west, east, north, south }
+}
+
 /**
  * Estimates the visible Web Mercator bounds by sampling a coarse grid over the
  * viewport. Returns `null` when the full field domain should be used (for
@@ -298,96 +400,31 @@ export function computeVisibleMercatorBounds(
 
   const { levelFine } = computeDyadicLevel(zoom, spacingPx)
   const cellMargin = (spacingPx * 2) / (MAPLIBRE_TILE_SIZE * 2 ** zoom)
+  const sample = sampleViewportMercator(map, cssWidth, cssHeight, isGlobe)
 
-  const xs: number[] = []
-  let minX = Infinity
-  let maxX = -Infinity
-  let minY = Infinity
-  let maxY = -Infinity
-  let skyCount = 0
-
-  const last = VIEW_SAMPLE_GRID_SIZE - 1
-  for (let row = 0; row < VIEW_SAMPLE_GRID_SIZE; row++) {
-    const y = (row / last) * cssHeight
-    for (let col = 0; col < VIEW_SAMPLE_GRID_SIZE; col++) {
-      const x = (col / last) * cssWidth
-      const location = map.unproject([x, y])
-      if (!Number.isFinite(location.lng) || !Number.isFinite(location.lat)) {
-        skyCount++
-        continue
-      }
-      const back = map.project(location)
-      if (Math.hypot(back.x - x, back.y - y) > 2) {
-        skyCount++
-        continue
-      }
-      const mx = location.lng / 360 + 0.5
-      const my = latitudeToMercatorY(location.lat)
-      minX = Math.min(minX, mx)
-      maxX = Math.max(maxX, mx)
-      minY = Math.min(minY, my)
-      maxY = Math.max(maxY, my)
-      if (isGlobe) {
-        xs.push(mx - Math.floor(mx))
-      }
-    }
-  }
-
-  if (!Number.isFinite(minX)) return null
+  if (!Number.isFinite(sample.minX)) return null
 
   // At low zoom on the globe where the horizon is visible, the whole dyadic
   // lattice is tiny (<= 128 × 128), so letting the vertex shader cull behind
   // the horizon avoids clipping arrows near curved limbs or poles.
-  if (isGlobe && skyCount > 0 && levelFine <= 7) {
+  if (isGlobe && sample.skyCount > 0 && levelFine <= 7) {
     return null
   }
 
-  const padFactor = skyCount > 0 ? 0.25 : 0.15
-  const padY = Math.max((maxY - minY) * padFactor, cellMargin)
-  const north = Math.max(0, minY - padY)
-  const south = Math.min(1, maxY + padY)
+  const padFactor = sample.skyCount > 0 ? 0.25 : 0.15
+  const padY = Math.max((sample.maxY - sample.minY) * padFactor, cellMargin)
+  const north = Math.max(0, sample.minY - padY)
+  const south = Math.min(1, sample.maxY + padY)
 
-  if (!isGlobe) {
-    const padX = Math.max((maxX - minX) * padFactor, cellMargin)
-    return {
-      west: minX - padX,
-      east: maxX + padX,
-      north,
-      south
-    }
+  if (isGlobe) {
+    return computeGlobeVisibleBounds(sample, north, south, padFactor, cellMargin)
   }
 
-  // On the globe, find the largest circular gap in sampled longitudes to handle
-  // antimeridian crossings and polar views without losing visible arcs.
-  xs.sort((a, b) => a - b)
-  let largestGap = -1
-  let gapStart = 0
-  let gapEnd = 1
-  for (let i = 0; i < xs.length; i++) {
-    const current = xs[i]!
-    const next = i + 1 < xs.length ? xs[i + 1]! : xs[0]! + 1
-    const gap = next - current
-    if (gap > largestGap) {
-      largestGap = gap
-      gapStart = current
-      gapEnd = next >= 1 ? next - 1 : next
-    }
+  const padX = Math.max((sample.maxX - sample.minX) * padFactor, cellMargin)
+  return {
+    west: sample.minX - padX,
+    east: sample.maxX + padX,
+    north,
+    south
   }
-
-  if (largestGap < 0.2) {
-    // Polar views wrap all longitudes; if the pole falls between grid samples,
-    // extend north/south to the Mercator boundary so arrows around the pole are kept.
-    return {
-      west: 0,
-      east: 1,
-      north: minY < 0.2 ? 0 : north,
-      south: maxY > 0.8 ? 1 : south
-    }
-  }
-
-  const arcSpan = 1 - largestGap
-  const padX = Math.max(arcSpan * padFactor, cellMargin)
-  const west = gapEnd - padX
-  const east = (gapStart < gapEnd ? gapStart + 1 : gapStart) + padX
-  return { west, east, north, south }
 }
