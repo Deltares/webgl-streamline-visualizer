@@ -9,13 +9,18 @@ precision highp int;
 #include is_missing_velocity;
 #include sample_velocity;
 #include sphere;
+#include spawn_table;
 
-uniform sampler2D u_velocity_values;
+uniform highp sampler2D u_velocity_values;
 uniform VelocityGrid u_velocity_grid;
 
-// Maps the screen to the sphere: unit vector in xyz, spawn probability in w.
+// Maps the screen to the sphere: unit vector in xyz, geometric acceptance in w.
 uniform highp sampler2D u_spawn_table;
 uniform ivec2 u_spawn_table_size;
+// GPU-built importance pyramid of wet, visible screen cells (uint weights).
+uniform highp usampler2D u_spawn_pyramid;
+uniform int u_spawn_pyramid_size;
+uniform int u_spawn_pyramid_levels;
 uniform uint u_seed;
 
 uniform float u_speed_factor;
@@ -38,7 +43,8 @@ in float a_particle_age;
 out vec4 v_new_particle_data;
 out float v_new_particle_age;
 
-const int MAX_SPAWN_ATTEMPTS = 4;
+const int MAX_SPAWN_ATTEMPTS = 8;
+const float SPAWN_WEIGHT_SCALE = 120.0;
 
 uint hash(uint x) {
     x ^= x >> 16u;
@@ -50,40 +56,64 @@ uint hash(uint x) {
 }
 
 float random_float(inout uint state) {
-    state = hash(state);
-    return float(state >> 8u) / 16777216.0;
+    state += 0x9e3779b9u;
+    return float(hash(state) >> 8u) / 16777216.0;
 }
 
-// Picks a random screen position and returns the location on the sphere under
-// it, interpolating unit vectors from the spawn table.
-//
-// The table's w is the probability of accepting a spawn in a cell: 0 where
-// nothing may spawn, and 1 / n where a location shows on screen in n world
-// copies, so that particle density on screen stays uniform.
+// Picks a wet, visible screen position by descending the GPU importance
+// pyramid, then maps it to the sphere through the geometric spawn table and
+// verifies velocity validity directly against `u_velocity_values`.
 bool spawn(inout uint state, out vec2 position) {
     position = vec2(0.0);
-    ivec2 last = u_spawn_table_size - 1;
+    int top_level = u_spawn_pyramid_levels - 1;
+    uint total = texelFetch(u_spawn_pyramid, ivec2(0), top_level).r;
+    if (total == 0u) return false;
+
+    float inv_size = 1.0 / float(u_spawn_pyramid_size);
     for (int attempt = 0; attempt < MAX_SPAWN_ATTEMPTS; attempt++) {
-        // Cell centres are at integer table positions; the screen edges are
-        // half a cell outside the outer centres. Extrapolate there rather than
-        // clamping, which would put all particles of the outer half-cells on
-        // the outer centres.
-        vec2 table = vec2(random_float(state), random_float(state)) * vec2(u_spawn_table_size) - 0.5;
-        ivec2 base = clamp(ivec2(floor(table)), ivec2(0), max(last - 1, ivec2(0)));
-        ivec2 next = min(base + 1, last);
-        vec2 f = table - vec2(base);
+        ivec2 cell = ivec2(0);
+        bool valid_path = true;
+        for (int level = top_level - 1; level >= 0; level--) {
+            ivec2 child = cell * 2;
+            uint w00 = texelFetch(u_spawn_pyramid, child, level).r;
+            uint w10 = texelFetch(u_spawn_pyramid, child + ivec2(1, 0), level).r;
+            uint w01 = texelFetch(u_spawn_pyramid, child + ivec2(0, 1), level).r;
+            uint w11 = texelFetch(u_spawn_pyramid, child + ivec2(1, 1), level).r;
+            uint sum = w00 + w10 + w01 + w11;
+            if (sum == 0u) {
+                valid_path = false;
+                break;
+            }
+            uint r = min(uint(random_float(state) * float(sum)), sum - 1u);
+            if (r < w00) {
+                cell = child;
+            } else if (r < w00 + w10) {
+                cell = child + ivec2(1, 0);
+            } else if (r < w00 + w10 + w01) {
+                cell = child + ivec2(0, 1);
+            } else {
+                cell = child + ivec2(1, 1);
+            }
+        }
+        if (!valid_path) continue;
 
-        vec4 c00 = texelFetch(u_spawn_table, base, 0);
-        vec4 c10 = texelFetch(u_spawn_table, ivec2(next.x, base.y), 0);
-        vec4 c01 = texelFetch(u_spawn_table, ivec2(base.x, next.y), 0);
-        vec4 c11 = texelFetch(u_spawn_table, next, 0);
-        float acceptance = min(min(c00.w, c10.w), min(c01.w, c11.w));
-        if (acceptance == 0.0 || random_float(state) >= acceptance) continue;
+        vec2 uv = (vec2(cell) + vec2(random_float(state), random_float(state))) * inv_size;
+        float acceptance;
+        if (!lookup_spawn_table(u_spawn_table, u_spawn_table_size, uv, position, acceptance)) {
+            continue;
+        }
+        if (abs(position.y) > MAX_MERCATOR_LATITUDE) continue;
 
-        vec3 x = mix(mix(c00.xyz, c10.xyz, f.x), mix(c01.xyz, c11.xyz, f.x), f.y);
-        if (length(x) < 1e-6) continue;
-        position = unit_to_lonlat(normalize(x));
-        return true;
+        float cell_weight = float(texelFetch(u_spawn_pyramid, cell, 0).r) / SPAWN_WEIGHT_SCALE;
+        if (acceptance < cell_weight && random_float(state) * cell_weight >= acceptance) {
+            continue;
+        }
+
+        vec2 velocity;
+        if (sample_velocity(u_velocity_values, u_velocity_grid, position, velocity) &&
+            dot(velocity, velocity) > 0.0) {
+            return true;
+        }
     }
     return false;
 }

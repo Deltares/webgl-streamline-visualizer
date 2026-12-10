@@ -6,7 +6,10 @@ import type {
 
 import type { Colormap } from '../utils/colormap'
 import type { StreamlineVisualiserOptions } from '../visualiser'
-import type { RegularVelocityChunk } from './regular-velocity-chunk'
+import {
+  resolveVelocityFieldMetadata,
+  type GeographicVelocityField
+} from './regular-velocity-chunk'
 import { GeographicStreamlineVisualiser, type SpawnTable } from './visualiser'
 
 export interface GeographicStreamlineLayerOptions {
@@ -49,7 +52,7 @@ export class GeographicStreamlineLayer implements CustomLayerInterface {
   private map: Map | null = null
   private _visualiser: GeographicStreamlineVisualiser | null = null
   private initialisation: Promise<void> | null = null
-  private field: RegularVelocityChunk | null = null
+  private field: GeographicVelocityField | null = null
 
   private previousMatrix: Float64Array | null = null
   private previousTransition = Number.NaN
@@ -112,16 +115,21 @@ export class GeographicStreamlineLayer implements CustomLayerInterface {
   /**
    * Sets the velocity field.
    *
-   * @param field the new field; its values are uploaded once.
+   * Accepts either a CPU {@link RegularVelocityChunk} (uploaded once) or a
+   * caller-owned {@link VelocityTextureField} (bound directly without taking
+   * ownership). Because the spawn table is purely geometric, updating the
+   * velocity field does not invalidate or rebuild it.
+   *
+   * @param field the new field.
    * @param doResetParticles whether to restart all particles; when false
    *   (the default), particles move on in the new field, e.g. for a new time.
    */
   setVelocityField(
-    field: RegularVelocityChunk,
+    field: GeographicVelocityField,
     doResetParticles: boolean = false
   ): void {
+    resolveVelocityFieldMetadata(field)
     this.field = field
-    this.isSpawnTableStale = true
     const visualiser = this._visualiser
     if (visualiser?.isInitialised) {
       visualiser.setVelocityField(field, doResetParticles)
@@ -180,7 +188,6 @@ export class GeographicStreamlineLayer implements CustomLayerInterface {
     ) {
       this.spawnTable = buildSpawnTable(
         map,
-        field,
         map.getCanvas().clientWidth,
         map.getCanvas().clientHeight,
         this.options.spawnTableSize ?? DEFAULT_SPAWN_TABLE_SIZE,
@@ -271,9 +278,11 @@ export class GeographicStreamlineLayer implements CustomLayerInterface {
 }
 
 /**
- * Builds the table that maps the screen to the sphere. A cell is valid if the
- * location under its centre projects back onto it (which rejects sky and space
- * around the globe), lies within Web Mercator's latitudes, and has data.
+ * Builds the purely geometric table that maps the screen to the sphere. A cell
+ * is valid if the location under its centre projects back onto it (which
+ * rejects sky and space around the globe) and lies within Web Mercator's
+ * latitudes. Velocity validity is evaluated on the GPU so this table depends
+ * only on the camera and world copies.
  *
  * Particles are drawn in every world copy that shows them, so a location shown
  * n times would get n times the particles; its cells accept spawns with
@@ -281,7 +290,6 @@ export class GeographicStreamlineLayer implements CustomLayerInterface {
  */
 export function buildSpawnTable(
   map: Map,
-  field: RegularVelocityChunk,
   cssWidth: number,
   cssHeight: number,
   size: number,
@@ -296,7 +304,6 @@ export function buildSpawnTable(
       const back = map.project(location)
       if (Math.hypot(back.x - x, back.y - y) > 1) continue
       if (Math.abs(location.lat) > MAX_MERCATOR_LATITUDE) continue
-      if (field.sample(location.lng, location.lat) === null) continue
 
       const lon = (location.lng * Math.PI) / 180
       const lat = (location.lat * Math.PI) / 180

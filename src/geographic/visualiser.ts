@@ -19,7 +19,11 @@ import {
 import { SpeedCurve } from '../utils/speedcurve'
 import { createTexture } from '../utils/textures'
 import type { StreamlineVisualiserOptions } from '../visualiser'
-import { createDomainMeshData, mercatorBoundsOf } from './domain-mesh'
+import {
+  createDomainMeshData,
+  mercatorBoundsOf,
+  type MercatorBounds
+} from './domain-mesh'
 import {
   ATTRIBUTE_LOCATIONS,
   GeographicProgramCache,
@@ -28,7 +32,13 @@ import {
   type ProjectionUniformData,
   setProjectionUniforms
 } from './programs'
-import type { RegularVelocityChunk } from './regular-velocity-chunk'
+import {
+  RegularVelocityChunk,
+  resolveVelocityFieldMetadata,
+  type GeographicVelocityField,
+  type VelocityFieldMetadata
+} from './regular-velocity-chunk'
+import { SpawnPyramid } from './spawn-pyramid'
 
 /**
  * Maps the screen to the sphere, for spawning particles.
@@ -105,13 +115,18 @@ export class GeographicStreamlineVisualiser {
   private colormapTexture: WebGLTexture | null = null
   private speedCurve: SpeedCurve | null = null
 
-  private field: RegularVelocityChunk | null = null
+  private field: GeographicVelocityField | null = null
+  private fieldMeta: VelocityFieldMetadata | null = null
+  private meshBounds: MercatorBounds | null = null
   private velocityTexture: WebGLTexture | null = null
+  private ownsVelocityTexture = false
   private dtMin = Infinity
 
   private view: GeographicView | null = null
   private spawnTable: SpawnTable | null = null
   private spawnTableTexture: WebGLTexture | null = null
+  private spawnPyramid: SpawnPyramid | null = null
+  private isSpawnPyramidStale = true
 
   constructor(
     gl: WebGL2RenderingContext,
@@ -142,7 +157,7 @@ export class GeographicStreamlineVisualiser {
   }
 
   /** The velocity field, or null if none has been set. */
-  get velocityField(): RegularVelocityChunk | null {
+  get velocityField(): GeographicVelocityField | null {
     return this.field
   }
 
@@ -161,7 +176,9 @@ export class GeographicStreamlineVisualiser {
       new VertexShader(gl, fadeVertexShaderSource),
       new FragmentShader(gl, fadeFragmentShaderSource)
     )
-    await programFade.link()
+    const spawnPyramid = new SpawnPyramid(gl)
+    await Promise.all([programFade.link(), spawnPyramid.initialise()])
+    this.spawnPyramid = spawnPyramid
     this.fadeRenderer = new FadeRenderer(programFade)
     this.fadeRenderer.initialise()
 
@@ -195,11 +212,18 @@ export class GeographicStreamlineVisualiser {
 
   destruct(): void {
     const gl = this.gl
+    this.isRendering = false
     this.programs.destruct()
     this.fadeRenderer?.destruct()
+    this.fadeRenderer = null
+    this.spawnPyramid?.destruct()
+    this.spawnPyramid = null
     this.inputBuffers?.destroy()
+    this.inputBuffers = null
     this.outputBuffers?.destroy()
+    this.outputBuffers = null
     gl.deleteTransformFeedback(this.transformFeedback)
+    this.transformFeedback = null
     for (const texture of [
       this.particleDataTexture,
       this.particleAgeTexture,
@@ -207,11 +231,25 @@ export class GeographicStreamlineVisualiser {
       this.particleTexture,
       this.spriteTexture,
       this.colormapTexture,
-      this.velocityTexture,
+      this.ownsVelocityTexture ? this.velocityTexture : null,
       this.spawnTableTexture
     ]) {
       gl.deleteTexture(texture)
     }
+    this.particleDataTexture = null
+    this.particleAgeTexture = null
+    this.trailTexture = null
+    this.particleTexture = null
+    this.spriteTexture = null
+    this.colormapTexture = null
+    this.velocityTexture = null
+    this.ownsVelocityTexture = false
+    this.field = null
+    this.fieldMeta = null
+    this.meshBounds = null
+    this.spawnTable = null
+    this.spawnTableTexture = null
+    this.isSpawnPyramidStale = true
     this.deleteQuad()
     this.deleteMesh()
   }
@@ -249,29 +287,51 @@ export class GeographicStreamlineVisualiser {
   }
 
   /**
-   * Sets the velocity field. Its values are uploaded once.
+   * Sets the velocity field.
    *
-   * @param field the new field.
+   * A {@link RegularVelocityChunk} is uploaded once to an internal texture
+   * owned by the visualiser. A {@link VelocityTextureField} binds the
+   * caller-owned texture directly without taking ownership, so callers can
+   * update it in place across views and time steps.
+   *
+   * @param field the new field (CPU chunk or caller-owned texture).
    * @param doResetParticles whether to restart all particles and clear their
    *   trails; when false, particles move on in the new field.
    */
   setVelocityField(
-    field: RegularVelocityChunk,
+    field: GeographicVelocityField,
     doResetParticles: boolean
   ): void {
     if (!this.isInitialised) {
       throw new Error('Cannot set velocity field for uninitialised visualiser.')
     }
-    const gl = this.gl
+    const metadata = resolveVelocityFieldMetadata(field)
+    const bounds = mercatorBoundsOf(metadata)
     const domainChanged =
-      this.field === null ||
-      JSON.stringify(mercatorBoundsOf(this.field)) !==
-        JSON.stringify(mercatorBoundsOf(field))
+      bounds.west !== this.meshBounds?.west ||
+      bounds.east !== this.meshBounds?.east ||
+      bounds.north !== this.meshBounds?.north ||
+      bounds.south !== this.meshBounds?.south
+
+    const gl = this.gl
+    if (this.ownsVelocityTexture) {
+      gl.deleteTexture(this.velocityTexture)
+    }
+    if (field instanceof RegularVelocityChunk) {
+      this.velocityTexture = field.createTexture(gl)
+      this.ownsVelocityTexture = true
+    } else {
+      this.velocityTexture = field.texture
+      this.ownsVelocityTexture = false
+    }
 
     this.field = field
-    gl.deleteTexture(this.velocityTexture)
-    this.velocityTexture = field.createTexture(gl)
-    if (domainChanged) this.createMesh(field)
+    this.fieldMeta = metadata
+    this.isSpawnPyramidStale = true
+    if (domainChanged) {
+      this.createMesh(bounds)
+      this.meshBounds = bounds
+    }
     this.dtMin = this.computeMinimumTimeStep()
 
     if (doResetParticles) {
@@ -317,6 +377,7 @@ export class GeographicStreamlineVisualiser {
     this.view = view
     if (view.spawnTable !== this.spawnTable) {
       this.uploadSpawnTable(view.spawnTable)
+      this.isSpawnPyramidStale = true
     }
   }
 
@@ -327,7 +388,7 @@ export class GeographicStreamlineVisualiser {
    * Draws nothing until the programs for the view's projection have linked.
    */
   renderFrame(dt: number): void {
-    if (!this.isRendering || !this.view || !this.field) return
+    if (!this.isRendering || !this.view || !this.fieldMeta) return
     if (!this.fadeRenderer || !this.trailTexture) {
       throw new Error(
         'Visualiser was not initialised before attempting to render frame.'
@@ -345,6 +406,10 @@ export class GeographicStreamlineVisualiser {
     gl.depthMask(false)
     gl.colorMask(true, true, true, true)
 
+    // Rebuild the GPU wet-mask importance pyramid whenever the field or
+    // geometric spawn table changed, before fadeRenderer binds the trail FBO.
+    if (this.isSpawnPyramidStale) this.updateSpawnPyramid()
+
     // Large time steps (e.g. when the window loses focus) would make all
     // particles die and be reborn together; spread their ages again.
     if (dt > 0.1 * this._options.maxAge) this.resetAges()
@@ -353,8 +418,10 @@ export class GeographicStreamlineVisualiser {
     // moves, so clear them. The particles themselves stay on the map.
     if (this.view.cameraChanged) this.fadeRenderer.clear()
 
-    this.fadeRenderer.render(this.computeFadeAmount(dt))
+    // Restore the viewport before fading, since updateSpawnPyramid() ends at
+    // the 1×1 pyramid root.
     gl.viewport(0, 0, this.width, this.height)
+    this.fadeRenderer.render(this.computeFadeAmount(dt))
 
     const needSubstepping = dt > this.dtMin
     const numSubSteps = needSubstepping
@@ -381,10 +448,12 @@ export class GeographicStreamlineVisualiser {
     const gl = this.gl
     const program = programs.propagate
     const view = this.view
-    const field = this.field
+    const fieldMeta = this.fieldMeta
+    const spawnPyramid = this.spawnPyramid
     if (
       !view ||
-      !field ||
+      !fieldMeta ||
+      !spawnPyramid?.texture ||
       !this.inputBuffers ||
       !this.outputBuffers ||
       !this.velocityTexture ||
@@ -392,6 +461,20 @@ export class GeographicStreamlineVisualiser {
       !this.speedCurve
     ) {
       return
+    }
+    if (this.isSpawnPyramidStale) {
+      const previousFramebuffer = gl.getParameter(
+        gl.FRAMEBUFFER_BINDING
+      ) as WebGLFramebuffer | null
+      const previousViewport = gl.getParameter(gl.VIEWPORT) as Int32Array
+      this.updateSpawnPyramid()
+      gl.bindFramebuffer(gl.FRAMEBUFFER, previousFramebuffer)
+      gl.viewport(
+        previousViewport[0]!,
+        previousViewport[1]!,
+        previousViewport[2]!,
+        previousViewport[3]!
+      )
     }
     program.use()
 
@@ -425,13 +508,22 @@ export class GeographicStreamlineVisualiser {
 
     bindTexture(program, 'u_velocity_values', 0, this.velocityTexture)
     bindTexture(program, 'u_spawn_table', 1, this.spawnTableTexture)
-    field.setUniforms(program, 'u_velocity_grid')
+    bindTexture(program, 'u_spawn_pyramid', 2, spawnPyramid.texture)
+    fieldMeta.setUniforms(program, 'u_velocity_grid')
     setProjectionUniforms(program, view.projectionData)
 
     gl.uniform2i(
       program.getUniformLocation('u_spawn_table_size'),
       view.spawnTable.width,
       view.spawnTable.height
+    )
+    gl.uniform1i(
+      program.getUniformLocation('u_spawn_pyramid_size'),
+      spawnPyramid.size
+    )
+    gl.uniform1i(
+      program.getUniformLocation('u_spawn_pyramid_levels'),
+      spawnPyramid.levels
     )
     gl.uniform1ui(
       program.getUniformLocation('u_seed'),
@@ -559,7 +651,7 @@ export class GeographicStreamlineVisualiser {
     const view = this.view
     if (
       !view ||
-      !this.field ||
+      !this.fieldMeta ||
       !this.colormap ||
       !this.trailTexture ||
       !this.colormapTexture ||
@@ -578,7 +670,7 @@ export class GeographicStreamlineVisualiser {
     bindTexture(program, 'u_particle_texture', 0, this.trailTexture)
     bindTexture(program, 'u_colormap_texture', 1, this.colormapTexture)
     bindTexture(program, 'u_velocity_values', 2, this.velocityTexture)
-    this.field.setUniforms(program, 'u_velocity_grid')
+    this.fieldMeta.setUniforms(program, 'u_velocity_grid')
     setProjectionUniforms(program, view.projectionData)
 
     gl.uniform1i(program.getUniformLocation('u_style'), this._options.style)
@@ -602,8 +694,10 @@ export class GeographicStreamlineVisualiser {
   }
 
   private computeMinimumTimeStep(): number {
-    if (!this.field || !this.speedCurve) return Infinity
-    const [maxU, maxV] = this.field.maxVelocity()
+    if (!this.fieldMeta || !this.speedCurve) return Infinity
+    const [maxU, maxV] =
+      this.fieldMeta.maxVelocity ??
+      (this.colormap ? [this.colormap.end, 0] : [0, 0])
     const maxSpeed = Math.hypot(maxU, maxV)
     // Clip units per second, as in the propagation shader; one clip unit is
     // half the drawing buffer's height in pixels.
@@ -780,10 +874,30 @@ export class GeographicStreamlineVisualiser {
     this.quadVertexArray = null
   }
 
-  private createMesh(field: RegularVelocityChunk): void {
+  private updateSpawnPyramid(): void {
+    if (
+      !this.spawnPyramid ||
+      !this.velocityTexture ||
+      !this.fieldMeta ||
+      !this.spawnTableTexture ||
+      !this.spawnTable
+    ) {
+      return
+    }
+    this.spawnPyramid.update(
+      this.velocityTexture,
+      this.fieldMeta,
+      this.spawnTableTexture,
+      this.spawnTable.width,
+      this.spawnTable.height
+    )
+    this.isSpawnPyramidStale = false
+  }
+
+  private createMesh(bounds: MercatorBounds): void {
     const gl = this.gl
     this.deleteMesh()
-    const { vertices, indices } = createDomainMeshData(mercatorBoundsOf(field))
+    const { vertices, indices } = createDomainMeshData(bounds)
 
     const vertexArray = gl.createVertexArray()
     gl.bindVertexArray(vertexArray)
@@ -810,6 +924,7 @@ export class GeographicStreamlineVisualiser {
     this.meshBuffers = []
     this.meshVertexArray = null
     this.meshIndexCount = 0
+    this.meshBounds = null
   }
 }
 
