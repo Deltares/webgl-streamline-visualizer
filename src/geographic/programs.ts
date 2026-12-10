@@ -40,7 +40,8 @@ export interface ProjectionUniformData {
 export const ATTRIBUTE_LOCATIONS = {
   propagate: { a_particle_data: 0, a_particle_age: 1 },
   render: { a_position: 0, a_tex_coord: 1 },
-  final: { a_mercator: 0 }
+  final: { a_mercator: 0 },
+  arrow: { a_corner: 0 }
 } as const
 
 /** Assembles a geographic vertex shader with MapLibre's prelude. */
@@ -105,23 +106,27 @@ export class GeographicPrograms {
 }
 
 /**
- * Compiles the geographic programs once per projection variant.
+ * Compiles projection-dependent shader programs once per projection variant.
  *
  * Linking is asynchronous: {@link get} returns null until the programs for a
  * variant are ready, so callers skip drawing instead of blocking the frame.
  */
-export class GeographicProgramCache {
-  private readonly programs = new Map<string, GeographicPrograms>()
+export class ProjectionProgramCache<T extends { destruct(): void }> {
+  private readonly programs = new Map<string, T>()
   private readonly pending = new Set<string>()
   private readonly failed = new Set<string>()
   private isDestroyed = false
 
   constructor(
     private readonly gl: WebGL2RenderingContext,
+    private readonly create: (
+      gl: WebGL2RenderingContext,
+      shaderData: ProjectionShaderData
+    ) => Promise<T>,
     private readonly onReady?: () => void
   ) {}
 
-  get(shaderData: ProjectionShaderData): GeographicPrograms | null {
+  get(shaderData: ProjectionShaderData): T | null {
     const name = shaderData.variantName
     const programs = this.programs.get(name)
     if (programs) return programs
@@ -148,7 +153,7 @@ export class GeographicProgramCache {
     const name = shaderData.variantName
     this.pending.add(name)
     try {
-      const programs = await GeographicPrograms.create(this.gl, shaderData)
+      const programs = await this.create(this.gl, shaderData)
       if (this.isDestroyed) {
         programs.destruct()
         return
@@ -165,6 +170,15 @@ export class GeographicProgramCache {
     } finally {
       this.pending.delete(name)
     }
+  }
+}
+
+/**
+ * Compiles the geographic streamline programs once per projection variant.
+ */
+export class GeographicProgramCache extends ProjectionProgramCache<GeographicPrograms> {
+  constructor(gl: WebGL2RenderingContext, onReady?: () => void) {
+    super(gl, GeographicPrograms.create, onReady)
   }
 }
 

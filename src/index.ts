@@ -36,6 +36,16 @@ export {
   type SpawnTable
 } from './geographic/visualiser'
 export {
+  GeographicArrowLayer,
+  type GeographicArrowLayerOptions
+} from './geographic/arrow-layer'
+export {
+  GeographicArrowVisualiser,
+  type ArrowCalmStyle,
+  type GeographicArrowOptions,
+  type GeographicArrowView
+} from './geographic/arrow-visualiser'
+export {
   type ProjectionShaderData,
   type ProjectionUniformData
 } from './geographic/programs'

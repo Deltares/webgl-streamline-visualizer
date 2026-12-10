@@ -1,0 +1,377 @@
+import type {
+  CustomLayerInterface,
+  CustomRenderMethodInput,
+  Map
+} from 'maplibre-gl'
+
+import type { Colormap } from '../utils/colormap'
+import type { MercatorBounds } from './domain-mesh'
+import { visibleWorldCopies } from './layer'
+import {
+  resolveVelocityFieldMetadata,
+  type GeographicVelocityField
+} from './regular-velocity-chunk'
+import {
+  GeographicArrowVisualiser,
+  computeDyadicLevel,
+  type GeographicArrowOptions
+} from './arrow-visualiser'
+
+export interface GeographicArrowLayerOptions {
+  /** Optional colour map; required unless `arrowOptions.color` is set. */
+  colormap?: Colormap
+  /** Arrow spacing, length scaling, colour, and halo options. */
+  arrowOptions?: GeographicArrowOptions
+}
+
+const MAX_MERCATOR_LATITUDE = 85.05112878
+const VIEW_SAMPLE_GRID_SIZE = 9
+const DEFAULT_SPACING_PX = 36
+const MAPLIBRE_TILE_SIZE = 512
+
+/**
+ * A MapLibre custom layer that renders static stream vector arrows in
+ * geographic mode.
+ *
+ * Arrows are placed on a world-anchored dyadic Web Mercator lattice keyed off
+ * the map zoom level, so arrow positions never shift when panning and refine
+ * smoothly as the map zooms. It works across all MapLibre projections
+ * (Mercator, globe, and the transition between them) and does not run an idle
+ * animation loop — repaints happen only when the camera moves or when the
+ * velocity field, colormap, or options change.
+ *
+ * @example
+ * ```ts
+ * const layer = new GeographicArrowLayer('wind-arrows', {
+ *   colormap,
+ *   arrowOptions: { spacingPx: 36, minLengthPx: 10, maxLengthPx: 28, haloWidthPx: 1.5 }
+ * })
+ * map.addLayer(layer, firstSymbolLayerId)
+ * layer.setVelocityField(RegularVelocityChunk.fromComponents(grid, u, v))
+ * ```
+ */
+export class GeographicArrowLayer implements CustomLayerInterface {
+  readonly type = 'custom'
+  readonly renderingMode = '2d'
+
+  private map: Map | null = null
+  private _visualiser: GeographicArrowVisualiser | null = null
+  private initialisation: Promise<void> | null = null
+  private field: GeographicVelocityField | null = null
+  private colormap: Colormap | undefined
+  private arrowOptions: GeographicArrowOptions
+
+  private previousMatrix: Float64Array | null = null
+  private previousTransition = Number.NaN
+  private previousVariant = ''
+  private previousWidth = 0
+  private previousHeight = 0
+  private isViewStale = true
+
+  private metresPerPixel = 1
+  private pixelRatio = 1
+  private zoom = 0
+  private worldCopies: [number, number] = [0, 0]
+  private visibleBounds: MercatorBounds | null = null
+
+  constructor(
+    readonly id: string,
+    options: GeographicArrowLayerOptions = {}
+  ) {
+    this.colormap = options.colormap
+    this.arrowOptions = { ...options.arrowOptions }
+  }
+
+  get visualiser(): GeographicArrowVisualiser | null {
+    return this._visualiser
+  }
+
+  onAdd(map: Map, gl: WebGL2RenderingContext): void {
+    this.map = map
+    const visualiser = new GeographicArrowVisualiser(
+      gl,
+      gl.drawingBufferWidth,
+      gl.drawingBufferHeight,
+      this.arrowOptions,
+      () => map.triggerRepaint()
+    )
+    this._visualiser = visualiser
+    this.isViewStale = true
+
+    this.initialisation = visualiser.initialise(this.colormap).then(() => {
+      // The layer may have been removed while initialising.
+      if (this._visualiser !== visualiser) return
+      if (this.field) visualiser.setVelocityField(this.field)
+      map.triggerRepaint()
+    })
+    this.initialisation.catch(error =>
+      console.error('Failed to initialise the arrow visualiser:', error)
+    )
+  }
+
+  onRemove(): void {
+    this._visualiser?.destruct()
+    this._visualiser = null
+    this.map = null
+    this.previousMatrix = null
+    this.previousTransition = Number.NaN
+    this.previousVariant = ''
+    this.previousWidth = 0
+    this.previousHeight = 0
+    this.visibleBounds = null
+  }
+
+  /** Resolves when the layer has been added and its visualiser is ready. */
+  async waitForInitialisation(): Promise<void> {
+    await this.initialisation
+  }
+
+  /**
+   * Sets the velocity field and triggers a map repaint.
+   *
+   * Accepts either a CPU {@link RegularVelocityChunk} (uploaded once) or a
+   * caller-owned {@link VelocityTextureField} (bound directly without taking
+   * ownership). Always triggers a repaint, even when reusing the same
+   * `WebGLTexture` handle updated in place.
+   */
+  setVelocityField(field: GeographicVelocityField): void {
+    resolveVelocityFieldMetadata(field)
+    this.field = field
+    const visualiser = this._visualiser
+    if (visualiser?.isInitialised) {
+      visualiser.setVelocityField(field)
+      this.map?.triggerRepaint()
+    }
+  }
+
+  /** Sets the colour map and triggers a map repaint. */
+  setColorMap(colormap: Colormap): void {
+    this.colormap = colormap
+    if (this._visualiser?.isInitialised) {
+      this._visualiser.setColorMap(colormap)
+      this.map?.triggerRepaint()
+    }
+  }
+
+  /** Updates arrow styling options synchronously and triggers a map repaint. */
+  setOptions(options: Partial<GeographicArrowOptions>): void {
+    this.arrowOptions = { ...this.arrowOptions, ...options }
+    if (this._visualiser?.isInitialised) {
+      this._visualiser.setOptions(options)
+      if (options.spacingPx !== undefined) this.isViewStale = true
+      this.map?.triggerRepaint()
+    }
+  }
+
+  render(gl: WebGL2RenderingContext, args: CustomRenderMethodInput): void {
+    const map = this.map
+    const visualiser = this._visualiser
+    const field = this.field
+    if (!map || !visualiser?.isInitialised || !field) return
+
+    const width = gl.drawingBufferWidth
+    const height = gl.drawingBufferHeight
+    visualiser.setDimensions(width, height)
+
+    const projectionData = args.defaultProjectionData
+    const cameraChanged = this.hasViewChanged(
+      projectionData.mainMatrix,
+      projectionData.projectionTransition,
+      args.shaderData.variantName,
+      width,
+      height
+    )
+    if (cameraChanged || this.isViewStale) {
+      this.updateViewState(map, args, width)
+      this.isViewStale = false
+    }
+
+    visualiser.setView({
+      shaderData: args.shaderData,
+      projectionData,
+      zoom: this.zoom,
+      pixelRatio: this.pixelRatio,
+      metresPerPixel: this.metresPerPixel,
+      worldCopies: this.worldCopies,
+      visibleBounds: this.visibleBounds
+    })
+
+    visualiser.renderFrame()
+  }
+
+  private hasViewChanged(
+    matrix: ArrayLike<number>,
+    transition: number,
+    variantName: string,
+    width: number,
+    height: number
+  ): boolean {
+    const previous = this.previousMatrix
+    let isSame =
+      previous !== null &&
+      previous.length === matrix.length &&
+      transition === this.previousTransition &&
+      variantName === this.previousVariant &&
+      width === this.previousWidth &&
+      height === this.previousHeight
+    for (let i = 0; isSame && i < matrix.length; i++) {
+      isSame = previous![i] === matrix[i]
+    }
+    if (isSame) return false
+    this.previousMatrix = Float64Array.from(matrix)
+    this.previousTransition = transition
+    this.previousVariant = variantName
+    this.previousWidth = width
+    this.previousHeight = height
+    return true
+  }
+
+  private updateViewState(
+    map: Map,
+    args: CustomRenderMethodInput,
+    width: number
+  ): void {
+    const canvas = map.getCanvas()
+    const cssWidth = canvas.clientWidth
+    const cssHeight = canvas.clientHeight
+    this.pixelRatio = cssWidth > 0 ? width / cssWidth : 1
+    this.zoom = map.getZoom()
+
+    const cx = 0.5 * cssWidth
+    const cy = 0.5 * cssHeight
+    const left = map.unproject([cx - 0.5, cy])
+    const right = map.unproject([cx + 0.5, cy])
+    const metresPerCssPixel = left.distanceTo(right)
+    if (metresPerCssPixel > 0) {
+      this.metresPerPixel = metresPerCssPixel / this.pixelRatio
+    }
+
+    const isGlobe = args.shaderData.variantName !== 'mercator'
+    this.worldCopies = isGlobe
+      ? [0, 0]
+      : visibleWorldCopies(args.defaultProjectionData.mainMatrix)
+
+    const spacingPx = this.arrowOptions.spacingPx ?? DEFAULT_SPACING_PX
+    this.visibleBounds = computeVisibleMercatorBounds(
+      map,
+      cssWidth,
+      cssHeight,
+      isGlobe,
+      this.zoom,
+      spacingPx
+    )
+  }
+}
+
+function latitudeToMercatorY(lat: number): number {
+  const clamped = Math.min(
+    Math.max(lat, -MAX_MERCATOR_LATITUDE),
+    MAX_MERCATOR_LATITUDE
+  )
+  const phi = (clamped * Math.PI) / 180
+  return 0.5 - Math.log(Math.tan(Math.PI / 4 + phi / 2)) / (2 * Math.PI)
+}
+
+/**
+ * Estimates the visible Web Mercator bounds by sampling a coarse grid over the
+ * viewport. Returns `null` when the full field domain should be used (for
+ * example, when viewing the full globe from low zoom).
+ */
+export function computeVisibleMercatorBounds(
+  map: Map,
+  cssWidth: number,
+  cssHeight: number,
+  isGlobe: boolean,
+  zoom: number,
+  spacingPx: number
+): MercatorBounds | null {
+  if (cssWidth <= 0 || cssHeight <= 0) return null
+
+  const { levelFine } = computeDyadicLevel(zoom, spacingPx)
+  const cellMargin = (spacingPx * 2) / (MAPLIBRE_TILE_SIZE * 2 ** zoom)
+
+  const xs: number[] = []
+  let minX = Infinity
+  let maxX = -Infinity
+  let minY = Infinity
+  let maxY = -Infinity
+  let skyCount = 0
+
+  const last = VIEW_SAMPLE_GRID_SIZE - 1
+  for (let row = 0; row < VIEW_SAMPLE_GRID_SIZE; row++) {
+    const y = (row / last) * cssHeight
+    for (let col = 0; col < VIEW_SAMPLE_GRID_SIZE; col++) {
+      const x = (col / last) * cssWidth
+      const location = map.unproject([x, y])
+      if (!Number.isFinite(location.lng) || !Number.isFinite(location.lat)) {
+        skyCount++
+        continue
+      }
+      const back = map.project(location)
+      if (Math.hypot(back.x - x, back.y - y) > 2) {
+        skyCount++
+        continue
+      }
+      const mx = location.lng / 360 + 0.5
+      const my = latitudeToMercatorY(location.lat)
+      minX = Math.min(minX, mx)
+      maxX = Math.max(maxX, mx)
+      minY = Math.min(minY, my)
+      maxY = Math.max(maxY, my)
+      if (isGlobe) {
+        xs.push(mx - Math.floor(mx))
+      }
+    }
+  }
+
+  if (!Number.isFinite(minX)) return null
+
+  // At low zoom on the globe where the horizon is visible, the whole dyadic
+  // lattice is tiny (<= 128 × 128), so letting the vertex shader cull behind
+  // the horizon avoids clipping arrows near curved limbs or poles.
+  if (isGlobe && skyCount > 0 && levelFine <= 7) {
+    return null
+  }
+
+  const padFactor = skyCount > 0 ? 0.25 : 0.15
+  const padY = Math.max((maxY - minY) * padFactor, cellMargin)
+  const north = Math.max(0, minY - padY)
+  const south = Math.min(1, maxY + padY)
+
+  if (!isGlobe) {
+    const padX = Math.max((maxX - minX) * padFactor, cellMargin)
+    return {
+      west: minX - padX,
+      east: maxX + padX,
+      north,
+      south
+    }
+  }
+
+  // On the globe, find the largest circular gap in sampled longitudes to handle
+  // antimeridian crossings and polar views without losing visible arcs.
+  xs.sort((a, b) => a - b)
+  let largestGap = -1
+  let gapStart = 0
+  let gapEnd = 1
+  for (let i = 0; i < xs.length; i++) {
+    const current = xs[i]!
+    const next = i + 1 < xs.length ? xs[i + 1]! : xs[0]! + 1
+    const gap = next - current
+    if (gap > largestGap) {
+      largestGap = gap
+      gapStart = current
+      gapEnd = next >= 1 ? next - 1 : next
+    }
+  }
+
+  if (largestGap < 0.2) {
+    return { west: 0, east: 1, north, south }
+  }
+
+  const arcSpan = 1 - largestGap
+  const padX = Math.max(arcSpan * padFactor, cellMargin)
+  const west = gapEnd - padX
+  const east = (gapStart < gapEnd ? gapStart + 1 : gapStart) + padX
+  return { west, east, north, south }
+}
