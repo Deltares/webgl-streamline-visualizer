@@ -41,8 +41,10 @@ export function particleTextureSize(options: ParticleAppearanceOptions): number 
   return Math.ceil(2 * scalingFactor * options.particleSize)
 }
 
-/** Converts a CSS colour to RGB components in 0..1. */
-export function parseCssColor(color: string): [number, number, number] {
+/** Converts a CSS colour to RGBA components in 0..1. */
+export function parseCssRgbaColor(
+  color: string
+): [number, number, number, number] {
   const canvas = new OffscreenCanvas(1, 1)
   const context = canvas.getContext('2d')
   if (context === null) {
@@ -50,8 +52,14 @@ export function parseCssColor(color: string): [number, number, number] {
   }
   context.fillStyle = color
   context.fillRect(0, 0, 1, 1)
-  const [r, g, b] = context.getImageData(0, 0, 1, 1).data
-  return [(r ?? 0) / 255, (g ?? 0) / 255, (b ?? 0) / 255]
+  const [r, g, b, a] = context.getImageData(0, 0, 1, 1).data
+  return [(r ?? 0) / 255, (g ?? 0) / 255, (b ?? 0) / 255, (a ?? 255) / 255]
+}
+
+/** Converts a CSS colour to RGB components in 0..1. */
+export function parseCssColor(color: string): [number, number, number] {
+  const [r, g, b] = parseCssRgbaColor(color)
+  return [r, g, b]
 }
 
 /** Draws the trail particle shape into a new texture. */

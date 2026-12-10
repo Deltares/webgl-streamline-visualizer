@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="en">
+
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Static stream vector arrows demo</title>
+</head>
+
+<body>
+  <main>
+    <div class="controls">
+      <button id="projection" type="button">Switch to Mercator</button>
+      <label>
+        Colour
+        <select id="color-mode">
+          <option value="colormap">Colormap (speed)</option>
+          <option value="dark">Uniform dark</option>
+          <option value="light">Uniform light</option>
+        </select>
+      </label>
+      <label>
+        Length
+        <select id="length-mode">
+          <option value="scaled">Scaled by speed</option>
+          <option value="fixed">Fixed length</option>
+        </select>
+      </label>
+      <label>
+        <input id="halo" type="checkbox" checked />
+        Halo
+      </label>
+      <label>
+        Spacing (<span id="spacing-value">36</span> px)
+        <input id="spacing" type="range" min="20" max="64" step="4" value="36" />
+      </label>
+    </div>
+    <div id="container"></div>
+  </main>
+  <script type="module" src="/examples/maplibre_arrows.ts"></script>
+</body>
+
+</html>
