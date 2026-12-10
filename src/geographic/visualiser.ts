@@ -308,11 +308,10 @@ export class GeographicStreamlineVisualiser {
     const metadata = resolveVelocityFieldMetadata(field)
     const bounds = mercatorBoundsOf(metadata)
     const domainChanged =
-      this.meshBounds === null ||
-      bounds.west !== this.meshBounds.west ||
-      bounds.east !== this.meshBounds.east ||
-      bounds.north !== this.meshBounds.north ||
-      bounds.south !== this.meshBounds.south
+      bounds.west !== this.meshBounds?.west ||
+      bounds.east !== this.meshBounds?.east ||
+      bounds.north !== this.meshBounds?.north ||
+      bounds.south !== this.meshBounds?.south
 
     const gl = this.gl
     if (this.ownsVelocityTexture) {

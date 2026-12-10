@@ -1171,7 +1171,7 @@ test('GeographicStreamlineLayer builds spawn table geometrically and skips rebui
   const sampleSpy2 = vi.spyOn(chunk2, 'sample')
   layer.setVelocityField(chunk2, false)
   layer.render(gl, renderArgs)
-  expect(unproject.mock.calls.length).toBe(unprojectAfterFrame1)
+  expect(unproject.mock.calls).toHaveLength(unprojectAfterFrame1)
   expect(sampleSpy2).not.toHaveBeenCalled()
 
   // Switch to a caller-owned WebGLTexture: still no spawn-table rebuild, and
@@ -1180,7 +1180,7 @@ test('GeographicStreamlineLayer builds spawn table geometrically and skips rebui
   const extTex = createFloatVelocityTexture(gl, grid, () => [3, 4])
   layer.setVelocityField({ grid, texture: extTex, maxVelocity: 5 }, false)
   layer.render(gl, renderArgs)
-  expect(unproject.mock.calls.length).toBe(unprojectAfterFrame1)
+  expect(unproject.mock.calls).toHaveLength(unprojectAfterFrame1)
   expect(gl.getError()).toBe(gl.NO_ERROR)
 
   layer.onRemove()

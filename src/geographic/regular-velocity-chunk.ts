@@ -411,6 +411,56 @@ export function setVelocityGridUniforms(
   }
 }
 
+function normaliseVelocityTextureEncoding(
+  rawEncoding: VelocityTextureEncoding | undefined
+): VelocityTextureEncoding {
+  const encoding = rawEncoding ?? { type: 'float' as const }
+  if (encoding.type === 'rg8') {
+    const { uScale, uOffset, vScale, vOffset } = encoding
+    if (![uScale, uOffset, vScale, vOffset].every(Number.isFinite)) {
+      throw new Error('RG8 velocity encoding scale and offset must be finite.')
+    }
+    return { type: 'rg8', uScale, uOffset, vScale, vOffset }
+  }
+  if (encoding.type === 'float') {
+    const { missingThreshold } = encoding
+    if (missingThreshold !== undefined && !Number.isFinite(missingThreshold)) {
+      throw new Error('Float velocity missingThreshold must be finite.')
+    }
+    return missingThreshold === undefined
+      ? { type: 'float' }
+      : { type: 'float', missingThreshold }
+  }
+  throw new Error(
+    `Unsupported velocity texture encoding "${String((encoding as { type?: unknown }).type)}".`
+  )
+}
+
+function resolveExternalMaxVelocity(
+  maxVelocity: number | [number, number] | undefined,
+  encoding: VelocityTextureEncoding
+): [number, number] | null {
+  if (maxVelocity === undefined) {
+    if (encoding.type !== 'rg8') return null
+    const { uOffset, uScale, vOffset, vScale } = encoding
+    return [
+      Math.max(Math.abs(uOffset), Math.abs(uOffset + uScale)),
+      Math.max(Math.abs(vOffset), Math.abs(vOffset + vScale))
+    ]
+  }
+  if (typeof maxVelocity === 'number') {
+    if (!Number.isFinite(maxVelocity) || maxVelocity < 0) {
+      throw new Error('maxVelocity must be a finite non-negative number.')
+    }
+    return [maxVelocity, 0]
+  }
+  const [maxU, maxV] = maxVelocity
+  if (!Number.isFinite(maxU) || !Number.isFinite(maxV) || maxU < 0 || maxV < 0) {
+    throw new Error('maxVelocity components must be finite and non-negative.')
+  }
+  return [maxU, maxV]
+}
+
 /** Validates and normalises a {@link GeographicVelocityField}. */
 export function resolveVelocityFieldMetadata(
   field: GeographicVelocityField
@@ -430,56 +480,8 @@ export function resolveVelocityFieldMetadata(
   validateGrid(field.grid)
   const grid: RegularGrid = { ...field.grid }
   const wraps = gridWraps(grid)
-
-  const rawEncoding = field.encoding ?? { type: 'float' as const }
-  let encoding: VelocityTextureEncoding
-  if (rawEncoding.type === 'rg8') {
-    const { uScale, uOffset, vScale, vOffset } = rawEncoding
-    if (![uScale, uOffset, vScale, vOffset].every(Number.isFinite)) {
-      throw new Error('RG8 velocity encoding scale and offset must be finite.')
-    }
-    encoding = { type: 'rg8', uScale, uOffset, vScale, vOffset }
-  } else if (rawEncoding.type === 'float') {
-    const { missingThreshold } = rawEncoding
-    if (missingThreshold !== undefined && !Number.isFinite(missingThreshold)) {
-      throw new Error('Float velocity missingThreshold must be finite.')
-    }
-    encoding =
-      missingThreshold === undefined
-        ? { type: 'float' }
-        : { type: 'float', missingThreshold }
-  } else {
-    throw new Error(
-      `Unsupported velocity texture encoding "${String((rawEncoding as { type?: unknown }).type)}".`
-    )
-  }
-
-  let maxVelocity: [number, number] | null = null
-  if (field.maxVelocity !== undefined) {
-    if (typeof field.maxVelocity === 'number') {
-      if (!Number.isFinite(field.maxVelocity) || field.maxVelocity < 0) {
-        throw new Error('maxVelocity must be a finite non-negative number.')
-      }
-      maxVelocity = [field.maxVelocity, 0]
-    } else {
-      const [maxU, maxV] = field.maxVelocity
-      if (
-        !Number.isFinite(maxU) ||
-        !Number.isFinite(maxV) ||
-        maxU < 0 ||
-        maxV < 0
-      ) {
-        throw new Error('maxVelocity components must be finite and non-negative.')
-      }
-      maxVelocity = [maxU, maxV]
-    }
-  } else if (encoding.type === 'rg8') {
-    const { uOffset, uScale, vOffset, vScale } = encoding
-    maxVelocity = [
-      Math.max(Math.abs(uOffset), Math.abs(uOffset + uScale)),
-      Math.max(Math.abs(vOffset), Math.abs(vOffset + vScale))
-    ]
-  }
+  const encoding = normaliseVelocityTextureEncoding(field.encoding)
+  const maxVelocity = resolveExternalMaxVelocity(field.maxVelocity, encoding)
 
   return {
     grid,
