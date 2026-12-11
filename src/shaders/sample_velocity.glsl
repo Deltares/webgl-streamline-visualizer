@@ -89,6 +89,14 @@ bool fetch_velocity(highp sampler2D values, VelocityGrid grid, ivec2 cell, out v
     return true;
 }
 
+// Returns whether the velocity at (longitude, latitude) in radians is valid.
+// Matches the validity condition of `sample_velocity` with a single texel fetch.
+bool has_velocity(highp sampler2D values, VelocityGrid grid, vec2 lonlat) {
+    vec2 position = velocity_grid_position(grid, lonlat);
+    vec2 nearest_velocity;
+    return fetch_velocity(values, grid, ivec2(floor(position + 0.5)), nearest_velocity);
+}
+
 // Samples the velocity at (longitude, latitude) in radians.
 //
 // A position is missing if its nearest cell is missing or outside the grid.

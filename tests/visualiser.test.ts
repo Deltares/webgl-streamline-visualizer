@@ -246,3 +246,121 @@ test('MagnitudeColoredParticles blends without double-premultiplication and resp
   expect(gl.getError()).toBe(gl.NO_ERROR)
   visualiser.destruct()
 })
+
+test('ParticlesOnly and MagnitudeColoredParticles early-out on empty trails and mask missing velocity', async () => {
+  const gl = createWebGl2Context()
+  const width = 16
+  const height = 16
+  const visualiser = new StreamlineVisualiser(gl, width, height, 16, {
+    style: StreamlineStyle.ParticlesOnly,
+    particleSize: 2,
+    speedFactor: 0.1,
+    fadeAmountPerSecond: 1,
+    maxDisplacement: 1,
+    maxAge: 2,
+    particleColor: '#3366cc',
+    particleOverlayOpacity: 0.5
+  })
+  await visualiser.initialise(createColormap())
+
+  // Left half missing (NaN), right half valid velocity (1, 0).
+  const u = new Float32Array(width * height)
+  const v = new Float32Array(width * height)
+  for (let row = 0; row < height; row++) {
+    for (let col = 0; col < width; col++) {
+      const i = row * width + col
+      if (col < width / 2) {
+        u[i] = Number.NaN
+        v[i] = Number.NaN
+      } else {
+        u[i] = 1
+        v[i] = 0
+      }
+    }
+  }
+  visualiser.setVelocityImage(
+    VelocityImage.fromComponents(u, v, width, height),
+    true
+  )
+  visualiser.start()
+
+  const internals = visualiser as unknown as VisualiserInternals
+  const readPixel = (x: number, y: number): [number, number, number] => {
+    const pixel = new Uint8Array(4)
+    gl.readPixels(x, y, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, pixel)
+    return [pixel[0]!, pixel[1]!, pixel[2]!]
+  }
+  const renderOn = (bg: [number, number, number, number]) => {
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null)
+    gl.viewport(0, 0, width, height)
+    gl.clearColor(...bg)
+    gl.clear(gl.COLOR_BUFFER_BIT)
+    visualiser.renderCopy()
+  }
+
+  // ParticlesOnly with empty trail texture leaves background untouched everywhere.
+  fillTrailTexture(gl, internals, [0, 0, 0, 0])
+  renderOn([0, 1, 0, 1])
+  expect(readPixel(width / 4, height / 2)).toEqual([0, 255, 0])
+  expect(readPixel((3 * width) / 4, height / 2)).toEqual([0, 255, 0])
+
+  // ParticlesOnly with full trail draws particleColor at particleOverlayOpacity
+  // on valid cells only, and ignores the colormap.
+  fillTrailTexture(gl, internals, [1, 1, 1, 1])
+  renderOn([0, 0, 0, 1])
+  expect(readPixel(width / 4, height / 2)).toEqual([0, 0, 0])
+  const validParticle = readPixel((3 * width) / 4, height / 2)
+  expect(Math.abs(validParticle[0] - Math.round(51 * 0.5))).toBeLessThanOrEqual(
+    1
+  )
+  expect(
+    Math.abs(validParticle[1] - Math.round(102 * 0.5))
+  ).toBeLessThanOrEqual(1)
+  expect(
+    Math.abs(validParticle[2] - Math.round(204 * 0.5))
+  ).toBeLessThanOrEqual(1)
+
+  const redColormap = new Colormap(
+    [0, 1],
+    [
+      { r: 255, g: 0, b: 0 },
+      { r: 255, g: 0, b: 0 }
+    ]
+  )
+  visualiser.setColorMap(redColormap)
+  renderOn([0, 0, 0, 1])
+  expect(readPixel((3 * width) / 4, height / 2)).toEqual(validParticle)
+
+  // MagnitudeColoredParticles early-outs on empty trails and masks missing cells.
+  await visualiser.updateOptions({
+    style: StreamlineStyle.MagnitudeColoredParticles,
+    particleOverlayOpacity: 1.0
+  })
+  fillTrailTexture(gl, internals, [0, 0, 0, 0])
+  renderOn([0, 1, 0, 1])
+  expect(readPixel(width / 4, height / 2)).toEqual([0, 255, 0])
+  expect(readPixel((3 * width) / 4, height / 2)).toEqual([0, 255, 0])
+
+  fillTrailTexture(gl, internals, [1, 1, 1, 1])
+  renderOn([0, 0, 0, 1])
+  expect(readPixel(width / 4, height / 2)).toEqual([0, 0, 0])
+  expect(readPixel((3 * width) / 4, height / 2)).toEqual([255, 0, 0])
+
+  // Empty trails on a transparent canvas leave RGBA [0, 0, 0, 0] untouched.
+  fillTrailTexture(gl, internals, [0, 0, 0, 0])
+  renderOn([0, 0, 0, 0])
+  const transparentPixel = new Uint8Array(4)
+  gl.readPixels(
+    (3 * width) / 4,
+    height / 2,
+    1,
+    1,
+    gl.RGBA,
+    gl.UNSIGNED_BYTE,
+    transparentPixel
+  )
+  expect(Array.from(transparentPixel)).toEqual([0, 0, 0, 0])
+
+  expect(gl.getError()).toBe(gl.NO_ERROR)
+  visualiser.destruct()
+})

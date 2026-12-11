@@ -4,6 +4,7 @@ import finalVertexBody from '../shaders/geo_final.vert.glsl'
 import placeholderFragmentSource from '../shaders/placeholder.frag.glsl'
 import renderFragmentSource from '../shaders/render.frag.glsl'
 import finalFragmentSource from '../shaders/geo_final.frag.glsl'
+import magnitudeFragmentSource from '../shaders/geo_magnitude.frag.glsl'
 
 import { FragmentShader, VertexShader } from '../utils/shader'
 import { ShaderProgram } from '../utils/shader-program'
@@ -57,7 +58,8 @@ export class GeographicPrograms {
   private constructor(
     readonly propagate: ShaderProgram,
     readonly render: ShaderProgram,
-    readonly final: ShaderProgram
+    readonly final: ShaderProgram,
+    readonly magnitude: ShaderProgram
   ) {}
 
   static async create(
@@ -81,27 +83,36 @@ export class GeographicPrograms {
       undefined,
       ATTRIBUTE_LOCATIONS.render
     )
+    const finalVertex = vertex(finalVertexBody)
     const final = new ShaderProgram(
       gl,
-      vertex(finalVertexBody),
+      finalVertex,
       new FragmentShader(gl, finalFragmentSource),
       undefined,
       ATTRIBUTE_LOCATIONS.final
     )
-    const programs = [propagate, render, final]
+    const magnitude = new ShaderProgram(
+      gl,
+      finalVertex,
+      new FragmentShader(gl, magnitudeFragmentSource),
+      undefined,
+      ATTRIBUTE_LOCATIONS.final
+    )
+    const programs = [propagate, render, final, magnitude]
     try {
       await Promise.all(programs.map(program => program.link()))
     } catch (error) {
       programs.forEach(program => program.destruct())
       throw error
     }
-    return new GeographicPrograms(propagate, render, final)
+    return new GeographicPrograms(propagate, render, final, magnitude)
   }
 
   destruct(): void {
     this.propagate.destruct()
     this.render.destruct()
     this.final.destruct()
+    this.magnitude.destruct()
   }
 }
 

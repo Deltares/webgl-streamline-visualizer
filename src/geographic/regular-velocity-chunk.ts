@@ -80,7 +80,10 @@ export type VelocityTextureEncoding =
  *
  * The visualiser never deletes `texture` (neither on replacement nor in
  * `destruct()`), so callers can render into it in place across views and time
- * steps.
+ * steps. After mutating `texture` contents in place, call
+ * `GeographicStreamlineVisualiser.setVelocityField(field, false)` so cached
+ * GPU state (such as the stationary magnitude background and spawn pyramid) is
+ * invalidated.
  */
 export interface VelocityTextureField {
   /** Regular grid geometry covered by `texture` (row 0 at `grid.y0`). */

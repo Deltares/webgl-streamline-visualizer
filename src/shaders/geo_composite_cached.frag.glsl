@@ -1,0 +1,23 @@
+#version 300 es
+precision highp float;
+
+uniform int u_style;
+uniform float u_particle_opacity;
+uniform vec3 u_particle_color;
+
+uniform sampler2D u_magnitude_texture;
+uniform sampler2D u_particle_texture;
+
+out vec4 color;
+
+#include composite_style;
+
+void main() {
+    ivec2 pixel = ivec2(gl_FragCoord.xy);
+    vec4 magnitude_color = texelFetch(u_magnitude_texture, pixel, 0);
+    if (magnitude_color.a == 0.0) {
+        discard;
+    }
+    vec4 particle_color = texelFetch(u_particle_texture, pixel, 0);
+    color = composite_style(magnitude_color, particle_color);
+}
