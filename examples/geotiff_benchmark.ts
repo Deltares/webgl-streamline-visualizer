@@ -249,7 +249,7 @@ async function loadGeoTiff(
       pool
     })
     if (!ArrayBuffer.isView(decoded)) {
-      throw new Error('Expected interleaved typed array from readRasters')
+      throw new TypeError('Expected interleaved typed array from readRasters')
     }
     raster = decoded
 
