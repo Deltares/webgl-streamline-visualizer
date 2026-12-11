@@ -1,0 +1,31 @@
+#version 300 es
+precision highp float;
+precision highp int;
+
+#include is_missing_velocity;
+#include sample_velocity;
+
+uniform sampler2D u_colormap_texture;
+uniform highp sampler2D u_velocity_values;
+uniform VelocityGrid u_velocity_grid;
+
+uniform float u_colormap_start;
+uniform float u_colormap_end;
+
+in vec2 v_lonlat;
+
+out vec4 color;
+
+void main() {
+    vec2 velocity;
+    if (!sample_velocity(u_velocity_values, u_velocity_grid, v_lonlat, velocity)) {
+        discard;
+    }
+    float speed = length(velocity);
+
+    vec2 colormap_coords = vec2(
+        clamp((speed - u_colormap_start) / (u_colormap_end - u_colormap_start), 0.0, 1.0),
+        0.0
+    );
+    color = texture(u_colormap_texture, colormap_coords);
+}

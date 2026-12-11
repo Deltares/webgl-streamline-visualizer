@@ -37,12 +37,26 @@ float get_speed(vec2 pos) {
 }
 
 void main() {
+    lowp vec4 particle_color;
+    if (u_style == 2 || u_style == 4) {
+        // Interpolate the particle texture at this point.
+        particle_color = texture(u_particle_texture, v_tex_coord);
+        if (particle_color.a == 0.0) {
+            discard;
+        }
+    }
+
     // Get the speed at the current point (in physical units), we need flipped
     // texture coordinates because the velocity texture was loaded from an
     // image and therefore flipped vertically.
     float speed = get_speed(v_flipped_tex_coord);
 
     if (speed > 0.0) {
+        if (u_style == 4) {
+            color = composite_style(vec4(0.0), particle_color);
+            return;
+        }
+
         // Find the coordinate into the colormap texture for this speed.
         vec2 colormap_coords = vec2(0.0, 0.0);
         colormap_coords.s = clamp(
@@ -52,8 +66,10 @@ void main() {
         // Interpolate the colormap texture for this value.
         lowp vec4 magnitude_color = texture(u_colormap_texture, colormap_coords);
 
-        // Interpolate the particle texture at this point.
-        lowp vec4 particle_color = texture(u_particle_texture, v_tex_coord);
+        if (u_style != 2) {
+            // Interpolate the particle texture at this point.
+            particle_color = texture(u_particle_texture, v_tex_coord);
+        }
 
         // Blend the velocity magnitude texture with the particle texture.
         color = composite_style(magnitude_color, particle_color);

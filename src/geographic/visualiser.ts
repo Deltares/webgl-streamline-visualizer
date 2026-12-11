@@ -1,7 +1,9 @@
 import fadeVertexShaderSource from '../shaders/fade.vert.glsl'
 import fadeFragmentShaderSource from '../shaders/fade.frag.glsl'
+import fullscreenVertexShaderSource from '../shaders/geo_fullscreen.vert.glsl'
+import compositeCachedFragmentShaderSource from '../shaders/geo_composite_cached.frag.glsl'
 
-import { FadeRenderer } from '../render'
+import { FadeRenderer, StreamlineStyle } from '../render'
 import { ParticleBuffers } from '../render/propagator'
 import type { Colormap } from '../utils/colormap'
 import {
@@ -94,6 +96,15 @@ export class GeographicStreamlineVisualiser {
 
   private readonly programs: GeographicProgramCache
   private fadeRenderer: FadeRenderer | null = null
+  private compositeCachedProgram: ShaderProgram | null = null
+  private fullscreenVertexArray: WebGLVertexArrayObject | null = null
+  private magnitudeFramebuffer: WebGLFramebuffer | null = null
+  private magnitudeTexture: WebGLTexture | null = null
+  private isMagnitudeCacheValid = false
+  private cachedProjectionVariant: string | null = null
+  private cachedWorldCopyMin = 0
+  private cachedWorldCopyMax = 0
+  private readonly cachedProjectionData = new Float64Array(41)
 
   private inputBuffers: ParticleBuffers | null = null
   private outputBuffers: ParticleBuffers | null = null
@@ -176,11 +187,34 @@ export class GeographicStreamlineVisualiser {
       new VertexShader(gl, fadeVertexShaderSource),
       new FragmentShader(gl, fadeFragmentShaderSource)
     )
+    const compositeCachedProgram = new ShaderProgram(
+      gl,
+      new VertexShader(gl, fullscreenVertexShaderSource),
+      new FragmentShader(gl, compositeCachedFragmentShaderSource)
+    )
     const spawnPyramid = new SpawnPyramid(gl)
-    await Promise.all([programFade.link(), spawnPyramid.initialise()])
+    try {
+      await Promise.all([
+        programFade.link(),
+        compositeCachedProgram.link(),
+        spawnPyramid.initialise()
+      ])
+    } catch (error) {
+      programFade.destruct()
+      compositeCachedProgram.destruct()
+      spawnPyramid.destruct()
+      throw error
+    }
     this.spawnPyramid = spawnPyramid
+    this.compositeCachedProgram = compositeCachedProgram
     this.fadeRenderer = new FadeRenderer(programFade)
     this.fadeRenderer.initialise()
+
+    const fullscreenVertexArray = gl.createVertexArray()
+    if (fullscreenVertexArray === null) {
+      throw new Error('Failed to create fullscreen vertex array.')
+    }
+    this.fullscreenVertexArray = fullscreenVertexArray
 
     this.transformFeedback = gl.createTransformFeedback()
     this.createQuad()
@@ -213,9 +247,15 @@ export class GeographicStreamlineVisualiser {
   destruct(): void {
     const gl = this.gl
     this.isRendering = false
+    gl.useProgram(null)
     this.programs.destruct()
     this.fadeRenderer?.destruct()
     this.fadeRenderer = null
+    this.compositeCachedProgram?.destruct()
+    this.compositeCachedProgram = null
+    this.releaseMagnitudeCache()
+    gl.deleteVertexArray(this.fullscreenVertexArray)
+    this.fullscreenVertexArray = null
     this.spawnPyramid?.destruct()
     this.spawnPyramid = null
     this.inputBuffers?.destroy()
@@ -258,7 +298,10 @@ export class GeographicStreamlineVisualiser {
     if (this.width === width && this.height === height) return
     this.width = width
     this.height = height
-    if (this.isInitialised) this.resetTrailTexture()
+    if (this.isInitialised) {
+      this.resetTrailTexture()
+      this.releaseMagnitudeCache()
+    }
     this.dtMin = this.computeMinimumTimeStep()
   }
 
@@ -278,12 +321,8 @@ export class GeographicStreamlineVisualiser {
       this.gl,
       this.NUM_SEGMENTS_COLORMAP
     )
-    this.speedCurve = SpeedCurve.fromExponentFactorAndSpeed(
-      this._options.speedExponent ?? 1.0,
-      this._options.speedFactor,
-      colormap.end
-    )
-    this.dtMin = this.computeMinimumTimeStep()
+    this.invalidateMagnitudeCache()
+    this.updateSpeedCurve()
   }
 
   /**
@@ -292,7 +331,10 @@ export class GeographicStreamlineVisualiser {
    * A {@link RegularVelocityChunk} is uploaded once to an internal texture
    * owned by the visualiser. A {@link VelocityTextureField} binds the
    * caller-owned texture directly without taking ownership, so callers can
-   * update it in place across views and time steps.
+   * update it in place across views and time steps; call `setVelocityField`
+   * again with `doResetParticles = false` after in-place texture updates to
+   * invalidate cached GPU state (the stationary magnitude background and spawn
+   * pyramid).
    *
    * @param field the new field (CPU chunk or caller-owned texture).
    * @param doResetParticles whether to restart all particles and clear their
@@ -328,6 +370,7 @@ export class GeographicStreamlineVisualiser {
     this.field = field
     this.fieldMeta = metadata
     this.isSpawnPyramidStale = true
+    this.invalidateMagnitudeCache()
     if (domainChanged) {
       this.createMesh(bounds)
       this.meshBounds = bounds
@@ -369,12 +412,18 @@ export class GeographicStreamlineVisualiser {
     this.particleTexture = createParticleTexture(gl, this._options)
     this.particleColor = parseCssColor(this._options.particleColor ?? 'black')
 
-    if (this.colormap) this.setColorMap(this.colormap)
+    if (!hasMagnitudeBackground(this._options.style)) {
+      this.releaseMagnitudeCache()
+    }
+    if (this.colormap) this.updateSpeedCurve()
   }
 
   /** Sets the per-frame input; call it before every {@link renderFrame}. */
   setView(view: GeographicView): void {
     this.view = view
+    if (view.cameraChanged) {
+      this.invalidateMagnitudeCache()
+    }
     if (view.spawnTable !== this.spawnTable) {
       this.uploadSpawnTable(view.spawnTable)
       this.isSpawnPyramidStale = true
@@ -646,6 +695,29 @@ export class GeographicStreamlineVisualiser {
   }
 
   private drawComposite(programs: GeographicPrograms): void {
+    const view = this.view
+    if (!view) return
+
+    if (view.cameraChanged) {
+      this.invalidateMagnitudeCache()
+      this.drawCompositeDirect(programs)
+      return
+    }
+
+    if (hasMagnitudeBackground(this._options.style)) {
+      if (!this.isMagnitudeCacheUpToDate(view)) {
+        this.renderMagnitudeCache(programs)
+      }
+      if (this.isMagnitudeCacheValid) {
+        this.drawCachedComposite()
+      }
+      return
+    }
+
+    this.drawCompositeDirect(programs)
+  }
+
+  private drawCompositeDirect(programs: GeographicPrograms): void {
     const gl = this.gl
     const program = programs.final
     const view = this.view
@@ -691,6 +763,174 @@ export class GeographicStreamlineVisualiser {
       gl.uniform1f(worldOffset, copy)
       gl.drawElements(gl.TRIANGLES, this.meshIndexCount, gl.UNSIGNED_SHORT, 0)
     }
+  }
+
+  private renderMagnitudeCache(programs: GeographicPrograms): void {
+    const gl = this.gl
+    const view = this.view
+    if (
+      !view ||
+      !this.fieldMeta ||
+      !this.colormap ||
+      !this.colormapTexture ||
+      !this.velocityTexture ||
+      !this.meshVertexArray
+    ) {
+      return
+    }
+
+    const previousFramebuffer = gl.getParameter(
+      gl.FRAMEBUFFER_BINDING
+    ) as WebGLFramebuffer | null
+    if (!this.ensureMagnitudeCache(previousFramebuffer)) {
+      return
+    }
+    const program = programs.magnitude
+    program.use()
+
+    gl.bindFramebuffer(gl.FRAMEBUFFER, this.magnitudeFramebuffer)
+    gl.viewport(0, 0, this.width, this.height)
+    gl.disable(gl.BLEND)
+    gl.disable(gl.DEPTH_TEST)
+    gl.disable(gl.STENCIL_TEST)
+    gl.disable(gl.CULL_FACE)
+    gl.disable(gl.SCISSOR_TEST)
+    gl.colorMask(true, true, true, true)
+    gl.clearColor(0.0, 0.0, 0.0, 0.0)
+    gl.clear(gl.COLOR_BUFFER_BIT)
+
+    gl.bindVertexArray(this.meshVertexArray)
+    bindTexture(program, 'u_colormap_texture', 0, this.colormapTexture)
+    bindTexture(program, 'u_velocity_values', 1, this.velocityTexture)
+    this.fieldMeta.setUniforms(program, 'u_velocity_grid')
+    setProjectionUniforms(program, view.projectionData)
+
+    gl.uniform1f(
+      program.getUniformLocation('u_colormap_start'),
+      this.colormap.start
+    )
+    gl.uniform1f(program.getUniformLocation('u_colormap_end'), this.colormap.end)
+
+    const worldOffset = program.getUniformLocation('u_world_offset')
+    for (let copy = view.worldCopies[0]; copy <= view.worldCopies[1]; copy++) {
+      gl.uniform1f(worldOffset, copy)
+      gl.drawElements(gl.TRIANGLES, this.meshIndexCount, gl.UNSIGNED_SHORT, 0)
+    }
+
+    gl.bindVertexArray(null)
+    gl.bindFramebuffer(gl.FRAMEBUFFER, previousFramebuffer)
+    gl.viewport(0, 0, this.width, this.height)
+
+    this.isMagnitudeCacheValid = true
+    this.cachedProjectionVariant = view.shaderData.variantName
+    this.cachedWorldCopyMin = view.worldCopies[0]
+    this.cachedWorldCopyMax = view.worldCopies[1]
+    copyProjectionData(this.cachedProjectionData, view.projectionData)
+  }
+
+  private drawCachedComposite(): void {
+    const gl = this.gl
+    const program = this.compositeCachedProgram
+    if (
+      !program ||
+      !this.magnitudeTexture ||
+      !this.trailTexture ||
+      !this.fullscreenVertexArray
+    ) {
+      return
+    }
+    program.use()
+
+    gl.enable(gl.BLEND)
+    gl.blendEquation(gl.FUNC_ADD)
+    gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA)
+
+    gl.bindVertexArray(this.fullscreenVertexArray)
+    bindTexture(program, 'u_magnitude_texture', 0, this.magnitudeTexture)
+    bindTexture(program, 'u_particle_texture', 1, this.trailTexture)
+
+    gl.uniform1i(program.getUniformLocation('u_style'), this._options.style)
+    const opacity = program.findUniformLocation('u_particle_opacity')
+    if (opacity) {
+      gl.uniform1f(opacity, this._options.particleOverlayOpacity ?? 1.0)
+    }
+    const particleColor = program.findUniformLocation('u_particle_color')
+    if (particleColor) gl.uniform3f(particleColor, ...this.particleColor)
+
+    gl.drawArrays(gl.TRIANGLES, 0, 3)
+
+    gl.activeTexture(gl.TEXTURE0)
+    gl.bindTexture(gl.TEXTURE_2D, null)
+    gl.activeTexture(gl.TEXTURE1)
+    gl.bindTexture(gl.TEXTURE_2D, null)
+    gl.bindVertexArray(null)
+  }
+
+  private isMagnitudeCacheUpToDate(view: GeographicView): boolean {
+    return (
+      this.isMagnitudeCacheValid &&
+      this.magnitudeTexture !== null &&
+      this.cachedProjectionVariant === view.shaderData.variantName &&
+      this.cachedWorldCopyMin === view.worldCopies[0] &&
+      this.cachedWorldCopyMax === view.worldCopies[1] &&
+      projectionDataMatches(this.cachedProjectionData, view.projectionData)
+    )
+  }
+
+  private ensureMagnitudeCache(
+    previousFramebuffer: WebGLFramebuffer | null
+  ): boolean {
+    if (this.width <= 0 || this.height <= 0) return false
+    if (this.magnitudeTexture && this.magnitudeFramebuffer) return true
+
+    const gl = this.gl
+    const texture = createTexture(gl, gl.NEAREST, null, this.width, this.height)
+    const framebuffer = gl.createFramebuffer()
+    if (framebuffer === null) {
+      gl.deleteTexture(texture)
+      throw new Error('Failed to create magnitude cache framebuffer.')
+    }
+    gl.bindFramebuffer(gl.FRAMEBUFFER, framebuffer)
+    gl.framebufferTexture2D(
+      gl.FRAMEBUFFER,
+      gl.COLOR_ATTACHMENT0,
+      gl.TEXTURE_2D,
+      texture,
+      0
+    )
+    const status = gl.checkFramebufferStatus(gl.FRAMEBUFFER)
+    gl.bindFramebuffer(gl.FRAMEBUFFER, previousFramebuffer)
+    if (status !== gl.FRAMEBUFFER_COMPLETE) {
+      gl.deleteFramebuffer(framebuffer)
+      gl.deleteTexture(texture)
+      throw new Error('Magnitude cache framebuffer is not complete.')
+    }
+    this.magnitudeTexture = texture
+    this.magnitudeFramebuffer = framebuffer
+    return true
+  }
+
+  private invalidateMagnitudeCache(): void {
+    this.isMagnitudeCacheValid = false
+    this.cachedProjectionVariant = null
+  }
+
+  private releaseMagnitudeCache(): void {
+    this.gl.deleteFramebuffer(this.magnitudeFramebuffer)
+    this.gl.deleteTexture(this.magnitudeTexture)
+    this.magnitudeFramebuffer = null
+    this.magnitudeTexture = null
+    this.invalidateMagnitudeCache()
+  }
+
+  private updateSpeedCurve(): void {
+    if (!this.colormap) return
+    this.speedCurve = SpeedCurve.fromExponentFactorAndSpeed(
+      this._options.speedExponent ?? 1.0,
+      this._options.speedFactor,
+      this.colormap.end
+    )
+    this.dtMin = this.computeMinimumTimeStep()
   }
 
   private computeMinimumTimeStep(): number {
@@ -928,3 +1168,37 @@ export class GeographicStreamlineVisualiser {
   }
 }
 
+function hasMagnitudeBackground(style: StreamlineStyle): boolean {
+  return (
+    style === StreamlineStyle.LightParticlesOnMagnitude ||
+    style === StreamlineStyle.DarkParticlesOnMagnitude ||
+    style === StreamlineStyle.ColoredParticles
+  )
+}
+
+function copyProjectionData(
+  target: Float64Array,
+  data: ProjectionUniformData
+): void {
+  target.set(data.mainMatrix, 0)
+  target.set(data.fallbackMatrix, 16)
+  target.set(data.tileMercatorCoords, 32)
+  target.set(data.clippingPlane, 36)
+  target[40] = data.projectionTransition
+}
+
+function projectionDataMatches(
+  snapshot: Float64Array,
+  data: ProjectionUniformData
+): boolean {
+  if (snapshot[40] !== data.projectionTransition) return false
+  for (let i = 0; i < 16; i++) {
+    if (snapshot[i] !== data.mainMatrix[i]) return false
+    if (snapshot[16 + i] !== data.fallbackMatrix[i]) return false
+  }
+  for (let i = 0; i < 4; i++) {
+    if (snapshot[32 + i] !== data.tileMercatorCoords[i]) return false
+    if (snapshot[36 + i] !== data.clippingPlane[i]) return false
+  }
+  return true
+}

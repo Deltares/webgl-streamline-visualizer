@@ -69,6 +69,11 @@ interface VisualiserInternals {
   velocityTexture: WebGLTexture | null
   meshVertexArray: WebGLVertexArrayObject | null
   fadeRenderer: { framebuffer: WebGLFramebuffer } | null
+  magnitudeTexture: WebGLTexture | null
+  magnitudeFramebuffer: WebGLFramebuffer | null
+  fullscreenVertexArray: WebGLVertexArrayObject | null
+  compositeCachedProgram: { program: WebGLProgram } | null
+  isMagnitudeCacheValid: boolean
   dtMin: number
   programs: { get(data: ProjectionShaderData): GeographicPrograms | null }
   propagate(programs: GeographicPrograms, dt: number): void
@@ -1430,4 +1435,645 @@ test('MagnitudeColoredParticles blends without double-premultiplication and resp
 
   expect(gl.getError()).toBe(gl.NO_ERROR)
   visualiser.destruct()
+})
+
+test('ParticlesOnly and MagnitudeColoredParticles early-out on empty trails and mask missing velocity', async () => {
+  const gl = createContext()
+  const visualiser = await createVisualiser(
+    gl,
+    16,
+    createOptions({
+      style: StreamlineStyle.ParticlesOnly,
+      particleColor: '#2080e0',
+      particleOverlayOpacity: 0.5
+    }),
+    createColormap(20)
+  )
+  // Missing in the western hemisphere, valid 20 m/s eastward in the eastern half.
+  visualiser.setVelocityField(
+    globalField(lon => (lon > 0 ? [20, 0] : [Number.NaN, Number.NaN])),
+    true
+  )
+  visualiser.setView(worldView(5000, false))
+
+  const internals = visualiser as unknown as VisualiserInternals
+  const programs = internals.programs.get(mercatorShaderData)
+  if (!programs) throw new Error('Programs are not ready.')
+  if (!internals.fadeRenderer) throw new Error('Fade renderer not initialised.')
+
+  const setTrail = (color: [number, number, number, number]) => {
+    gl.bindFramebuffer(gl.FRAMEBUFFER, internals.fadeRenderer!.framebuffer)
+    gl.clearColor(...color)
+    gl.clear(gl.COLOR_BUFFER_BIT)
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null)
+  }
+  const renderOn = (bg: [number, number, number, number]) => {
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null)
+    gl.viewport(0, 0, WIDTH, HEIGHT)
+    gl.clearColor(...bg)
+    gl.clear(gl.COLOR_BUFFER_BIT)
+    internals.drawComposite(programs)
+  }
+  const readPixel = (x: number, y: number): [number, number, number] => {
+    const pixel = new Uint8Array(4)
+    gl.readPixels(x, y, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, pixel)
+    return [pixel[0]!, pixel[1]!, pixel[2]!]
+  }
+
+  // Empty trail texture: transparent everywhere, and no magnitude cache allocated.
+  setTrail([0, 0, 0, 0])
+  renderOn([0, 1, 0, 1])
+  expect(readPixel(WIDTH / 4, HEIGHT / 2)).toEqual([0, 255, 0])
+  expect(readPixel((3 * WIDTH) / 4, HEIGHT / 2)).toEqual([0, 255, 0])
+  expect(internals.magnitudeTexture).toBeNull()
+
+  // Full trail texture: draws particleColor at particleOverlayOpacity on wet
+  // cells only, independent of colormap.
+  setTrail([1, 1, 1, 1])
+  renderOn([0, 0, 0, 1])
+  expect(readPixel(WIDTH / 4, HEIGHT / 2)).toEqual([0, 0, 0])
+  const eastPixel = readPixel((3 * WIDTH) / 4, HEIGHT / 2)
+  expect(Math.abs(eastPixel[0] - Math.round(32 * 0.5))).toBeLessThanOrEqual(1)
+  expect(Math.abs(eastPixel[1] - Math.round(128 * 0.5))).toBeLessThanOrEqual(1)
+  expect(Math.abs(eastPixel[2] - Math.round(224 * 0.5))).toBeLessThanOrEqual(1)
+
+  const yellowColormap = new Colormap(
+    [0, 20],
+    [
+      { r: 255, g: 255, b: 0 },
+      { r: 255, g: 255, b: 0 }
+    ]
+  )
+  visualiser.setColorMap(yellowColormap)
+  renderOn([0, 0, 0, 1])
+  expect(readPixel((3 * WIDTH) / 4, HEIGHT / 2)).toEqual(eastPixel)
+
+  // Switch to MagnitudeColoredParticles: empty trail stays transparent, full
+  // trail uses colormap on wet cells only, and still allocates no magnitude cache.
+  await visualiser.updateOptions({
+    style: StreamlineStyle.MagnitudeColoredParticles,
+    particleOverlayOpacity: 1.0
+  })
+  setTrail([0, 0, 0, 0])
+  renderOn([0, 1, 0, 1])
+  expect(readPixel(WIDTH / 4, HEIGHT / 2)).toEqual([0, 255, 0])
+  expect(readPixel((3 * WIDTH) / 4, HEIGHT / 2)).toEqual([0, 255, 0])
+
+  setTrail([1, 1, 1, 1])
+  renderOn([0, 0, 0, 1])
+  expect(readPixel(WIDTH / 4, HEIGHT / 2)).toEqual([0, 0, 0])
+  expect(readPixel((3 * WIDTH) / 4, HEIGHT / 2)).toEqual([255, 255, 0])
+  expect(internals.magnitudeTexture).toBeNull()
+
+  expect(gl.getError()).toBe(gl.NO_ERROR)
+  visualiser.destruct()
+})
+
+test.each([
+  {
+    name: 'LightParticlesOnMagnitude',
+    style: StreamlineStyle.LightParticlesOnMagnitude
+  },
+  {
+    name: 'DarkParticlesOnMagnitude',
+    style: StreamlineStyle.DarkParticlesOnMagnitude
+  },
+  { name: 'ColoredParticles', style: StreamlineStyle.ColoredParticles }
+])(
+  'caches the magnitude background when stationary for $name and matches uncached output pixel-for-pixel',
+  async ({ style }) => {
+    const gl = createContext()
+    const visualiser = await createVisualiser(
+      gl,
+      16,
+      createOptions({ style, particleOverlayOpacity: 0.75 }),
+      createColormap(20)
+    )
+    // Eastern hemisphere with exact colormap endpoints and western missing mask.
+    const field = globalField(lon => {
+      if (lon < 0) return [Number.NaN, Number.NaN]
+      return lon < 90 ? [0, 0] : [20, 0]
+    })
+    visualiser.setVelocityField(field, true)
+
+    const internals = visualiser as unknown as VisualiserInternals
+    const programs = internals.programs.get(mercatorShaderData)
+    if (!programs) throw new Error('Programs are not ready.')
+    if (!internals.fadeRenderer)
+      throw new Error('Fade renderer not initialised.')
+
+    // Deterministic non-empty trail texture.
+    gl.bindFramebuffer(gl.FRAMEBUFFER, internals.fadeRenderer.framebuffer)
+    gl.clearColor(0.2, 0.8, 0.4, 128 / 255)
+    gl.clear(gl.COLOR_BUFFER_BIT)
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null)
+
+    const drawElementsSpy = vi.spyOn(gl, 'drawElements')
+    const drawArraysSpy = vi.spyOn(gl, 'drawArrays')
+
+    const renderAndRead = (cameraChanged: boolean) => {
+      visualiser.setView(worldView(5000, cameraChanged))
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null)
+      gl.viewport(0, 0, WIDTH, HEIGHT)
+      gl.clearColor(0.1, 0.2, 0.3, 1)
+      gl.clear(gl.COLOR_BUFFER_BIT)
+      internals.drawComposite(programs)
+      const pixels = new Uint8Array(4 * WIDTH * HEIGHT)
+      gl.readPixels(0, 0, WIDTH, HEIGHT, gl.RGBA, gl.UNSIGNED_BYTE, pixels)
+      return pixels
+    }
+
+    // Moving camera renders directly with no cache allocation.
+    const uncached = renderAndRead(true)
+    expect(drawElementsSpy).toHaveBeenCalledTimes(1)
+    expect(drawArraysSpy).not.toHaveBeenCalled()
+    expect(internals.magnitudeTexture).toBeNull()
+    expect(internals.isMagnitudeCacheValid).toBe(false)
+
+    // First stationary frame populates the magnitude cache and composites it.
+    drawElementsSpy.mockClear()
+    drawArraysSpy.mockClear()
+    const cachedFrame1 = renderAndRead(false)
+    expect(drawElementsSpy).toHaveBeenCalledTimes(1)
+    expect(drawArraysSpy).toHaveBeenCalledWith(gl.TRIANGLES, 0, 3)
+    expect(internals.magnitudeTexture).not.toBeNull()
+    expect(internals.isMagnitudeCacheValid).toBe(true)
+    expect(cachedFrame1).toEqual(uncached)
+
+    // Second stationary frame reuses the cache with zero mesh draw calls.
+    drawElementsSpy.mockClear()
+    drawArraysSpy.mockClear()
+    const cachedFrame2 = renderAndRead(false)
+    expect(drawElementsSpy).not.toHaveBeenCalled()
+    expect(drawArraysSpy).toHaveBeenCalledWith(gl.TRIANGLES, 0, 3)
+    expect(cachedFrame2).toEqual(uncached)
+
+    // Also verify a smooth spatial gradient matches pixel-for-pixel with empty trails.
+    const gradientField = globalField(lon =>
+      lon > 0 ? [(lon / 180) * 20, 0] : [Number.NaN, Number.NaN]
+    )
+    visualiser.setVelocityField(gradientField, true)
+    gl.bindFramebuffer(gl.FRAMEBUFFER, internals.fadeRenderer.framebuffer)
+    gl.clearColor(0, 0, 0, 0)
+    gl.clear(gl.COLOR_BUFFER_BIT)
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null)
+
+    const gradientUncached = renderAndRead(true)
+    const gradientCached = renderAndRead(false)
+    expect(gradientCached).toEqual(gradientUncached)
+
+    expect(gl.getError()).toBe(gl.NO_ERROR)
+    visualiser.destruct()
+  }
+)
+
+test('invalidates the magnitude background cache on camera, field, colormap, worldCopies, projection, resize, and style changes, and cleans up in destruct', async () => {
+  const gl = createContext()
+  const visualiser = await createVisualiser(
+    gl,
+    16,
+    createOptions({ style: StreamlineStyle.LightParticlesOnMagnitude }),
+    createColormap(20)
+  )
+  // Eastern hemisphere at 0 m/s (blue), western missing.
+  visualiser.setVelocityField(
+    globalField(lon => (lon > 0 ? [0, 0] : [Number.NaN, Number.NaN]), 2),
+    true
+  )
+
+  const internals = visualiser as unknown as VisualiserInternals
+  if (!internals.fadeRenderer) throw new Error('Fade renderer not initialised.')
+  gl.bindFramebuffer(gl.FRAMEBUFFER, internals.fadeRenderer.framebuffer)
+  gl.clearColor(0, 0, 0, 0)
+  gl.clear(gl.COLOR_BUFFER_BIT)
+  gl.bindFramebuffer(gl.FRAMEBUFFER, null)
+
+  const drawElementsSpy = vi.spyOn(gl, 'drawElements')
+  const drawArraysSpy = vi.spyOn(gl, 'drawArrays')
+
+  const renderComposite = (
+    view: GeographicView,
+    bg: [number, number, number, number] = [0, 0, 0, 0],
+    viewportWidth = WIDTH,
+    viewportHeight = HEIGHT
+  ) => {
+    const programs = internals.programs.get(view.shaderData)
+    if (!programs) throw new Error('Programs are not ready.')
+    visualiser.setView(view)
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null)
+    gl.viewport(0, 0, viewportWidth, viewportHeight)
+    gl.clearColor(...bg)
+    gl.clear(gl.COLOR_BUFFER_BIT)
+    internals.drawComposite(programs)
+  }
+  const readPixel = (
+    x: number,
+    y: number
+  ): [number, number, number, number] => {
+    const pixel = new Uint8Array(4)
+    gl.readPixels(x, y, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, pixel)
+    return [pixel[0]!, pixel[1]!, pixel[2]!, pixel[3]!]
+  }
+
+  // Frame 1 (stationary): populates cache; east is blue, west is transparent.
+  renderComposite(worldView(5000, false))
+  expect(drawElementsSpy).toHaveBeenCalledTimes(1)
+  expect(internals.isMagnitudeCacheValid).toBe(true)
+  expect(readPixel((3 * WIDTH) / 4, HEIGHT / 2)).toEqual([0, 0, 255, 255])
+  expect(readPixel(WIDTH / 4, HEIGHT / 2)).toEqual([0, 0, 0, 0])
+
+  // Frame 2 (stationary): cache hit, no mesh draw.
+  drawElementsSpy.mockClear()
+  renderComposite(worldView(5000, false))
+  expect(drawElementsSpy).not.toHaveBeenCalled()
+
+  // 1. Camera change invalidates cache and renders directly without FBO pass.
+  drawElementsSpy.mockClear()
+  drawArraysSpy.mockClear()
+  renderComposite(worldView(5000, true))
+  expect(internals.isMagnitudeCacheValid).toBe(false)
+  expect(drawElementsSpy).toHaveBeenCalledTimes(1)
+  expect(drawArraysSpy).not.toHaveBeenCalled()
+
+  // Next stationary frame rebuilds cache, then subsequent frame hits cache.
+  drawElementsSpy.mockClear()
+  renderComposite(worldView(5000, false))
+  expect(drawElementsSpy).toHaveBeenCalledTimes(1)
+  expect(internals.isMagnitudeCacheValid).toBe(true)
+  drawElementsSpy.mockClear()
+  renderComposite(worldView(5000, false))
+  expect(drawElementsSpy).not.toHaveBeenCalled()
+
+  // 2. Velocity field change invalidates cache.
+  visualiser.setVelocityField(
+    globalField(lon => (lon > 0 ? [20, 0] : [Number.NaN, Number.NaN]), 2),
+    false
+  )
+  expect(internals.isMagnitudeCacheValid).toBe(false)
+  drawElementsSpy.mockClear()
+  renderComposite(worldView(5000, false))
+  expect(drawElementsSpy).toHaveBeenCalledTimes(1)
+  expect(readPixel((3 * WIDTH) / 4, HEIGHT / 2)).toEqual([255, 0, 0, 255])
+
+  // 3. Colormap change invalidates cache.
+  visualiser.setColorMap(
+    new Colormap(
+      [0, 20],
+      [
+        { r: 0, g: 0, b: 0 },
+        { r: 0, g: 255, b: 0 }
+      ]
+    )
+  )
+  expect(internals.isMagnitudeCacheValid).toBe(false)
+  drawElementsSpy.mockClear()
+  renderComposite(worldView(5000, false))
+  expect(drawElementsSpy).toHaveBeenCalledTimes(1)
+  expect(readPixel((3 * WIDTH) / 4, HEIGHT / 2)).toEqual([0, 255, 0, 255])
+
+  // 4. worldCopies change invalidates cache even when cameraChanged is false.
+  drawElementsSpy.mockClear()
+  renderComposite({ ...worldView(5000, false), worldCopies: [-1, 1] })
+  expect(drawElementsSpy).toHaveBeenCalledTimes(3)
+  drawElementsSpy.mockClear()
+  renderComposite({ ...worldView(5000, false), worldCopies: [-1, 1] })
+  expect(drawElementsSpy).not.toHaveBeenCalled()
+
+  // 5. Projection variant change invalidates cache even when cameraChanged is false.
+  const altShaderData: ProjectionShaderData = {
+    ...mercatorShaderData,
+    variantName: 'mercator-alt'
+  }
+  await visualiser.prepare(altShaderData)
+  drawElementsSpy.mockClear()
+  renderComposite({ ...worldView(5000, false), shaderData: altShaderData })
+  expect(drawElementsSpy).toHaveBeenCalledTimes(1)
+
+  // 6. Resize deletes old cache texture/FBO and reallocates on next stationary frame.
+  const oldCacheTexture = internals.magnitudeTexture
+  const oldCacheFbo = internals.magnitudeFramebuffer
+  expect(oldCacheTexture).not.toBeNull()
+  expect(oldCacheFbo).not.toBeNull()
+  visualiser.setDimensions(128, 128)
+  expect(gl.isTexture(oldCacheTexture)).toBe(false)
+  expect(gl.isFramebuffer(oldCacheFbo)).toBe(false)
+  expect(internals.isMagnitudeCacheValid).toBe(false)
+
+  drawElementsSpy.mockClear()
+  renderComposite(worldView(5000, false), [0, 0, 0, 0], 128, 128)
+  expect(drawElementsSpy).toHaveBeenCalledTimes(1)
+  expect(internals.magnitudeTexture).not.toBeNull()
+  expect(readPixel(96, 64)).toEqual([0, 255, 0, 255])
+
+  // 7. Switching between magnitude-background styles reuses the cache with zero mesh draws.
+  drawElementsSpy.mockClear()
+  await visualiser.updateOptions({
+    style: StreamlineStyle.DarkParticlesOnMagnitude
+  })
+  expect(internals.isMagnitudeCacheValid).toBe(true)
+  renderComposite(worldView(5000, false), [0, 0, 0, 0], 128, 128)
+  expect(drawElementsSpy).not.toHaveBeenCalled()
+  expect(readPixel(96, 64)).toEqual([0, 255, 0, 255])
+
+  drawElementsSpy.mockClear()
+  await visualiser.updateOptions({ style: StreamlineStyle.ColoredParticles })
+  expect(internals.isMagnitudeCacheValid).toBe(true)
+  renderComposite(worldView(5000, false), [0, 0, 0, 0], 128, 128)
+  expect(drawElementsSpy).not.toHaveBeenCalled()
+  expect(readPixel(96, 64)).toEqual([0, 255, 0, 255])
+
+  // Switching to a transparent-background style releases cache VRAM and bypasses cache.
+  const preTransparentTexture = internals.magnitudeTexture
+  const preTransparentFbo = internals.magnitudeFramebuffer
+  expect(gl.isTexture(preTransparentTexture)).toBe(true)
+  expect(gl.isFramebuffer(preTransparentFbo)).toBe(true)
+  await visualiser.updateOptions({ style: StreamlineStyle.ParticlesOnly })
+  expect(internals.isMagnitudeCacheValid).toBe(false)
+  expect(internals.magnitudeTexture).toBeNull()
+  expect(internals.magnitudeFramebuffer).toBeNull()
+  expect(gl.isTexture(preTransparentTexture)).toBe(false)
+  expect(gl.isFramebuffer(preTransparentFbo)).toBe(false)
+  drawElementsSpy.mockClear()
+  drawArraysSpy.mockClear()
+  renderComposite(worldView(5000, false), [1, 1, 1, 1], 128, 128)
+  expect(drawElementsSpy).toHaveBeenCalledTimes(1)
+  expect(drawArraysSpy).not.toHaveBeenCalled()
+  expect(readPixel(96, 64)).toEqual([255, 255, 255, 255])
+
+  // Switching back to a magnitude-background style repopulates and reuses cache.
+  await visualiser.updateOptions({
+    style: StreamlineStyle.DarkParticlesOnMagnitude
+  })
+  drawElementsSpy.mockClear()
+  renderComposite(worldView(5000, false), [0, 0, 0, 0], 128, 128)
+  expect(drawElementsSpy).toHaveBeenCalledTimes(1)
+  expect(readPixel(96, 64)).toEqual([0, 255, 0, 255])
+  drawElementsSpy.mockClear()
+  renderComposite(worldView(5000, false), [0, 0, 0, 0], 128, 128)
+  expect(drawElementsSpy).not.toHaveBeenCalled()
+
+  // 8. Mutating projectionData with cameraChanged: false still invalidates cache.
+  const shiftedMatrix = [...worldMatrix]
+  shiftedMatrix[12] = -0.5
+  const shiftedView: GeographicView = {
+    ...worldView(5000, false),
+    projectionData: {
+      ...worldProjection,
+      mainMatrix: shiftedMatrix,
+      fallbackMatrix: shiftedMatrix
+    }
+  }
+  drawElementsSpy.mockClear()
+  renderComposite(shiftedView, [0, 0, 0, 0], 128, 128)
+  expect(drawElementsSpy).toHaveBeenCalledTimes(1)
+  drawElementsSpy.mockClear()
+  renderComposite(shiftedView, [0, 0, 0, 0], 128, 128)
+  expect(drawElementsSpy).not.toHaveBeenCalled()
+
+  // 9. Calling setView(cameraChanged: true) followed by setView(cameraChanged: false)
+  // before drawing still invalidates the cache.
+  visualiser.setView({ ...shiftedView, cameraChanged: true })
+  expect(internals.isMagnitudeCacheValid).toBe(false)
+  drawElementsSpy.mockClear()
+  renderComposite(shiftedView, [0, 0, 0, 0], 128, 128)
+  expect(drawElementsSpy).toHaveBeenCalledTimes(1)
+
+  // 10. destruct() cleans up all cache WebGL resources.
+  const cacheTexture = internals.magnitudeTexture
+  const cacheFbo = internals.magnitudeFramebuffer
+  const fullscreenVao = internals.fullscreenVertexArray
+  const cachedProgram = internals.compositeCachedProgram?.program ?? null
+  const magnitudeProgram =
+    internals.programs.get(mercatorShaderData)?.magnitude.program ?? null
+  expect(gl.isTexture(cacheTexture)).toBe(true)
+  expect(gl.isFramebuffer(cacheFbo)).toBe(true)
+  expect(gl.isVertexArray(fullscreenVao)).toBe(true)
+  expect(gl.isProgram(cachedProgram)).toBe(true)
+  expect(gl.isProgram(magnitudeProgram)).toBe(true)
+
+  visualiser.destruct()
+  expect(gl.isTexture(cacheTexture)).toBe(false)
+  expect(gl.isFramebuffer(cacheFbo)).toBe(false)
+  expect(gl.isVertexArray(fullscreenVao)).toBe(false)
+  expect(gl.isProgram(cachedProgram)).toBe(false)
+  expect(gl.isProgram(magnitudeProgram)).toBe(false)
+  expect(gl.getError()).toBe(gl.NO_ERROR)
+})
+
+test('in-place VelocityTextureField update with setVelocityField invalidates the magnitude cache', async () => {
+  const gl = createContext()
+  const visualiser = await createVisualiser(
+    gl,
+    16,
+    createOptions({ style: StreamlineStyle.LightParticlesOnMagnitude }),
+    createColormap(20)
+  )
+  const grid: RegularGrid = {
+    crs: 'EPSG:4326',
+    nx: 4,
+    ny: 2,
+    x0: -135,
+    y0: 45,
+    dx: 90,
+    dy: -90
+  }
+  const texture = gl.createTexture()!
+  gl.bindTexture(gl.TEXTURE_2D, texture)
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST)
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST)
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE)
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE)
+  gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RG32F, grid.nx, grid.ny)
+
+  const fill = (speed: number) => {
+    const data = new Float32Array(2 * grid.nx * grid.ny)
+    for (let i = 0; i < grid.nx * grid.ny; i++) {
+      data[2 * i] = speed
+      data[2 * i + 1] = 0
+    }
+    gl.bindTexture(gl.TEXTURE_2D, texture)
+    gl.texSubImage2D(
+      gl.TEXTURE_2D,
+      0,
+      0,
+      0,
+      grid.nx,
+      grid.ny,
+      gl.RG,
+      gl.FLOAT,
+      data
+    )
+    gl.bindTexture(gl.TEXTURE_2D, null)
+  }
+  fill(0)
+
+  const textureField: VelocityTextureField = {
+    grid,
+    texture,
+    encoding: { type: 'float' },
+    maxVelocity: 20
+  }
+  visualiser.setVelocityField(textureField, true)
+
+  const internals = visualiser as unknown as VisualiserInternals
+  const programs = internals.programs.get(mercatorShaderData)!
+  gl.bindFramebuffer(gl.FRAMEBUFFER, internals.fadeRenderer!.framebuffer)
+  gl.clearColor(0, 0, 0, 0)
+  gl.clear(gl.COLOR_BUFFER_BIT)
+  gl.bindFramebuffer(gl.FRAMEBUFFER, null)
+
+  const readCentre = () => {
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null)
+    gl.viewport(0, 0, WIDTH, HEIGHT)
+    gl.clearColor(0, 0, 0, 0)
+    gl.clear(gl.COLOR_BUFFER_BIT)
+    internals.drawComposite(programs)
+    const pixel = new Uint8Array(4)
+    gl.readPixels(WIDTH / 2, HEIGHT / 2, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, pixel)
+    return [pixel[0]!, pixel[1]!, pixel[2]!, pixel[3]!]
+  }
+
+  visualiser.setView(worldView(5000, false))
+  expect(readCentre()).toEqual([0, 0, 255, 255])
+
+  // Update the caller-owned texture in place and notify via setVelocityField(field, false).
+  fill(20)
+  visualiser.setVelocityField(textureField, false)
+  expect(internals.isMagnitudeCacheValid).toBe(false)
+  expect(readCentre()).toEqual([255, 0, 0, 255])
+
+  visualiser.destruct()
+  // Caller still owns the texture.
+  expect(gl.isTexture(texture)).toBe(true)
+  gl.deleteTexture(texture)
+  expect(gl.getError()).toBe(gl.NO_ERROR)
+})
+
+test('renderFrame reuses the magnitude cache across stationary frames and matches multi-copy uncached output', async () => {
+  const gl = createContext()
+  const visualiser = await createVisualiser(
+    gl,
+    32,
+    createOptions({ style: StreamlineStyle.LightParticlesOnMagnitude }),
+    createColormap(20)
+  )
+  visualiser.setVelocityField(
+    globalField(lon => (lon > 0 ? [20, 0] : [Number.NaN, Number.NaN]), 4),
+    true
+  )
+  visualiser.start()
+
+  const drawElementsSpy = vi.spyOn(gl, 'drawElements')
+
+  // Multi-copy stationary view via full renderFrame(dt).
+  const multiCopyView: GeographicView = {
+    ...worldView(5000, false),
+    worldCopies: [-1, 1]
+  }
+  visualiser.setView(multiCopyView)
+  visualiser.renderFrame(1 / 60)
+  // First stationary frame draws 3 copies into the magnitude cache.
+  expect(drawElementsSpy).toHaveBeenCalledTimes(3)
+
+  drawElementsSpy.mockClear()
+  visualiser.setView(multiCopyView)
+  visualiser.renderFrame(1 / 60)
+  // Second stationary frame reuses the cache with 0 mesh drawElements calls.
+  expect(drawElementsSpy).not.toHaveBeenCalled()
+
+  expect(gl.getError()).toBe(gl.NO_ERROR)
+  visualiser.destruct()
+})
+
+test('ParticlesOnly has_velocity works for RG8 and EPSG:3857 fields', async () => {
+  const gl = createContext()
+  const visualiser = await createVisualiser(
+    gl,
+    16,
+    createOptions({
+      style: StreamlineStyle.ParticlesOnly,
+      particleColor: '#ff0000',
+      particleOverlayOpacity: 1.0
+    }),
+    createColormap(20)
+  )
+  const worldMetres = 2 * Math.PI * 6378137
+  const grid: RegularGrid = {
+    crs: 'EPSG:3857',
+    nx: 4,
+    ny: 2,
+    x0: -0.5 * worldMetres + 0.125 * worldMetres,
+    y0: 0.25 * worldMetres,
+    dx: 0.25 * worldMetres,
+    dy: -0.5 * worldMetres
+  }
+  // Western half missing (R=G=255, A=0), eastern half valid (u=10, v=0).
+  const bytes = new Uint8Array(4 * grid.nx * grid.ny)
+  for (let row = 0; row < grid.ny; row++) {
+    for (let col = 0; col < grid.nx; col++) {
+      const idx = 4 * (row * grid.nx + col)
+      if (col < 2) {
+        bytes[idx] = 255
+        bytes[idx + 1] = 255
+        bytes[idx + 3] = 0
+      } else {
+        bytes[idx] = 128
+        bytes[idx + 1] = 0
+        bytes[idx + 3] = 255
+      }
+    }
+  }
+  const texture = gl.createTexture()!
+  gl.bindTexture(gl.TEXTURE_2D, texture)
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST)
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST)
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE)
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE)
+  gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RGBA8, grid.nx, grid.ny)
+  gl.texSubImage2D(
+    gl.TEXTURE_2D,
+    0,
+    0,
+    0,
+    grid.nx,
+    grid.ny,
+    gl.RGBA,
+    gl.UNSIGNED_BYTE,
+    bytes
+  )
+  gl.bindTexture(gl.TEXTURE_2D, null)
+
+  visualiser.setVelocityField(
+    {
+      grid,
+      texture,
+      encoding: { type: 'rg8', uScale: 20, uOffset: 0, vScale: 20, vOffset: 0 }
+    },
+    true
+  )
+  visualiser.setView(worldView(5000, false))
+
+  const internals = visualiser as unknown as VisualiserInternals
+  const programs = internals.programs.get(mercatorShaderData)!
+  gl.bindFramebuffer(gl.FRAMEBUFFER, internals.fadeRenderer!.framebuffer)
+  gl.clearColor(1, 1, 1, 1)
+  gl.clear(gl.COLOR_BUFFER_BIT)
+  gl.bindFramebuffer(gl.FRAMEBUFFER, null)
+
+  gl.viewport(0, 0, WIDTH, HEIGHT)
+  gl.clearColor(0, 0, 0, 0)
+  gl.clear(gl.COLOR_BUFFER_BIT)
+  internals.drawComposite(programs)
+
+  const read = (x: number, y: number) => {
+    const pixel = new Uint8Array(4)
+    gl.readPixels(x, y, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, pixel)
+    return [pixel[0]!, pixel[1]!, pixel[2]!, pixel[3]!]
+  }
+  expect(read(WIDTH / 4, HEIGHT / 2)).toEqual([0, 0, 0, 0])
+  expect(read((3 * WIDTH) / 4, HEIGHT / 2)).toEqual([255, 0, 0, 255])
+
+  visualiser.destruct()
+  gl.deleteTexture(texture)
+  expect(gl.getError()).toBe(gl.NO_ERROR)
 })
