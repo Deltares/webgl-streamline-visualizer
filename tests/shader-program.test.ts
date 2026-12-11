@@ -1,4 +1,4 @@
-import { expect, test } from 'vitest'
+import { expect, test } from 'vite-plus/test'
 import { createWebGl2Context } from './utils'
 import { FragmentShader, VertexShader } from '@/utils/shader'
 import { ShaderProgram } from '@/utils/shader-program'

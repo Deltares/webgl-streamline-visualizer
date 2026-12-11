@@ -1,4 +1,4 @@
-import { expect, test } from 'vitest'
+import { expect, test } from 'vite-plus/test'
 import {
   RegularVelocityChunk,
   type RegularGrid
@@ -159,12 +159,14 @@ function expectSamplesClose(
       return
     }
     expect(sample, `sample ${i} should be valid`).not.toBeNull()
-    expect(Math.abs(sample![0] - reference[0]), `u of sample ${i}`).toBeLessThan(
-      tolerance
-    )
-    expect(Math.abs(sample![1] - reference[1]), `v of sample ${i}`).toBeLessThan(
-      tolerance
-    )
+    expect(
+      Math.abs(sample![0] - reference[0]),
+      `u of sample ${i}`
+    ).toBeLessThan(tolerance)
+    expect(
+      Math.abs(sample![1] - reference[1]),
+      `v of sample ${i}`
+    ).toBeLessThan(tolerance)
   })
 }
 
@@ -202,7 +204,11 @@ test('reproduces a linear field on a lon/lat grid, on the CPU and the GPU', asyn
   }
   const expected = positions.map(([lon, lat]) => linear(lon, lat))
 
-  expectSamplesClose(positions.map(p => chunk.sample(...p)), expected, 1e-4)
+  expectSamplesClose(
+    positions.map(p => chunk.sample(...p)),
+    expected,
+    1e-4
+  )
   expectSamplesClose(await sampleOnGpu(chunk, positions), expected, 1e-3)
 })
 
@@ -228,13 +234,35 @@ test('covers the domain up to the outer cell edges and no further', async () => 
     [0, 29.85],
     [170, 50]
   ]
-  const expected: Sample[] = [[1, 1], null, [1, 1], null, [1, 1], null, [1, 1], null, null]
-  expectSamplesClose(positions.map(p => chunk.sample(...p)), expected, 1e-6)
+  const expected: Sample[] = [
+    [1, 1],
+    null,
+    [1, 1],
+    null,
+    [1, 1],
+    null,
+    [1, 1],
+    null,
+    null
+  ]
+  expectSamplesClose(
+    positions.map(p => chunk.sample(...p)),
+    expected,
+    1e-6
+  )
   expectSamplesClose(await sampleOnGpu(chunk, positions), expected, 1e-5)
 })
 
 test('leaves out missing neighbours and is missing where the nearest cell is', async () => {
-  const grid: RegularGrid = { crs: 'EPSG:4326', nx: 3, ny: 3, x0: 0, y0: 2, dx: 1, dy: -1 }
+  const grid: RegularGrid = {
+    crs: 'EPSG:4326',
+    nx: 3,
+    ny: 3,
+    x0: 0,
+    y0: 2,
+    dx: 1,
+    dy: -1
+  }
   // Cell (1, 1), the centre, is missing.
   const { u, v } = buildField(grid, (c, r) =>
     c === 1 && r === 1 ? null : [c + 10 * r, -c]
@@ -254,16 +282,31 @@ test('leaves out missing neighbours and is missing where the nearest cell is', a
   const expected: Sample[] = [
     null,
     null,
-    [(w00 * 0 + w10 * 1 + w01 * 10) / sum, (w00 * 0 + w10 * -1 + w01 * 0) / sum],
+    [
+      (w00 * 0 + w10 * 1 + w01 * 10) / sum,
+      (w00 * 0 + w10 * -1 + w01 * 0) / sum
+    ],
     [0, 0]
   ]
-  expectSamplesClose(positions.map(p => chunk.sample(...p)), expected, 1e-9)
+  expectSamplesClose(
+    positions.map(p => chunk.sample(...p)),
+    expected,
+    1e-9
+  )
   expectSamplesClose(await sampleOnGpu(chunk, positions), expected, 1e-5)
 })
 
 test('wraps a global grid across the antimeridian', async () => {
   // Global 1° grid from 0° E, as many models deliver it.
-  const grid: RegularGrid = { crs: 'EPSG:4326', nx: 360, ny: 181, x0: 0, y0: 90, dx: 1, dy: -1 }
+  const grid: RegularGrid = {
+    crs: 'EPSG:4326',
+    nx: 360,
+    ny: 181,
+    x0: 0,
+    y0: 90,
+    dx: 1,
+    dy: -1
+  }
   const { u, v } = buildField(grid, c => [c, 0])
   const chunk = RegularVelocityChunk.fromComponents(grid, u, v)
   expect(chunk.wraps).toBe(true)
@@ -274,8 +317,17 @@ test('wraps a global grid across the antimeridian', async () => {
     [-180, 10],
     [180, 10]
   ]
-  const expected: Sample[] = [[179.5, 0], [179.5, 0], [180, 0], [180, 0]]
-  expectSamplesClose(positions.map(p => chunk.sample(...p)), expected, 1e-6)
+  const expected: Sample[] = [
+    [179.5, 0],
+    [179.5, 0],
+    [180, 0],
+    [180, 0]
+  ]
+  expectSamplesClose(
+    positions.map(p => chunk.sample(...p)),
+    expected,
+    1e-6
+  )
   // u jumps by 359 between columns 359 and 0, which magnifies float32's
   // position error (about 1e-5 columns at 360° in radians).
   expectSamplesClose(await sampleOnGpu(chunk, positions), expected, 359 * 1e-4)
@@ -283,7 +335,15 @@ test('wraps a global grid across the antimeridian', async () => {
 
 test('accepts a domain across the antimeridian and longitudes in any range', () => {
   // 170° E to 170° W.
-  const grid: RegularGrid = { crs: 'EPSG:4326', nx: 21, ny: 1, x0: 170, y0: 0, dx: 1, dy: -1 }
+  const grid: RegularGrid = {
+    crs: 'EPSG:4326',
+    nx: 21,
+    ny: 1,
+    x0: 170,
+    y0: 0,
+    dx: 1,
+    dy: -1
+  }
   const { u, v } = buildField(grid, c => [c, 0])
   const chunk = RegularVelocityChunk.fromComponents(grid, u, v)
   expect(chunk.wraps).toBe(false)
@@ -325,18 +385,33 @@ test('samples EPSG:3857 grids, such as FEWS tiles', async () => {
   const random = createRandom(2)
   const points: [number, number][] = []
   for (let i = 0; i < 100; i++) {
-    points.push([west + (0.02 + 0.96 * random()) * tileSize, north - (0.02 + 0.96 * random()) * tileSize])
+    points.push([
+      west + (0.02 + 0.96 * random()) * tileSize,
+      north - (0.02 + 0.96 * random()) * tileSize
+    ])
   }
   const positions = points.map(([x, y]) => toLonLat(x, y))
   const expected = points.map(([x, y]) => mercator(x, y))
 
-  expectSamplesClose(positions.map(p => chunk.sample(...p)), expected, 1e-6)
+  expectSamplesClose(
+    positions.map(p => chunk.sample(...p)),
+    expected,
+    1e-6
+  )
   // Float32 Mercator metres resolve about 2 m; the tile pixel is 2.4 km.
   expectSamplesClose(await sampleOnGpu(chunk, positions), expected, 2e-3)
 })
 
 test('RG8 and float chunks agree within the quantisation step', async () => {
-  const grid: RegularGrid = { crs: 'EPSG:4326', nx: 20, ny: 10, x0: 0, y0: 50, dx: 0.5, dy: -0.5 }
+  const grid: RegularGrid = {
+    crs: 'EPSG:4326',
+    nx: 20,
+    ny: 10,
+    x0: 0,
+    y0: 50,
+    dx: 0.5,
+    dy: -0.5
+  }
   const random = createRandom(3)
   const { u, v } = buildField(grid, () =>
     random() < 0.15 ? null : [-20 + 40 * random(), -5 + 10 * random()]
@@ -362,26 +437,69 @@ test('RG8 and float chunks agree within the quantisation step', async () => {
 
   const reference = positions.map(p => floatChunk.sample(...p))
   const quantisationStep = 40 / 254
-  expectSamplesClose(positions.map(p => imageChunk.sample(...p)), reference, quantisationStep)
+  expectSamplesClose(
+    positions.map(p => imageChunk.sample(...p)),
+    reference,
+    quantisationStep
+  )
   // Values change by up to 40 per cell; float32 positions are good to 1e-5 cells.
-  expectSamplesClose(await sampleOnGpu(floatChunk, positions), reference, 40 * 1e-4)
-  expectSamplesClose(await sampleOnGpu(imageChunk, positions), reference, quantisationStep)
+  expectSamplesClose(
+    await sampleOnGpu(floatChunk, positions),
+    reference,
+    40 * 1e-4
+  )
+  expectSamplesClose(
+    await sampleOnGpu(imageChunk, positions),
+    reference,
+    quantisationStep
+  )
 })
 
 test('rejects invalid grids and mismatched values', () => {
   const values = new Float32Array(4)
-  const grid: RegularGrid = { crs: 'EPSG:4326', nx: 2, ny: 2, x0: 0, y0: 0, dx: 1, dy: -1 }
-  expect(() => RegularVelocityChunk.fromComponents({ ...grid, dx: -1 }, values, values)).toThrow()
-  expect(() => RegularVelocityChunk.fromComponents({ ...grid, dy: 0 }, values, values)).toThrow()
-  expect(() => RegularVelocityChunk.fromComponents({ ...grid, nx: 1.5 }, values, values)).toThrow()
-  expect(() => RegularVelocityChunk.fromComponents(grid, values, new Float32Array(3))).toThrow()
+  const grid: RegularGrid = {
+    crs: 'EPSG:4326',
+    nx: 2,
+    ny: 2,
+    x0: 0,
+    y0: 0,
+    dx: 1,
+    dy: -1
+  }
   expect(() =>
-    RegularVelocityChunk.fromImage(grid, VelocityImage.fromComponents([1, 2, 3], [1, 2, 3], 3, 1))
+    RegularVelocityChunk.fromComponents({ ...grid, dx: -1 }, values, values)
+  ).toThrow()
+  expect(() =>
+    RegularVelocityChunk.fromComponents({ ...grid, dy: 0 }, values, values)
+  ).toThrow()
+  expect(() =>
+    RegularVelocityChunk.fromComponents({ ...grid, nx: 1.5 }, values, values)
+  ).toThrow()
+  expect(() =>
+    RegularVelocityChunk.fromComponents(grid, values, new Float32Array(3))
+  ).toThrow()
+  expect(() =>
+    RegularVelocityChunk.fromImage(
+      grid,
+      VelocityImage.fromComponents([1, 2, 3], [1, 2, 3], 3, 1)
+    )
   ).toThrow()
 })
 
 test('maxVelocity ignores missing cells', () => {
-  const grid: RegularGrid = { crs: 'EPSG:4326', nx: 3, ny: 1, x0: 0, y0: 0, dx: 1, dy: -1 }
-  const chunk = RegularVelocityChunk.fromComponents(grid, [-7, NaN, 3], [1, 100, -2])
+  const grid: RegularGrid = {
+    crs: 'EPSG:4326',
+    nx: 3,
+    ny: 1,
+    x0: 0,
+    y0: 0,
+    dx: 1,
+    dy: -1
+  }
+  const chunk = RegularVelocityChunk.fromComponents(
+    grid,
+    [-7, NaN, 3],
+    [1, 100, -2]
+  )
   expect(chunk.maxVelocity()).toEqual([7, 2])
 })

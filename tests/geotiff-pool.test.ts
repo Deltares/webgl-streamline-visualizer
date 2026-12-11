@@ -1,4 +1,4 @@
-import { expect, test, vi } from 'vitest'
+import { expect, test, vi } from 'vite-plus/test'
 import { writeArrayBuffer } from 'geotiff'
 
 test('the GeoTIFF worker pool is created on first use with two workers', async () => {

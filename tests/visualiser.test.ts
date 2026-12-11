@@ -1,4 +1,4 @@
-import { expect, test } from 'vitest'
+import { expect, test } from 'vite-plus/test'
 import { StreamlineStyle } from '@/render'
 import { Colormap } from '@/utils/colormap'
 import { VelocityImage } from '@/utils/velocity-image'
@@ -17,7 +17,10 @@ interface VisualiserInternals {
     render(fadeAmount: number): void
   }
   particlePropagator: { velocityTexture: WebGLTexture }
-  finalRenderer: { velocityTexture: WebGLTexture; colormapTexture: WebGLTexture }
+  finalRenderer: {
+    velocityTexture: WebGLTexture
+    colormapTexture: WebGLTexture
+  }
 }
 
 function createColormap(): Colormap {

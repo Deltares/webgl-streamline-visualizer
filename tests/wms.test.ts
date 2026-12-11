@@ -1,4 +1,4 @@
-import { afterEach, expect, test, vi } from 'vitest'
+import { afterEach, expect, test, vi } from 'vite-plus/test'
 import { writeArrayBuffer } from 'geotiff'
 import type { GeotiffWriterMetadata } from 'geotiff'
 import { fetchGeoTiffVelocityField } from '@/utils/wms'
@@ -45,11 +45,8 @@ test('decodes the FEWS metadata layout and preserves valid RGBA bytes', async ()
 test('normalizes transparent pixels and explicit NoData in either component', async () => {
   mockTiff(
     new Uint8Array([
-      12, 34, 0, 0,
-      254, 34, 0, 255,
-      12, 254, 0, 255,
-      255, 255, 0, 255,
-      12, 34, 0, 255
+      12, 34, 0, 0, 254, 34, 0, 255, 12, 254, 0, 255, 255, 255, 0, 255, 12, 34,
+      0, 255
     ]),
     { GDAL_NODATA: '254' }
   )
@@ -58,11 +55,8 @@ test('normalizes transparent pixels and explicit NoData in either component', as
   const texture = image.toTexture(gl, false)
   expect(readTexture(gl, texture, 1, 5)).toEqual(
     new Uint8Array([
-      255, 255, 0, 0,
-      255, 255, 0, 255,
-      255, 255, 0, 255,
-      255, 255, 0, 255,
-      12, 34, 0, 255
+      255, 255, 0, 0, 255, 255, 0, 255, 255, 255, 0, 255, 255, 255, 0, 255, 12,
+      34, 0, 255
     ])
   )
   gl.deleteTexture(texture)
@@ -124,10 +118,13 @@ test.each([
   await expect(fetchGeoTiffVelocityField(url)).rejects.toThrow()
 })
 
-test.each(['nan', '-1', '256', '1.5'])('rejects invalid NoData %s', async value => {
-  mockTiff(new Uint8Array([10, 20, 0, 255]), { GDAL_NODATA: value })
-  await expect(fetchGeoTiffVelocityField(url)).rejects.toThrow('NoData')
-})
+test.each(['nan', '-1', '256', '1.5'])(
+  'rejects invalid NoData %s',
+  async value => {
+    mockTiff(new Uint8Array([10, 20, 0, 255]), { GDAL_NODATA: value })
+    await expect(fetchGeoTiffVelocityField(url)).rejects.toThrow('NoData')
+  }
+)
 
 test('reports HTTP failures before attempting TIFF decoding', async () => {
   vi.spyOn(globalThis, 'fetch').mockResolvedValue(

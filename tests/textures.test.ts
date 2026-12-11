@@ -1,4 +1,4 @@
-import { expect, test } from 'vitest'
+import { expect, test } from 'vite-plus/test'
 import { createTexture } from '@/utils/textures'
 import { createWebGl2Context, readTexture } from './utils'
 
@@ -7,10 +7,7 @@ test.each([1, 2, 3, 4, 5, 607])(
   width => {
     const gl = createWebGl2Context()
     gl.pixelStorei(gl.UNPACK_ALIGNMENT, 8)
-    const bytes = Uint8Array.from(
-      { length: width * 2 * 3 },
-      (_, i) => i % 256
-    )
+    const bytes = Uint8Array.from({ length: width * 2 * 3 }, (_, i) => i % 256)
     const texture = createTexture(gl, gl.NEAREST, bytes, width, 2)
     expect(gl.getParameter(gl.UNPACK_ALIGNMENT)).toBe(8)
     expect(gl.getError()).toBe(gl.NO_ERROR)

@@ -178,7 +178,11 @@ export class ProjectionProgramCache<T extends { destruct(): void }> {
  */
 export class GeographicProgramCache extends ProjectionProgramCache<GeographicPrograms> {
   constructor(gl: WebGL2RenderingContext, onReady?: () => void) {
-    super(gl, GeographicPrograms.create, onReady)
+    super(
+      gl,
+      (ctx, shaderData) => GeographicPrograms.create(ctx, shaderData),
+      onReady
+    )
   }
 }
 

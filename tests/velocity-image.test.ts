@@ -1,4 +1,4 @@
-import { expect, test } from 'vitest'
+import { expect, test } from 'vite-plus/test'
 import { VelocityImage } from '@/utils/velocity-image'
 
 test('fromComponents round-trips within half a quantisation step', () => {

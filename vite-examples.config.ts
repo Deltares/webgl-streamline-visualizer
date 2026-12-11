@@ -1,5 +1,5 @@
 import { resolve } from 'node:path'
-import { defineConfig } from 'vite'
+import { defineConfig } from 'vite-plus'
 import viteGlslPlugin from 'vite-plugin-glsl'
 
 function resolveRelativePath(relative: string): string {
@@ -15,7 +15,7 @@ export default defineConfig({
     })
   ],
   build: {
-    rollupOptions: {
+    rolldownOptions: {
       input: {
         index: resolveRelativePath('index.html'),
         vortex: resolveRelativePath('examples/vortex.html'),

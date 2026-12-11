@@ -1,5 +1,5 @@
-import { defineConfig } from 'vitest/config'
-import { playwright } from '@vitest/browser-playwright'
+import { defineConfig } from 'vite-plus'
+import { playwright } from 'vite-plus/test/browser-playwright'
 import { resolve } from 'node:path'
 import viteGlslPlugin from 'vite-plugin-glsl'
 
@@ -20,7 +20,7 @@ export default defineConfig({
       screenshotFailures: false,
       provider: playwright(),
       instances: [{ browser: 'chromium' }],
-      headless: true,
+      headless: true
     }
   }
 })

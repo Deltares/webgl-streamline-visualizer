@@ -1,5 +1,5 @@
 import { resolve } from 'node:path'
-import { defineConfig } from 'vite'
+import { defineConfig } from 'vite-plus'
 import viteGlslPlugin from 'vite-plugin-glsl'
 
 function resolveRelativePath(relative: string): string {

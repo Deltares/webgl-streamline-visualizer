@@ -1,4 +1,4 @@
-import { expect } from 'vitest'
+import { expect } from 'vite-plus/test'
 
 export function createWebGl2Context(): WebGL2RenderingContext {
   const canvas = new OffscreenCanvas(100, 100)
@@ -56,15 +56,7 @@ export async function assertMagnitudeColoredParticleBlending(params: {
     gl.clear(gl.COLOR_BUFFER_BIT)
     drawComposite()
     const pixel = new Uint8Array(4)
-    gl.readPixels(
-      width / 2,
-      height / 2,
-      1,
-      1,
-      gl.RGBA,
-      gl.UNSIGNED_BYTE,
-      pixel
-    )
+    gl.readPixels(width / 2, height / 2, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, pixel)
     return Array.from(pixel.subarray(0, 3))
   }
 

@@ -1,4 +1,4 @@
-import { expect, test, vi } from 'vitest'
+import { expect, test, vi } from 'vite-plus/test'
 import type { CustomRenderMethodInput, Map as MapLibreMap } from 'maplibre-gl'
 import {
   GeographicArrowLayer,
@@ -78,10 +78,7 @@ function makeProjection(
 
 const worldMatrix = mercatorMatrix(0, 1, 0, 1)
 
-function createContext(
-  width = WIDTH,
-  height = HEIGHT
-): WebGL2RenderingContext {
+function createContext(width = WIDTH, height = HEIGHT): WebGL2RenderingContext {
   const canvas = new OffscreenCanvas(width, height)
   const gl = canvas.getContext('webgl2', { premultipliedAlpha: false })
   if (!gl) throw new Error('Failed to create WebGL2 context.')
@@ -363,7 +360,9 @@ test('GeographicArrowVisualiser renders arrows and skips missing cells', async (
   // Western half (x in 16..100) should be completely empty.
   expect(regionStats(pixels, 16, 32, 100, 224).nonZeroCount).toBe(0)
   // Eastern half (x in 156..240) should contain rendered white arrows.
-  expect(regionStats(pixels, 156, 32, 240, 224).nonZeroCount).toBeGreaterThan(50)
+  expect(regionStats(pixels, 156, 32, 240, 224).nonZeroCount).toBeGreaterThan(
+    50
+  )
 
   visualiser.destruct()
 })
@@ -765,10 +764,19 @@ test('accepts caller-owned VelocityTextureField without taking ownership', async
 
 test('validates invalid arrow options', () => {
   const gl = createContext()
-  expect(() => new GeographicArrowVisualiser(gl, WIDTH, HEIGHT, { spacingPx: 0 })).toThrow()
-  expect(() => new GeographicArrowVisualiser(gl, WIDTH, HEIGHT, { strokeWidthPx: -1 })).toThrow()
-  expect(() => new GeographicArrowVisualiser(gl, WIDTH, HEIGHT, { speedExponent: 0 })).toThrow()
-  expect(() => new GeographicArrowVisualiser(gl, WIDTH, HEIGHT, { haloWidthPx: -2 })).toThrow()
+  expect(
+    () => new GeographicArrowVisualiser(gl, WIDTH, HEIGHT, { spacingPx: 0 })
+  ).toThrow()
+  expect(
+    () =>
+      new GeographicArrowVisualiser(gl, WIDTH, HEIGHT, { strokeWidthPx: -1 })
+  ).toThrow()
+  expect(
+    () => new GeographicArrowVisualiser(gl, WIDTH, HEIGHT, { speedExponent: 0 })
+  ).toThrow()
+  expect(
+    () => new GeographicArrowVisualiser(gl, WIDTH, HEIGHT, { haloWidthPx: -2 })
+  ).toThrow()
 })
 
 test('GeographicArrowLayer has no idle repaint loop and repaints on updates without redundant unprojects', async () => {
