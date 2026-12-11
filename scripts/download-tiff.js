@@ -2,6 +2,10 @@
 
 import { writeFile } from 'node:fs/promises';
 
+function sanitizeForLog(value) {
+  return String(value).replaceAll(/[\r\n]/g, ' ');
+}
+
 const url =
   'https://rwsos-dataservices-ont.avi.deltares.nl/wqps/FewsWebServices//wms' +
   '?request=GetMap' +
@@ -28,16 +32,16 @@ const response = await fetch(url, {
 });
 
 console.log('[FEWS] status:', response.status);
-console.log('[FEWS] content-type:', response.headers.get('content-type'));
-console.log('[FEWS] content-length:', response.headers.get('content-length'));
-console.log('[FEWS] transfer-encoding:', response.headers.get('transfer-encoding'));
+console.log('[FEWS] content-type:', sanitizeForLog(response.headers.get('content-type')));
+console.log('[FEWS] content-length:', sanitizeForLog(response.headers.get('content-length')));
+console.log('[FEWS] transfer-encoding:', sanitizeForLog(response.headers.get('transfer-encoding')));
 
 if (!response.ok) {
   // FEWS often returns XML for WMS errors.
   const errorBody = await response.text();
 
   console.error('[FEWS] error response:');
-  console.error(errorBody);
+  console.error(sanitizeForLog(errorBody));
 
   throw new Error(`FEWS WMS HTTP ${response.status}`);
 }
@@ -45,8 +49,9 @@ if (!response.ok) {
 // fetch() handles HTTP chunked transfer encoding for us.
 // arrayBuffer() returns the complete reconstructed response body.
 const buffer = await response.arrayBuffer();
+const byteLengthText = sanitizeForLog(buffer.byteLength);
 
-console.log('[FEWS] downloaded bytes:', buffer.byteLength);
+console.log('[FEWS] downloaded bytes:', byteLengthText);
 
 // Check TIFF magic bytes.
 const bytes = new Uint8Array(buffer);
@@ -77,4 +82,4 @@ const output = 'fews-response.tiff';
 await writeFile(output, Buffer.from(buffer));
 
 console.log(`[FEWS] saved: ${output}`);
-console.log(`[FEWS] size: ${buffer.byteLength} bytes`);
+console.log(`[FEWS] size: ${byteLengthText} bytes`);

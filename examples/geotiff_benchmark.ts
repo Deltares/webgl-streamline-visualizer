@@ -28,6 +28,10 @@ function now(): number {
   return performance.now()
 }
 
+function sanitizeForLog(value: unknown): string {
+  return String(value).replace(/[\r\n]/g, ' ')
+}
+
 /**
  * Convert a GeoTIFF into a PNG data URL.
  *
@@ -41,7 +45,7 @@ function now(): number {
  * the velocity U/V -> color conversion used by the streamline visualizer.
  */
 function rasterToDataUrl(
-  raster: any,
+  raster: ArrayLike<number>,
   width: number,
   height: number,
   samplesPerPixel: number
@@ -111,18 +115,20 @@ function rasterToDataUrl(
   return canvas.toDataURL('image/png')
 }
 
-function getGeoTiffBBox(image: any): [number, number, number, number] {
+function getGeoTiffBBox(
+  image: GeoTIFF.GeoTIFFImage
+): [number, number, number, number] {
   const origin = image.getOrigin()
   const resolution = image.getResolution()
 
   const width = image.getWidth()
   const height = image.getHeight()
 
-  const x0 = origin[0]
-  const y0 = origin[1]
+  const [x0 = 0, y0 = 0] = origin
+  const [resX = 0, resY = 0] = resolution
 
-  const x1 = x0 + width * resolution[0]
-  const y1 = y0 + height * resolution[1]
+  const x1 = x0 + width * resX
+  const y1 = y0 + height * resY
 
   return [
     Math.min(x0, x1),
@@ -151,17 +157,21 @@ async function loadGeoTiff(
     throw new Error(`${name}: HTTP ${response.status} ${response.statusText}`)
   }
 
-  console.log('[GeoTIFF] URL:', response.url)
+  console.log('[GeoTIFF] URL:', sanitizeForLog(response.url))
   console.log('[GeoTIFF] status:', response.status)
-  console.log('[GeoTIFF] content-type:', response.headers.get('content-type'))
+  console.log(
+    '[GeoTIFF] content-type:',
+    sanitizeForLog(response.headers.get('content-type'))
+  )
   console.log(
     '[GeoTIFF] content-length:',
-    response.headers.get('content-length')
+    sanitizeForLog(response.headers.get('content-length'))
   )
 
   const arrayBuffer = await response.arrayBuffer()
+  const byteLengthText = sanitizeForLog(arrayBuffer.byteLength)
 
-  console.log('[GeoTIFF] bytes:', arrayBuffer.byteLength)
+  console.log('[GeoTIFF] bytes:', byteLengthText)
 
   const downloadMs = now() - downloadStart
 
@@ -171,15 +181,16 @@ async function loadGeoTiff(
 
   const parseStart = now()
 
-  console.log('[GeoTIFF] bytes:', arrayBuffer.byteLength)
-
   const tiff = await GeoTIFF.fromArrayBuffer(arrayBuffer)
 
   console.log('[GeoTIFF] fromArrayBuffer OK')
 
   const image = await tiff.getImage()
 
-  console.log('[GeoTIFF] compression:', image.fileDirectory.Compression)
+  console.log(
+    '[GeoTIFF] compression:',
+    image.fileDirectory.getValue('Compression')
+  )
   console.log('[GeoTIFF] isTiled:', image.isTiled)
   console.log('[GeoTIFF] width:', image.getWidth())
   console.log('[GeoTIFF] height:', image.getHeight())
@@ -203,8 +214,8 @@ async function loadGeoTiff(
     fileDirectory: image.fileDirectory
   })
 
-  const offsets = image.fileDirectory.StripOffsets
-  const byteCounts = image.fileDirectory.StripByteCounts
+  const offsets = await image.fileDirectory.loadValue('StripOffsets')
+  const byteCounts = await image.fileDirectory.loadValue('StripByteCounts')
 
   console.log('[GeoTIFF] RESOLVED STRIP ARRAYS', {
     offsetsType: offsets?.constructor?.name,
@@ -231,12 +242,16 @@ async function loadGeoTiff(
 
   const readStart = performance.now()
 
-  let raster
+  let raster: GeoTIFF.TypedArray
   try {
-    raster = await image.readRasters({
+    const decoded = await image.readRasters({
       interleave: true,
       pool
     })
+    if (!ArrayBuffer.isView(decoded)) {
+      throw new Error('Expected interleaved typed array from readRasters')
+    }
+    raster = decoded
 
     console.log(
       '[GeoTIFF] readRasters OK:',
@@ -252,6 +267,7 @@ async function loadGeoTiff(
       'ms',
       error
     )
+    throw error
   }
 
   const readRastersMs = now() - readStart
@@ -338,7 +354,7 @@ const map = new Map({
 
 const pool = new GeoTIFF.Pool()
 
-async function addGeoTiffToMap(
+function addGeoTiffToMap(
   result: GeoTiffBenchmarkResult,
   sourceId: string,
   layerId: string
@@ -415,10 +431,10 @@ async function runBenchmark() {
   console.log('Striped:', striped)
   console.log('Tiled:', tiled)
 
-  map.once('load', async () => {
-    await addGeoTiffToMap(striped, 'velocity-striped', 'velocity-striped-layer')
+  map.once('load', () => {
+    addGeoTiffToMap(striped, 'velocity-striped', 'velocity-striped-layer')
 
-    await addGeoTiffToMap(tiled, 'velocity-tiled', 'velocity-tiled-layer')
+    addGeoTiffToMap(tiled, 'velocity-tiled', 'velocity-tiled-layer')
 
     /*
      * Start with tiled visible.
