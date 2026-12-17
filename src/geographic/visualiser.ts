@@ -1,3 +1,4 @@
+import { DensityGrid, bindDensity } from '../render/density'
 import fadeVertexShaderSource from '../shaders/fade.vert.glsl'
 import fadeFragmentShaderSource from '../shaders/fade.frag.glsl'
 import fullscreenVertexShaderSource from '../shaders/geo_fullscreen.vert.glsl'
@@ -40,7 +41,7 @@ import {
   type GeographicVelocityField,
   type VelocityFieldMetadata
 } from './regular-velocity-chunk'
-import { SpawnPyramid } from './spawn-pyramid'
+import { SpawnPyramid, setSpawnProjection } from './spawn-pyramid'
 
 /**
  * Maps the screen to the sphere, for spawning particles.
@@ -91,6 +92,7 @@ export class GeographicStreamlineVisualiser {
   private width: number
   private height: number
   private _numParticles: number
+  private density!: DensityGrid
   private _options: StreamlineVisualiserOptions
   private isRendering = false
 
@@ -192,14 +194,17 @@ export class GeographicStreamlineVisualiser {
       new VertexShader(gl, fullscreenVertexShaderSource),
       new FragmentShader(gl, compositeCachedFragmentShaderSource)
     )
+    this.density = new DensityGrid(gl, true)
     const spawnPyramid = new SpawnPyramid(gl)
     try {
       await Promise.all([
+        this.density.initialise(),
         programFade.link(),
         compositeCachedProgram.link(),
         spawnPyramid.initialise()
       ])
     } catch (error) {
+      this.density.destruct()
       programFade.destruct()
       compositeCachedProgram.destruct()
       spawnPyramid.destruct()
@@ -248,6 +253,7 @@ export class GeographicStreamlineVisualiser {
     const gl = this.gl
     this.isRendering = false
     gl.useProgram(null)
+    this.density?.destruct()
     this.programs.destruct()
     this.fadeRenderer?.destruct()
     this.fadeRenderer = null
@@ -289,6 +295,7 @@ export class GeographicStreamlineVisualiser {
     this.meshBounds = null
     this.spawnTable = null
     this.spawnTableTexture = null
+    this.density?.reset()
     this.isSpawnPyramidStale = true
     this.deleteQuad()
     this.deleteMesh()
@@ -306,6 +313,7 @@ export class GeographicStreamlineVisualiser {
   }
 
   setNumParticles(numParticles: number): void {
+    if (this._numParticles !== numParticles) this.density?.reset()
     if (this._numParticles === numParticles) return
     this._numParticles = numParticles
     if (this.isInitialised) {
@@ -369,6 +377,7 @@ export class GeographicStreamlineVisualiser {
 
     this.field = field
     this.fieldMeta = metadata
+    this.density?.reset()
     this.isSpawnPyramidStale = true
     this.invalidateMagnitudeCache()
     if (domainChanged) {
@@ -387,6 +396,7 @@ export class GeographicStreamlineVisualiser {
     options: Partial<StreamlineVisualiserOptions>
   ): Promise<void> {
     const gl = this.gl
+    this.density.reset()
     const previous = this._options
     this._options = { ...this._options, ...options }
 
@@ -420,12 +430,21 @@ export class GeographicStreamlineVisualiser {
 
   /** Sets the per-frame input; call it before every {@link renderFrame}. */
   setView(view: GeographicView): void {
+    if (
+      view.cameraChanged &&
+      (view.projectionData.projectionTransition > 0.999 ||
+        (this.view?.projectionData.projectionTransition ?? 0) > 0.999)
+    ) {
+      this.isSpawnPyramidStale = true
+      this.density?.reset()
+    }
     this.view = view
     if (view.cameraChanged) {
       this.invalidateMagnitudeCache()
     }
     if (view.spawnTable !== this.spawnTable) {
       this.uploadSpawnTable(view.spawnTable)
+      this.density?.reset()
       this.isSpawnPyramidStale = true
     }
   }
@@ -487,6 +506,48 @@ export class GeographicStreamlineVisualiser {
     gl.viewport(0, 0, this.width, this.height)
     this.drawComposite(programs)
     if (this.spriteTexture) this.drawParticles(programs, true)
+    const {
+      view,
+      fieldMeta,
+      velocityTexture,
+      spawnTableTexture,
+      outputBuffers
+    } = this
+    if (
+      (this._options.adaptiveDensity || this._options.densityHeatmap) &&
+      outputBuffers &&
+      velocityTexture &&
+      spawnTableTexture
+    ) {
+      this.density.update(
+        dt,
+        this.width,
+        this.height,
+        this._numParticles,
+        outputBuffers.data,
+        programs.count,
+        p => {
+          setSpawnProjection(p, view.projectionData)
+          bindTexture(p, 'u_velocity_values', 0, velocityTexture)
+          bindTexture(p, 'u_spawn_table', 1, spawnTableTexture)
+          fieldMeta.setUniforms(p, 'u_velocity_grid')
+          gl.uniform2i(
+            p.getUniformLocation('u_spawn_table_size'),
+            view.spawnTable.width,
+            view.spawnTable.height
+          )
+        },
+        () => {
+          setProjectionUniforms(programs.count, view.projectionData)
+          for (let i = view.worldCopies[0]; i <= view.worldCopies[1]; i++) {
+            gl.uniform1f(programs.count.getUniformLocation('u_world_offset'), i)
+            gl.drawArrays(gl.POINTS, 0, this._numParticles)
+          }
+        }
+      )
+      if (this._options.densityHeatmap)
+        this.density.overlay(this.width, this.height)
+    }
 
     gl.bindVertexArray(null)
     gl.disable(gl.BLEND)
@@ -557,7 +618,12 @@ export class GeographicStreamlineVisualiser {
 
     bindTexture(program, 'u_velocity_values', 0, this.velocityTexture)
     bindTexture(program, 'u_spawn_table', 1, this.spawnTableTexture)
+    setSpawnProjection(program, view.projectionData)
     bindTexture(program, 'u_spawn_pyramid', 2, spawnPyramid.texture)
+    bindDensity(
+      program,
+      this._options.adaptiveDensity ? this.density.texture : undefined
+    )
     fieldMeta.setUniforms(program, 'u_velocity_grid')
     setProjectionUniforms(program, view.projectionData)
 
@@ -593,10 +659,7 @@ export class GeographicStreamlineVisualiser {
       view.metresPerPixel * 0.5 * this.height
     )
     gl.uniform1f(program.getUniformLocation('u_dt'), dt)
-    gl.uniform1f(
-      program.getUniformLocation('u_max_age'),
-      this._options.maxAge
-    )
+    gl.uniform1f(program.getUniformLocation('u_max_age'), this._options.maxAge)
     gl.uniform1i(
       program.getUniformLocation('u_world_copy_min'),
       view.worldCopies[0]
@@ -649,7 +712,11 @@ export class GeographicStreamlineVisualiser {
       gl.blendFunc(gl.ONE, gl.ONE)
     }
 
-    this.copyBufferToTexture(this.outputBuffers.data, this.particleDataTexture, 4)
+    this.copyBufferToTexture(
+      this.outputBuffers.data,
+      this.particleDataTexture,
+      4
+    )
     this.copyBufferToTexture(this.outputBuffers.age, this.particleAgeTexture, 1)
 
     gl.bindVertexArray(this.quadVertexArray)
@@ -756,7 +823,10 @@ export class GeographicStreamlineVisualiser {
       program.getUniformLocation('u_colormap_start'),
       this.colormap.start
     )
-    gl.uniform1f(program.getUniformLocation('u_colormap_end'), this.colormap.end)
+    gl.uniform1f(
+      program.getUniformLocation('u_colormap_end'),
+      this.colormap.end
+    )
 
     const worldOffset = program.getUniformLocation('u_world_offset')
     for (let copy = view.worldCopies[0]; copy <= view.worldCopies[1]; copy++) {
@@ -809,7 +879,10 @@ export class GeographicStreamlineVisualiser {
       program.getUniformLocation('u_colormap_start'),
       this.colormap.start
     )
-    gl.uniform1f(program.getUniformLocation('u_colormap_end'), this.colormap.end)
+    gl.uniform1f(
+      program.getUniformLocation('u_colormap_end'),
+      this.colormap.end
+    )
 
     const worldOffset = program.getUniformLocation('u_world_offset')
     for (let copy = view.worldCopies[0]; copy <= view.worldCopies[1]; copy++) {
@@ -1092,7 +1165,9 @@ export class GeographicStreamlineVisualiser {
     gl.bindVertexArray(vertexArray)
     // A unit quad as a triangle strip, with the texture's v flipped, as the
     // particle renderer of screen mode.
-    const positions = new Float32Array([0.5, 0.5, -0.5, 0.5, 0.5, -0.5, -0.5, -0.5])
+    const positions = new Float32Array([
+      0.5, 0.5, -0.5, 0.5, 0.5, -0.5, -0.5, -0.5
+    ])
     const texCoords = new Float32Array([1, 0, 0, 0, 1, 1, 0, 1])
     const buffers = [positions, texCoords].map((data, location) => {
       const buffer = createAndFillStaticBuffer(gl, data)
@@ -1120,6 +1195,7 @@ export class GeographicStreamlineVisualiser {
       !this.velocityTexture ||
       !this.fieldMeta ||
       !this.spawnTableTexture ||
+      !this.view ||
       !this.spawnTable
     ) {
       return
@@ -1129,7 +1205,8 @@ export class GeographicStreamlineVisualiser {
       this.fieldMeta,
       this.spawnTableTexture,
       this.spawnTable.width,
-      this.spawnTable.height
+      this.spawnTable.height,
+      this.view.projectionData
     )
     this.isSpawnPyramidStale = false
   }

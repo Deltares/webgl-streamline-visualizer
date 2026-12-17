@@ -21,6 +21,7 @@ out vec4 v_new_particle_data;
 out float v_new_particle_age;
 
 #include is_missing_velocity;
+#include density;
 
 // From: https://stackoverflow.com/questions/4200224/random-noise-functions-for-glsl
 float gold_noise(vec2 pos, float seed){
@@ -32,7 +33,14 @@ vec2 random_position() {
     vec2 pos = a_particle_data.xy;
     float x = gold_noise(pos, -123.456) * 2.0 - 1.0;
     float y = gold_noise(pos, 789.012) * 2.0 - 1.0;
-    return vec2(x, y);
+    vec2 candidate = vec2(x,y);
+    if (!u_adaptive_density) return candidate;
+    for (int i=1;i<8;i++) {
+        vec2 uv = 0.5 + candidate * vec2(0.5,-0.5);
+        if (gold_noise(pos, 33.0*float(i)) < density_probability(uv)) break;
+        candidate = 2.0*vec2(gold_noise(pos,-123.456-float(i)),gold_noise(pos,789.012+float(i)))-1.0;
+    }
+    return candidate;
 }
 
 vec2 get_clip_space_velocity(vec2 pos) {

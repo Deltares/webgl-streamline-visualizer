@@ -20,3 +20,16 @@ main {
 div#container {
   flex: 1;
 }
+
+.controls {
+  flex-wrap: wrap;
+  row-gap: 8px;
+}
+
+#densityLegend b:first-child {
+  color: #0067bc;
+}
+
+#densityLegend b:last-child {
+  color: #ad4100;
+}

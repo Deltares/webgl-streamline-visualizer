@@ -103,3 +103,24 @@ Run all tests, listening for change in the source:
 ```bash
 npm run test
 ```
+
+### Adaptive particle density
+
+Both visualisers accept two independent options, off by default. Try them in
+the globe demo or pass them to `updateOptions` on a visualiser.
+
+```ts
+await visualiser.updateOptions({ adaptiveDensity: true, densityHeatmap: true })
+```
+
+- `adaptiveDensity` favours less crowded regions when particles respawn.
+  It keeps the particle budget fixed and leaves existing trajectories alone.
+- `densityHeatmap` overlays blue for sparse cells and orange for crowded
+  cells. Near-target cells are transparent. Turn correction off to inspect
+  the original distribution. The overlay measures particle centres, not trails.
+
+The GPU compares counts with the estimated valid area of each grid cell,
+smoothing the error over about 0.3 seconds. Targets describe visual density,
+not physical concentration. Fast inflow can still leave gaps between respawns.
+Coverage is sampled, so very narrow channels can be missed. The four byte
+counters per cell saturate at 255 each in especially crowded areas.

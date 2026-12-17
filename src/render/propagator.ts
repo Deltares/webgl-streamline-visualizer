@@ -1,3 +1,4 @@
+import { bindDensity } from './density'
 import { SpeedCurve } from '../utils/speedcurve'
 import {
   ShaderProgram,
@@ -183,7 +184,7 @@ export class ParticlePropagator {
     this.outputBuffers?.resetAges(initialAges)
   }
 
-  update(dt: number): void {
+  update(dt: number, density?: WebGLTexture): void {
     const gl = this.program.gl
     this.program.use()
 
@@ -216,6 +217,7 @@ export class ParticlePropagator {
       1
     )
     bindTexture(this.program, 'u_velocity_texture', 0, this.velocityTexture)
+    bindDensity(this.program, density)
     this.bindUniforms(dt)
 
     // Bind transform feedback and buffer so we can write the updated positions

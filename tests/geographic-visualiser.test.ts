@@ -2204,3 +2204,111 @@ test('ParticlesOnly has_velocity works for RG8 and EPSG:3857 fields', async () =
   gl.deleteTexture(texture)
   expect(gl.getError()).toBe(gl.NO_ERROR)
 })
+
+test('density feedback favours the empty half of a geographic view', async () => {
+  const gl = createContext()
+  const n = 2048
+  const v = await createVisualiser(
+    gl,
+    n,
+    createOptions({ maxAge: 5 }),
+    createColormap()
+  )
+  v.setVelocityField(
+    globalField(() => [10, 0]),
+    true
+  )
+  v.setView(worldView(5000))
+  v.start()
+  v.renderFrame(1 / 60)
+  const { data, ages } = readParticles(gl, v, n)
+  for (let i = 0; i < n; i++) data[4 * i] = -Math.abs(data[4 * i]!)
+  writeParticles(v, data, ages)
+  await v.updateOptions({ adaptiveDensity: true, densityHeatmap: true })
+  v.renderFrame(1 / 60)
+  // The unoccupied right half should have a blue overlay.
+  const pixel = new Uint8Array(4)
+  gl.readPixels(
+    (3 * WIDTH) / 4,
+    HEIGHT / 2,
+    1,
+    1,
+    gl.RGBA,
+    gl.UNSIGNED_BYTE,
+    pixel
+  )
+  expect(pixel[2]! - pixel[0]!).toBeGreaterThan(100)
+  ages.fill(6)
+  writeParticles(v, data, ages)
+  v.renderFrame(1 / 60)
+  const after = readParticles(gl, v, n)
+  let right = 0
+  for (let i = 0; i < n; i++) if (after.data[4 * i]! > 0) right++
+  expect(right / n).toBeGreaterThan(0.6)
+  expect(gl.getError()).toBe(gl.NO_ERROR)
+  v.destruct()
+})
+
+test('globe spawns reach the visible limb even when the coarse table misses it', async () => {
+  const gl = createContext()
+  const n = 4096
+  const v = await createVisualiser(
+    gl,
+    n,
+    createOptions({ adaptiveDensity: true, densityHeatmap: true }),
+    createColormap()
+  )
+  // Perspective sphere, camera at z=3. The projected limb has radius 1.
+  const scale = Math.sqrt(8)
+  const matrix = [scale, 0, 0, 0, 0, scale, 0, 0, 0, 0, 0, -1, 0, 0, 0, 3]
+  const shaderData = {
+    variantName: 'test-globe',
+    define: '#define GLOBE',
+    vertexShaderPrelude: `const float PI=3.141592653589793;
+    uniform mat4 u_projection_matrix;
+    vec4 projectTile(vec2 p){
+      float a=(p.x-0.5)*2.0*PI;
+      float b=atan(sinh((0.5-p.y)*2.0*PI));
+      return u_projection_matrix*vec4(sin(a)*cos(b),sin(b),cos(a)*cos(b),1.0);
+    }
+    vec4 projectTile(vec2 p,vec2 raw){return projectTile(p);}`
+  }
+  await v.prepare(shaderData)
+  v.setVelocityField(
+    globalField(() => [10, 0]),
+    true
+  )
+  const table = worldSpawnTable(4)
+  table.data.fill(0)
+  v.setView({
+    ...worldView(5000),
+    shaderData,
+    spawnTable: table,
+    projectionData: {
+      ...worldProjection,
+      mainMatrix: matrix,
+      projectionTransition: 1,
+      clippingPlane: [0, 0, 1, -1 / 3]
+    }
+  })
+  v.start()
+  v.renderFrame(1 / 60)
+  const { data } = readParticles(gl, v, n)
+  const sectors = Array<number>(8).fill(0)
+  for (let i = 0; i < n; i++) {
+    if (data[4 * i + 2] === 0) continue
+    const lon = data[4 * i]!,
+      lat = data[4 * i + 1]!
+    const z = Math.cos(lon) * Math.cos(lat)
+    expect(z).toBeGreaterThan(1 / 3 - 0.001)
+    const radius = (scale * Math.sqrt(1 - z * z)) / (3 - z)
+    if (radius > 0.95) {
+      const angle = Math.atan2(Math.sin(lat), Math.sin(lon) * Math.cos(lat))
+      const sector = Math.floor(((angle + Math.PI) * 4) / Math.PI) % 8
+      sectors[sector] = sectors[sector]! + 1
+    }
+  }
+  expect(Math.min(...sectors)).toBeGreaterThan(15)
+  expect(gl.getError()).toBe(gl.NO_ERROR)
+  v.destruct()
+})

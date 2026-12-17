@@ -1,3 +1,32 @@
+uniform bool u_spawn_globe;
+uniform mat4 u_spawn_matrix;
+uniform vec4 u_spawn_plane;
+
+// The two equations clip.xy = ndc * clip.w define a line in MapLibre's
+// unit-sphere coordinates. Intersect it with the sphere instead of rejecting
+// a whole interpolation patch whenever one of its corners lies in the sky.
+bool globe_position(vec2 uv, out vec2 position) {
+    vec2 ndc = vec2(2.0, -2.0) * uv + vec2(-1.0, 1.0);
+    mat4 rows = transpose(u_spawn_matrix);
+    vec4 a = rows[0] - ndc.x * rows[3];
+    vec4 b = rows[1] - ndc.y * rows[3];
+    vec3 direction = cross(a.xyz, b.xyz);
+    float norm2 = dot(direction, direction);
+    if (norm2 <= 0.0) return false;
+    vec3 closest = cross(b.w * a.xyz - a.w * b.xyz, direction) / norm2;
+    float remaining = 1.0 - dot(closest, closest);
+    if (remaining < 0.0) return false;
+
+    // The visible intersection maximises distance along the clipping normal.
+    if (dot(direction, u_spawn_plane.xyz) < 0.0) direction = -direction;
+    vec3 hit = closest + direction * sqrt(remaining / norm2);
+    if (dot(u_spawn_plane, vec4(hit, 1.0)) < 0.0 ||
+        dot(rows[3], vec4(hit, 1.0)) <= 0.0) return false;
+    // MapLibre uses +Y north and +Z at Greenwich.
+    position = vec2(atan(hit.x, hit.z), atan(hit.y, length(hit.xz)));
+    return true;
+}
+
 // Maps a screen UV in [0, 1]^2 to a geographic position (longitude, latitude)
 // in radians and a geometric acceptance weight (0 off-globe, 1 / n where a
 // location shows on screen in n world copies), interpolating unit vectors from
@@ -9,6 +38,10 @@ bool lookup_spawn_table(
     out vec2 position,
     out float acceptance
 ) {
+    if (u_spawn_globe) {
+        acceptance = 1.0;
+        return globe_position(uv, position);
+    }
     ivec2 last = table_size - 1;
     // Cell centres are at integer table positions; the screen edges are half a
     // cell outside the outer centres. Extrapolate there rather than clamping,

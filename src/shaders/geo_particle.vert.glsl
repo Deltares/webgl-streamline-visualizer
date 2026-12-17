@@ -10,6 +10,7 @@ precision highp int;
 #include sample_velocity;
 #include sphere;
 #include spawn_table;
+#include density;
 
 uniform highp sampler2D u_velocity_values;
 uniform VelocityGrid u_velocity_grid;
@@ -112,7 +113,8 @@ bool spawn(inout uint state, out vec2 position) {
         vec2 velocity;
         if (sample_velocity(u_velocity_values, u_velocity_grid, position, velocity) &&
             dot(velocity, velocity) > 0.0) {
-            return true;
+            if (!u_adaptive_density || attempt == MAX_SPAWN_ATTEMPTS-1 ||
+                random_float(state) < density_probability(uv)) return true;
         }
     }
     return false;

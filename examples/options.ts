@@ -12,7 +12,9 @@ import waveCrestUrl from './wave.svg'
 export class VisualiserOptionsControl extends HTMLElement {
   private readonly container: HTMLDivElement
   private visualiser: StreamlineVisualiser | null = null
-  private readonly onNumParticleChangeCallbacks: ((numParticles: number) => void)[] = []
+  private readonly onNumParticleChangeCallbacks: ((
+    numParticles: number
+  ) => void)[] = []
   private readonly onOptionsChangeCallbacks: ((
     options: Partial<StreamlineVisualiserOptions>
   ) => void)[] = []
@@ -109,6 +111,25 @@ export class VisualiserOptionsControl extends HTMLElement {
 
     this.container.appendChild(styleSelect)
     this.container.appendChild(numParticlesControl)
+    for (const [key, label] of [
+      ['adaptiveDensity', 'Adaptive density'],
+      ['densityHeatmap', 'Density heatmap']
+    ] as const) {
+      const el = document.createElement('label')
+      el.textContent = label
+      const input = document.createElement('input')
+      input.type = 'checkbox'
+      input.checked = this.visualiser?.options[key] ?? false
+      input.onchange = () =>
+        this.visualiser
+          ?.updateOptions({ [key]: input.checked })
+          .catch(console.error)
+      this.onOptionsChangeCallbacks.push(options => {
+        if (options[key] !== undefined) input.checked = options[key]
+      })
+      el.appendChild(input)
+      this.container.appendChild(el)
+    }
     this.container.appendChild(particleSizeControl)
     this.container.appendChild(speedFactorControl)
     this.container.appendChild(fadeAmountControl)
@@ -353,7 +374,12 @@ export class VisualiserOptionsControl extends HTMLElement {
     label: string,
     key: keyof Omit<
       StreamlineVisualiserOptions,
-      'style' | 'particleColor' | 'spriteUrl' | 'trailParticleOptions'
+      | 'style'
+      | 'particleColor'
+      | 'spriteUrl'
+      | 'trailParticleOptions'
+      | 'adaptiveDensity'
+      | 'densityHeatmap'
     >,
     step: number,
     defaultValue: number = 0

@@ -364,3 +364,21 @@ test('ParticlesOnly and MagnitudeColoredParticles early-out on empty trails and 
   expect(gl.getError()).toBe(gl.NO_ERROR)
   visualiser.destruct()
 })
+
+test('planar density heatmap and correction can be toggled independently', async () => {
+  const gl = createWebGl2Context()
+  const [v] = await createVisualiser(gl)
+  v.start()
+  for (const options of [
+    { densityHeatmap: true },
+    { adaptiveDensity: true },
+    { densityHeatmap: false },
+    { adaptiveDensity: false }
+  ]) {
+    await v.updateOptions(options)
+    v.renderFrame(0.05)
+    v.renderFrame(0.05)
+    expect(gl.getError()).toBe(gl.NO_ERROR)
+  }
+  v.destruct()
+})

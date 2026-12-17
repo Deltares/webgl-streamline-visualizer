@@ -1,3 +1,4 @@
+import type { ProjectionUniformData } from './programs'
 import fullscreenVertexShaderSource from '../shaders/geo_fullscreen.vert.glsl'
 import spawnMaskFragmentShaderSource from '../shaders/geo_spawn_mask.frag.glsl'
 import spawnReduceFragmentShaderSource from '../shaders/geo_spawn_reduce.frag.glsl'
@@ -5,6 +6,27 @@ import spawnReduceFragmentShaderSource from '../shaders/geo_spawn_reduce.frag.gl
 import { FragmentShader, VertexShader } from '../utils/shader'
 import { ShaderProgram, bindTexture } from '../utils/shader-program'
 import type { VelocityFieldMetadata } from './regular-velocity-chunk'
+
+/** Use the same inverse projection for the wet mask, respawns and density. */
+export function setSpawnProjection(
+  program: ShaderProgram,
+  data: ProjectionUniformData
+) {
+  const gl = program.gl
+  // Match MapLibre's threshold for the unmixed globe projection.
+  const globe = data.projectionTransition > 0.999
+  gl.uniform1i(program.getUniformLocation('u_spawn_globe'), globe ? 1 : 0)
+  if (!globe) return
+  gl.uniformMatrix4fv(
+    program.getUniformLocation('u_spawn_matrix'),
+    false,
+    Float32Array.from(data.mainMatrix)
+  )
+  gl.uniform4fv(
+    program.getUniformLocation('u_spawn_plane'),
+    Float32Array.from(data.clippingPlane)
+  )
+}
 
 const DEFAULT_PYRAMID_SIZE = 256
 
@@ -147,7 +169,8 @@ export class SpawnPyramid {
     fieldMeta: VelocityFieldMetadata,
     spawnTableTexture: WebGLTexture,
     spawnTableWidth: number,
-    spawnTableHeight: number
+    spawnTableHeight: number,
+    projection: ProjectionUniformData
   ): void {
     const gl = this.gl
     const maskProgram = this.maskProgram
@@ -178,6 +201,7 @@ export class SpawnPyramid {
     gl.bindFramebuffer(gl.FRAMEBUFFER, level0Fbo)
     gl.viewport(0, 0, this.size, this.size)
     maskProgram.use()
+    setSpawnProjection(maskProgram, projection)
     bindTexture(maskProgram, 'u_velocity_values', 0, velocityTexture)
     bindTexture(maskProgram, 'u_spawn_table', 1, spawnTableTexture)
     fieldMeta.setUniforms(maskProgram, 'u_velocity_grid')

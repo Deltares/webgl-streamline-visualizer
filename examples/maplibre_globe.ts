@@ -47,7 +47,9 @@ const projectionButton = document.getElementById(
 projectionButton.addEventListener('click', () => {
   const isGlobe = map.getProjection()?.type === 'globe'
   map.setProjection({ type: isGlobe ? 'mercator' : 'globe' })
-  projectionButton.textContent = isGlobe ? 'Switch to globe' : 'Switch to Mercator'
+  projectionButton.textContent = isGlobe
+    ? 'Switch to globe'
+    : 'Switch to Mercator'
 })
 
 const styleSelect = document.getElementById('style') as HTMLSelectElement
@@ -58,6 +60,15 @@ styleSelect.addEventListener('change', () => {
     particleColor: style === StreamlineStyle.ParticlesOnly ? '#1d3557' : 'black'
   })
 })
+
+for (const key of ['adaptiveDensity', 'densityHeatmap'] as const) {
+  const input = document.getElementById(key) as HTMLInputElement
+  input.addEventListener('change', () => {
+    void layer.setVisualiserOptions({ [key]: input.checked })
+    if (key === 'densityHeatmap')
+      document.getElementById('densityLegend')!.hidden = !input.checked
+  })
+}
 
 // For debugging from the console.
 Object.assign(globalThis, { map, layer })
