@@ -1,4 +1,5 @@
 import { expectPendingDensityCleanup, trackResources } from './utils/resources'
+import { createParticleData } from './utils/particles'
 import { expect, test, vi } from 'vite-plus/test'
 import type { CustomRenderMethodInput, Map as MapLibreMap } from 'maplibre-gl'
 import {
@@ -629,7 +630,12 @@ test('handles zero, negative, and non-finite dt safely in GeographicStreamlineVi
     fadeAmountPerSecond: 1
   })
 
-  // Spawn particles on screen first.
+  // Keep the timing assertion independent of random edge or age respawns.
+  writeParticles(
+    visualiser,
+    createParticleData(numParticles, i => [i / numParticles - 0.5, 0, 10, 0]),
+    new Float32Array(numParticles).fill(1)
+  )
   visualiser.renderFrame(1 / 60)
   const before = readParticles(gl, visualiser, numParticles)
   const live = Array.from({ length: numParticles }, (_, i) => i).filter(
