@@ -1,5 +1,7 @@
 import { expect, test } from 'vite-plus/test'
 import { StreamlineStyle } from '@/render'
+import type { ParticleRenderer } from '@/render/particles'
+import type { ParticleBuffers } from '@/render/propagator'
 import { Colormap } from '@/utils/colormap'
 import { VelocityImage } from '@/utils/velocity-image'
 import { StreamlineVisualiser } from '@/visualiser'
@@ -16,7 +18,11 @@ interface VisualiserInternals {
     framebuffer: WebGLFramebuffer
     render(fadeAmount: number): void
   }
-  particlePropagator: { velocityTexture: WebGLTexture }
+  particlePropagator: {
+    velocityTexture: WebGLTexture
+    buffers: ParticleBuffers
+  }
+  particleRenderer: ParticleRenderer
   finalRenderer: {
     velocityTexture: WebGLTexture
     colormapTexture: WebGLTexture
@@ -547,4 +553,69 @@ test('planar adaptive density favours the empty wet half, renders heatmap on ren
   expect(readPx(62, 24).slice(0, 3)).toEqual([255, 31, 31])
   expect(gl.getError()).toBe(gl.NO_ERROR)
   v.destruct()
+})
+
+test('non-square numParticles renders the last active particle and skips trailing slots', async () => {
+  const gl = createWebGl2Context()
+  const width = 64
+  const height = 64
+  gl.canvas.width = width
+  gl.canvas.height = height
+
+  // numParticles = 6 allocates a 3x3 (9-slot) particle texture:
+  // row-major active slots are 0..5 (last active slot 5 at texel (2, 1)),
+  // trailing uninitialised slots are 6..8 at texels (0, 2), (1, 2), (2, 2).
+  const numParticles = 6
+  const allocated = 9
+  const visualiser = new StreamlineVisualiser(gl, width, height, numParticles, {
+    style: StreamlineStyle.LightParticlesOnMagnitude,
+    particleSize: 8,
+    speedFactor: 0.1,
+    fadeAmountPerSecond: 1,
+    maxDisplacement: 1,
+    maxAge: 2,
+    growthRate: 100
+  })
+  await visualiser.initialise(createColormap())
+
+  const internals = visualiser as unknown as VisualiserInternals
+  const data = new Float32Array(allocated * 4)
+  const ages = new Float32Array(allocated).fill(1)
+  // Leave active slots 0..4 dormant; place the last active particle (slot 5)
+  // on the left half and sentinel particles in trailing slots 6..8 on the right half.
+  data.set([-0.5, 0, 1, 0], 5 * 4)
+  for (let i = numParticles; i < allocated; i++) {
+    data.set([0.5, 0, 1, 0], i * 4)
+  }
+  internals.particlePropagator.buffers.initialise(data, ages)
+
+  gl.bindFramebuffer(gl.FRAMEBUFFER, null)
+  gl.viewport(0, 0, width, height)
+  gl.clearColor(0, 0, 0, 0)
+  gl.clear(gl.COLOR_BUFFER_BIT)
+  internals.particleRenderer.render(internals.particlePropagator.buffers, {
+    scaleX: 1,
+    scaleY: 1,
+    offsetX: 0,
+    offsetY: 0
+  })
+
+  const pixels = new Uint8Array(width * height * 4)
+  gl.readPixels(0, 0, width, height, gl.RGBA, gl.UNSIGNED_BYTE, pixels)
+  const alphaAt = (x: number, y: number) => pixels[(y * width + x) * 4 + 3]!
+
+  // Active slot 5 at clip (-0.5, 0) -> pixel (16, 32) must be rendered.
+  expect(alphaAt(16, 32)).toBeGreaterThan(0)
+  // Trailing slots 6..8 at clip (+0.5, 0) -> right half must stay empty.
+  expect(alphaAt(48, 32)).toBe(0)
+  let rightHalfMaxAlpha = 0
+  for (let y = 0; y < height; y++) {
+    for (let x = width / 2; x < width; x++) {
+      rightHalfMaxAlpha = Math.max(rightHalfMaxAlpha, alphaAt(x, y))
+    }
+  }
+  expect(rightHalfMaxAlpha).toBe(0)
+
+  expect(gl.getError()).toBe(gl.NO_ERROR)
+  visualiser.destruct()
 })
