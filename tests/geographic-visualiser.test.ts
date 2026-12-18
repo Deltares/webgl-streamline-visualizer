@@ -1,3 +1,4 @@
+import { expectPendingDensityCleanup, trackResources } from './utils/resources'
 import { expect, test, vi } from 'vite-plus/test'
 import type { CustomRenderMethodInput, Map as MapLibreMap } from 'maplibre-gl'
 import {
@@ -2639,9 +2640,7 @@ test('updateOptions works before initialise and zero viewport is guarded with de
     64,
     createOptions({ adaptiveDensity: true, densityHeatmap: true })
   )
-  await expect(
-    v.updateOptions({ particleSize: 6 })
-  ).resolves.toBeUndefined()
+  await expect(v.updateOptions({ particleSize: 6 })).resolves.toBeUndefined()
   await v.initialise(createColormap())
   await v.prepare(mercatorShaderData)
   v.setVelocityField(
@@ -2660,7 +2659,16 @@ test('updateOptions works before initialise and zero viewport is guarded with de
       }
     }
   ).density
-  density.update(1 / 60, 0, 0, 64, null, null, () => {}, () => {})
+  density.update(
+    1 / 60,
+    0,
+    0,
+    64,
+    null,
+    null,
+    () => {},
+    () => {}
+  )
   density.overlay(0, 0)
   expect(Number.isNaN(density.width)).toBe(false)
   expect(Number.isNaN(density.height)).toBe(false)
@@ -3086,48 +3094,8 @@ test('viewportBuffer perimeter tree row caches stationary frames and invalidates
 
 test('geographic visualiser compiles DensityGrid and count shader lazily when density features are disabled', async () => {
   const gl = createContext()
-  const textures: WebGLTexture[] = []
-  const framebuffers: WebGLFramebuffer[] = []
-  const buffers: WebGLBuffer[] = []
-  const vaos: WebGLVertexArrayObject[] = []
-  const programs: WebGLProgram[] = []
-  const shaders: WebGLShader[] = []
-  const origTex = gl.createTexture.bind(gl)
-  const origFbo = gl.createFramebuffer.bind(gl)
-  const origBuf = gl.createBuffer.bind(gl)
-  const origVao = gl.createVertexArray.bind(gl)
-  const origProg = gl.createProgram.bind(gl)
-  const origShader = gl.createShader.bind(gl)
-  vi.spyOn(gl, 'createTexture').mockImplementation(() => {
-    const t = origTex()
-    if (t) textures.push(t)
-    return t
-  })
-  vi.spyOn(gl, 'createFramebuffer').mockImplementation(() => {
-    const f = origFbo()
-    if (f) framebuffers.push(f)
-    return f
-  })
-  vi.spyOn(gl, 'createBuffer').mockImplementation(() => {
-    const b = origBuf()
-    if (b) buffers.push(b)
-    return b
-  })
-  vi.spyOn(gl, 'createVertexArray').mockImplementation(() => {
-    const vao = origVao()
-    if (vao) vaos.push(vao)
-    return vao
-  })
-  vi.spyOn(gl, 'createProgram').mockImplementation(() => {
-    const p = origProg()
-    if (p) programs.push(p)
-    return p
-  })
-  vi.spyOn(gl, 'createShader').mockImplementation(type => {
-    const s = origShader(type)
-    if (s) shaders.push(s)
-    return s
-  })
+  const resources = trackResources(gl)
+  const { programs, shaders } = resources
 
   const v = await createVisualiser(
     gl,
@@ -3168,11 +3136,7 @@ test('geographic visualiser compiles DensityGrid and count shader lazily when de
   for (const s of shaders) expect(gl.isShader(s)).toBe(false)
 
   v.destruct()
-  for (const t of textures) expect(gl.isTexture(t)).toBe(false)
-  for (const f of framebuffers) expect(gl.isFramebuffer(f)).toBe(false)
-  for (const b of buffers) expect(gl.isBuffer(b)).toBe(false)
-  for (const vao of vaos) expect(gl.isVertexArray(vao)).toBe(false)
-  for (const p of programs) expect(gl.isProgram(p)).toBe(false)
+  resources.expectDeleted()
   expect(gl.getError()).toBe(gl.NO_ERROR)
 
   // Initializing with density enabled compiles DensityGrid and count eagerly.
@@ -3343,56 +3307,5 @@ test('geographic visualiser destructs in-flight lazy DensityGrid and count shade
   v.setView(worldView(5000))
   v.start()
 
-  const COMPLETION_STATUS_KHR = 0x91b1
-  const origGetExtension = gl.getExtension.bind(gl)
-  vi.spyOn(gl, 'getExtension').mockImplementation((name: string) => {
-    if (name === 'KHR_parallel_shader_compile') {
-      return { COMPLETION_STATUS_KHR }
-    }
-    return origGetExtension(name)
-  })
-  const origGetProgramParameter = gl.getProgramParameter.bind(gl)
-  vi.spyOn(gl, 'getProgramParameter').mockImplementation((prog, pname) => {
-    if (pname === COMPLETION_STATUS_KHR) return false
-    return origGetProgramParameter(prog, pname)
-  })
-
-  const pendingPrograms: WebGLProgram[] = []
-  const pendingShaders: WebGLShader[] = []
-  const pendingVaos: WebGLVertexArrayObject[] = []
-  const origProg = gl.createProgram.bind(gl)
-  const origShader = gl.createShader.bind(gl)
-  const origVao = gl.createVertexArray.bind(gl)
-  vi.spyOn(gl, 'createProgram').mockImplementation(() => {
-    const p = origProg()
-    if (p) pendingPrograms.push(p)
-    return p
-  })
-  vi.spyOn(gl, 'createShader').mockImplementation(type => {
-    const s = origShader(type)
-    if (s) pendingShaders.push(s)
-    return s
-  })
-  vi.spyOn(gl, 'createVertexArray').mockImplementation(() => {
-    const vao = origVao()
-    if (vao) pendingVaos.push(vao)
-    return vao
-  })
-  const errorSpy = vi.spyOn(console, 'error')
-
-  const pendingUpdate = v.updateOptions({ adaptiveDensity: true })
-  // 4 DensityGrid passes + 1 GeographicPrograms.count program.
-  expect(pendingPrograms).toHaveLength(5)
-  expect(pendingShaders.length).toBeGreaterThan(0)
-  expect(pendingVaos).toHaveLength(1)
-
-  // Destructing while linking is polling must immediately free all pending GPU resources.
-  v.destruct()
-  for (const p of pendingPrograms) expect(gl.isProgram(p)).toBe(false)
-  for (const s of pendingShaders) expect(gl.isShader(s)).toBe(false)
-  for (const vao of pendingVaos) expect(gl.isVertexArray(vao)).toBe(false)
-
-  await expect(pendingUpdate).resolves.toBeUndefined()
-  expect(errorSpy).not.toHaveBeenCalled()
-  expect(gl.getError()).toBe(gl.NO_ERROR)
+  await expectPendingDensityCleanup(gl, v)
 })

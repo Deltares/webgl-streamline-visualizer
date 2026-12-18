@@ -1,3 +1,4 @@
+import { trackResources } from './utils/resources'
 import { expect, test, vi } from 'vite-plus/test'
 
 import { DensityGrid } from '@/render/density'
@@ -37,53 +38,12 @@ function createPatternVelocityImage(size: number): VelocityImage {
 
 test('parallel 2-pass area reduction matches exact area grid sum on non-square and large grids', async () => {
   const gl = createWebGl2Context()
-  const textures: WebGLTexture[] = []
-  const framebuffers: WebGLFramebuffer[] = []
-  const buffers: WebGLBuffer[] = []
-  const vaos: WebGLVertexArrayObject[] = []
-  const programs: WebGLProgram[] = []
-  const shaders: WebGLShader[] = []
-  const origTex = gl.createTexture.bind(gl)
-  const origFbo = gl.createFramebuffer.bind(gl)
-  const origBuf = gl.createBuffer.bind(gl)
-  const origVao = gl.createVertexArray.bind(gl)
-  const origProg = gl.createProgram.bind(gl)
-  const origShader = gl.createShader.bind(gl)
-  vi.spyOn(gl, 'createTexture').mockImplementation(() => {
-    const t = origTex()
-    if (t) textures.push(t)
-    return t
-  })
-  vi.spyOn(gl, 'createFramebuffer').mockImplementation(() => {
-    const f = origFbo()
-    if (f) framebuffers.push(f)
-    return f
-  })
-  vi.spyOn(gl, 'createBuffer').mockImplementation(() => {
-    const b = origBuf()
-    if (b) buffers.push(b)
-    return b
-  })
-  vi.spyOn(gl, 'createVertexArray').mockImplementation(() => {
-    const v = origVao()
-    if (v) vaos.push(v)
-    return v
-  })
-  vi.spyOn(gl, 'createProgram').mockImplementation(() => {
-    const p = origProg()
-    if (p) programs.push(p)
-    return p
-  })
-  vi.spyOn(gl, 'createShader').mockImplementation(type => {
-    const s = origShader(type)
-    if (s) shaders.push(s)
-    return s
-  })
+  const resources = trackResources(gl)
 
   const density = new DensityGrid(gl, false)
   await density.initialise()
   // All shaders must be deleted immediately after linking.
-  for (const s of shaders) expect(gl.isShader(s)).toBe(false)
+  for (const s of resources.shaders) expect(gl.isShader(s)).toBe(false)
 
   const velocityImage = createPatternVelocityImage(32)
   const velocityTexture = velocityImage.toTexture(gl, false)
@@ -153,11 +113,7 @@ test('parallel 2-pass area reduction matches exact area grid sum on non-square a
   density.destruct()
   gl.deleteTexture(velocityTexture)
   gl.deleteBuffer(particleBuffer)
-  for (const t of textures) expect(gl.isTexture(t)).toBe(false)
-  for (const f of framebuffers) expect(gl.isFramebuffer(f)).toBe(false)
-  for (const b of buffers) expect(gl.isBuffer(b)).toBe(false)
-  for (const v of vaos) expect(gl.isVertexArray(v)).toBe(false)
-  for (const p of programs) expect(gl.isProgram(p)).toBe(false)
+  resources.expectDeleted()
   expect(gl.getError()).toBe(gl.NO_ERROR)
 })
 
@@ -173,11 +129,13 @@ test('DensityGrid reuses a single persistent 4-byte PBO across coverage measurem
 
   const createdPBOs: WebGLBuffer[] = []
   const origCreateBuffer = gl.createBuffer.bind(gl)
-  const createBufferSpy = vi.spyOn(gl, 'createBuffer').mockImplementation(() => {
-    const buffer = origCreateBuffer()
-    if (buffer) createdPBOs.push(buffer)
-    return buffer
-  })
+  const createBufferSpy = vi
+    .spyOn(gl, 'createBuffer')
+    .mockImplementation(() => {
+      const buffer = origCreateBuffer()
+      if (buffer) createdPBOs.push(buffer)
+      return buffer
+    })
   const deleteBufferSpy = vi.spyOn(gl, 'deleteBuffer')
 
   const runUpdate = () =>
