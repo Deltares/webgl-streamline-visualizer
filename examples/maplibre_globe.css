@@ -12,11 +12,21 @@ main {
 
 .controls {
   display: flex;
+  flex-wrap: wrap;
   column-gap: 20px;
+  row-gap: 8px;
   align-items: center;
   padding: 10px 20px;
 }
 
 div#container {
   flex: 1;
+}
+
+#densityLegend b:first-child {
+  color: #0067bc;
+}
+
+#densityLegend b:last-child {
+  color: #ad4100;
 }

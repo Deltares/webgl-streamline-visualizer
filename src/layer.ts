@@ -38,6 +38,10 @@ export interface WMSStreamlineLayerOptions {
   trailParticleOptions?: TrailParticleOptions
   transformRequest?: TransformRequestFunction
   particleOverlayOpacity?: number
+  inflowSeeding?: boolean
+  boundaryOverlay?: boolean
+  adaptiveDensity?: boolean
+  densityHeatmap?: boolean
 }
 
 function convertMapBoundsToEpsg3857BoundingBox(
@@ -584,7 +588,11 @@ export class WMSStreamlineLayer implements CustomLayerInterface {
       particleColor: options.particleColor,
       spriteUrl: options.spriteUrl,
       trailParticleOptions: options.trailParticleOptions,
-      particleOverlayOpacity: options.particleOverlayOpacity
+      particleOverlayOpacity: options.particleOverlayOpacity,
+      inflowSeeding: options.inflowSeeding,
+      boundaryOverlay: options.boundaryOverlay,
+      adaptiveDensity: options.adaptiveDensity,
+      densityHeatmap: options.densityHeatmap
     }
   }
 }

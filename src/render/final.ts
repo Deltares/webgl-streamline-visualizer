@@ -25,6 +25,7 @@ export enum StreamlineStyle {
 export class FinalRenderer {
   private static readonly NUM_SEGMENTS_COLORMAP = 64
 
+  public boundaryOverlay = false
   public style: StreamlineStyle
   public particleOverlayOpacity: number
   /** RGB in 0..1, for StreamlineStyle.ParticlesOnly. */
@@ -141,6 +142,10 @@ export class FinalRenderer {
     }
     const gl = this.program.gl
 
+    gl.uniform1i(
+      this.program.getUniformLocation('u_boundary_overlay'),
+      this.boundaryOverlay ? 1 : 0
+    )
     // Scaling parameters for the bounding box.
     gl.uniform2f(
       this.program.getUniformLocation('u_bbox_scale'),

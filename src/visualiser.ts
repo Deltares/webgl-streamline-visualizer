@@ -1,3 +1,4 @@
+import { DensityGrid } from './render/density'
 import particleVertexShaderSource from './shaders/particle.vert.glsl'
 import renderVertexShaderSource from './shaders/render.vert.glsl'
 import fadeVertexShaderSource from './shaders/fade.vert.glsl'
@@ -8,7 +9,7 @@ import renderFragmentShaderSource from './shaders/render.frag.glsl'
 import fadeFragmentShaderSource from './shaders/fade.frag.glsl'
 import finalFragmentShaderSource from './shaders/final.frag.glsl'
 
-import { ShaderProgram } from './utils/shader-program'
+import { ShaderProgram, bindTexture } from './utils/shader-program'
 import { SpeedCurve } from './utils/speedcurve'
 import { createTexture } from './utils/textures'
 import {
@@ -37,6 +38,18 @@ export {
 } from './utils/particle-texture'
 
 export interface StreamlineVisualiserOptions {
+  /** Simulate incoming flow up to five degrees behind the globe horizon. */
+  horizonBuffer?: boolean
+  /** Seed geographic particles upstream of screen edges where data continues. */
+  viewportBuffer?: boolean
+  /** Recycle particles exiting the dataset box into incoming boundary flow. */
+  inflowSeeding?: boolean
+  /** Draw inflow (green), outflow (red), and closed (grey) dataset edges. */
+  boundaryOverlay?: boolean
+  /** Bias particle respawns toward screen regions below target density. */
+  adaptiveDensity?: boolean
+  /** Overlay a screen-space particle density heatmap (blue sparse, orange dense). */
+  densityHeatmap?: boolean
   style: StreamlineStyle
   particleSize: number
   speedFactor: number
@@ -61,6 +74,7 @@ export class StreamlineVisualiser {
   private isRendering: boolean
   private _numParticles: number
   private programRenderParticles: ShaderProgram | null
+  private density: DensityGrid | null = null
   private _options: StreamlineVisualiserOptions
 
   private fadeRenderer: FadeRenderer | null
@@ -138,13 +152,25 @@ export class StreamlineVisualiser {
 
   async initialise(colormap: Colormap): Promise<void> {
     this.colorMap = colormap
+    const density = new DensityGrid(this.gl)
 
+    let programs: [ShaderProgram, ShaderProgram, ShaderProgram, ShaderProgram]
+    try {
+      ;[, programs] = await Promise.all([
+        density.initialise(),
+        this.compileShaderPrograms()
+      ])
+    } catch (error) {
+      density.destruct()
+      throw error
+    }
+    this.density = density
     const [
       programUpdateParticles,
       programRenderParticles,
       programFade,
       programRenderFinal
-    ] = await this.compileShaderPrograms()
+    ] = programs
 
     // Store the particle renderer program for when we want to create a sprite
     // renderer when the options change.
@@ -191,6 +217,7 @@ export class StreamlineVisualiser {
       this._options.particleOverlayOpacity
     )
 
+    this.finalRenderer.boundaryOverlay = !!this._options.boundaryOverlay
     this.finalRenderer.particleColor = parseCssColor(
       this._options.particleColor ?? 'black'
     )
@@ -237,6 +264,8 @@ export class StreamlineVisualiser {
   }
 
   destruct(): void {
+    this.density?.destruct()
+    this.density = null
     if (this.fadeRenderer) this.fadeRenderer.destruct()
     if (this.particlePropagator) this.particlePropagator.destruct()
     // The sprite renderer shares its shader program with the particle
@@ -282,6 +311,7 @@ export class StreamlineVisualiser {
       )
     }
     if (this._numParticles === numParticles) return
+    this.density?.reset()
 
     this.resetParticles()
 
@@ -337,7 +367,20 @@ export class StreamlineVisualiser {
     ) {
       throw new Error('Cannot update options for an uninitialised visualiser.')
     }
+    const previous = this._options
     this._options = { ...this._options, ...options }
+    const wasDensityActive = !!(
+      previous.adaptiveDensity || previous.densityHeatmap
+    )
+    const isDensityActive = !!(
+      this._options.adaptiveDensity || this._options.densityHeatmap
+    )
+    if (
+      (!wasDensityActive && isDensityActive) ||
+      previous.maxAge !== this._options.maxAge
+    ) {
+      this.density?.reset()
+    }
 
     if (this.spriteRenderer === null && this._options.spriteUrl !== undefined) {
       // Create new sprite renderer.
@@ -346,22 +389,19 @@ export class StreamlineVisualiser {
       }
 
       const spriteTexture = await this.createSpriteTexture()
-      this.spriteRenderer = new ParticleRenderer(
-        this.programRenderParticles,
-        {
-          width: this.width,
-          height: this.height,
-          numParticles: this._numParticles,
-          particleSize: this._options.particleSize,
-          particleTexture: spriteTexture,
-          widthParticleDataTexture: this.widthParticleDataTexture,
-          heightParticleDataTexture: this.heightParticleDataTexture,
-          isSpriteRenderer: true,
-          maxAge: this._options.maxAge,
-          growthRate: this._options.growthRate ?? this.DEFAULT_GROWTH_RATE,
-          doRotateParticles: true
-        }
-      )
+      this.spriteRenderer = new ParticleRenderer(this.programRenderParticles, {
+        width: this.width,
+        height: this.height,
+        numParticles: this._numParticles,
+        particleSize: this._options.particleSize,
+        particleTexture: spriteTexture,
+        widthParticleDataTexture: this.widthParticleDataTexture,
+        heightParticleDataTexture: this.heightParticleDataTexture,
+        isSpriteRenderer: true,
+        maxAge: this._options.maxAge,
+        growthRate: this._options.growthRate ?? this.DEFAULT_GROWTH_RATE,
+        doRotateParticles: true
+      })
       this.spriteRenderer.initialise()
     } else if (
       this.spriteRenderer !== null &&
@@ -378,7 +418,8 @@ export class StreamlineVisualiser {
       this.dtMin = this.computeMinimumTimeStep()
     }
 
-    this.particlePropagator.setMaxAge(this._options.maxAge)
+    if (previous.maxAge !== this._options.maxAge)
+      this.particlePropagator.setMaxAge(this._options.maxAge)
     this.particleRenderer.setMaxAge(this._options.maxAge)
     if (this.spriteRenderer) {
       this.spriteRenderer.setMaxAge(this._options.maxAge)
@@ -402,6 +443,7 @@ export class StreamlineVisualiser {
     this.finalRenderer.style = this._options.style
     this.finalRenderer.particleOverlayOpacity =
       this._options.particleOverlayOpacity ?? 1.0
+    this.finalRenderer.boundaryOverlay = !!this._options.boundaryOverlay
     this.finalRenderer.particleColor = parseCssColor(
       this._options.particleColor ?? 'black'
     )
@@ -452,7 +494,11 @@ export class StreamlineVisualiser {
     const dtSub = needSubstepping ? dt / numSubSteps : dt
     for (let i = 0; i < numSubSteps; i++) {
       // Update the particle positions into an output buffer.
-      this.particlePropagator.update(dtSub)
+      this.particlePropagator.update(
+        dtSub,
+        this._options.adaptiveDensity ? this.density?.texture : undefined,
+        this._options.inflowSeeding
+      )
 
       // Use the updated particle position to render sprites at those locations.
       this.particleRenderer.render(this.particlePropagator.buffers)
@@ -465,6 +511,35 @@ export class StreamlineVisualiser {
     if (this.spriteRenderer) {
       // Render the sprite in the final position, on top of everything.
       this.spriteRenderer.render(this.particlePropagator.buffers, this.scaling)
+    }
+    const { velocityImage: image, velocityTexture, gl } = this
+    if (
+      (this._options.adaptiveDensity || this._options.densityHeatmap) &&
+      image &&
+      velocityTexture &&
+      this.density?.planar
+    ) {
+      this.density.update(
+        dt,
+        this.width,
+        this.height,
+        this._numParticles,
+        this.particlePropagator.buffers.data,
+        this.density.planar,
+        p => {
+          bindTexture(p, 'u_velocity_values', 0, velocityTexture)
+          gl.uniform4f(
+            p.getUniformLocation('u_decode'),
+            image.uScale,
+            image.vScale,
+            image.uOffset,
+            image.vOffset
+          )
+        },
+        () => gl.drawArrays(gl.POINTS, 0, this._numParticles)
+      )
+      if (this._options.densityHeatmap)
+        this.density.overlay(this.width, this.height, this.scaling)
     }
   }
 
@@ -484,6 +559,8 @@ export class StreamlineVisualiser {
     if (this.spriteRenderer) {
       this.spriteRenderer.render(this.particlePropagator!.buffers, this.scaling)
     }
+    if (this._options.densityHeatmap)
+      this.density?.overlay(this.width, this.height, this.scaling)
   }
 
   private async compileShaderPrograms(): Promise<
@@ -631,6 +708,7 @@ export class StreamlineVisualiser {
     if (!this.particlePropagator || !this.finalRenderer) {
       throw new Error('Cannot set velocity image for uninitialised visualiser.')
     }
+    this.density?.reset()
     this.velocityImage = velocityImage
     // Upload the velocity image once and share the texture between the
     // particle propagator and the final renderer.

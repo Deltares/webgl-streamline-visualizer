@@ -103,3 +103,88 @@ Run all tests, listening for change in the source:
 ```bash
 npm run test
 ```
+
+### Adaptive particle density
+
+Both visualisers accept two independent options, off by default. Try them in
+the globe demo or pass them to `updateOptions` on a visualiser.
+
+```ts
+await visualiser.updateOptions({ adaptiveDensity: true, densityHeatmap: true })
+```
+
+- `adaptiveDensity` favours less crowded regions when particles respawn.
+  It keeps the particle budget fixed and leaves existing trajectories alone.
+- `densityHeatmap` overlays blue for sparse cells and orange for crowded
+  cells. Near-target cells are transparent. Turn correction off to inspect
+  the original distribution. The overlay measures particle centres, not trails.
+
+The GPU estimates valid coverage from 64 samples per cell. After a coverage
+change, the renderer reads the four-byte area total asynchronously and resizes
+the grid to target about 30 particles per fully covered cell, up to 128 cells
+per axis. Particle positions and per-cell counts stay on the GPU. The heatmap
+and respawn logic interpolate the four neighbouring density errors, weighting
+each by its valid coverage. Errors are smoothed over about 0.3 seconds. Targets describe visual density,
+not physical concentration. Fast inflow can still leave gaps between respawns.
+Coverage is sampled, so very narrow channels can be missed. The four byte
+counters per cell saturate at 255 each in especially crowded areas.
+
+### Bounding-box inflow and boundary overlay
+
+Enable either option independently. Both default to false.
+
+```ts
+await layer.setVisualiserOptions({
+  inflowSeeding: true,
+  boundaryOverlay: true
+})
+```
+
+In the globe demo, select **Regional field** to expose the four edges of
+a cropped wind field. The overlay marks inward flow in green, outward flow
+in red, and missing or tangential flow in grey. It follows the outer cell
+edges of the geographic grid or the extent of the planar velocity image.
+Geographic grids that wrap in longitude have no east or west boundary.
+
+When a live particle crosses the box, the GPU samples twelve positions per
+side and chooses a valid incoming trajectory weighted by inward animation
+speed and edge length. Geographic weights account for projected area, including
+foreshortening at the globe horizon. The replacement advances a random fraction of one
+simulation step and keeps its age. If no candidate qualifies, the usual
+area spawning takes over. Interior missing cells and the globe horizon
+do not create inflow edges.
+
+The particle count stays fixed. Narrow inlets can be missed by sampling,
+and a field with more inflow than visible exits may still be underfilled.
+With both options enabled, excess density at the projected entry point
+reduces the chance of accepting a replacement. For example, 50% excess
+density normally sends half the candidates back to ordinary area spawning.
+This also works when every visible inlet is crowded.
+
+### Globe horizon buffer
+
+Set `horizonBuffer: true` on a geographic visualiser to let particles enter
+from up to five degrees behind the visible rim. The globe demo enables this
+by default. The library leaves it off by default. The option only applies
+during full globe projection.
+
+Incoming particles use the existing particle budget and require valid velocity
+data behind the horizon. They remain invisible until they cross the rim.
+The renderer also recycles some outgoing particles early as their projected
+area shrinks. Adaptive density adjusts the incoming rate when enabled.
+Use `inflowSeeding` separately for the edges of a regional dataset.
+
+### Geographic viewport buffer
+
+Set `viewportBuffer: true` to recycle particles leaving the screen into an
+upstream band in geographic mode (globe and Mercator). The globe demo enables
+it by default. The library leaves it off by default.
+
+The renderer samples incoming velocity along the screen edges and backtracks
+a short distance, up to 5% of the viewport per side. It retains approaching
+particles outside the screen until they enter, preserving their ages and the
+total particle budget. Only valid field samples can supply the buffer.
+Use `inflowSeeding` where the dataset itself ends and `horizonBuffer` where
+the globe curves out of sight. Adaptive density adjusts the relative weights
+of the viewport inlets. Strongly unbalanced flow can still leave gaps because
+the supply depends on particles exiting the viewport.
