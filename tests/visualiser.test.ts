@@ -774,14 +774,6 @@ test('planar perimeter tree weights inflow across sides, caches builds, and clea
 test('planar visualiser compiles DensityGrid lazily and deduplicates concurrent toggles', async () => {
   const gl = createWebGl2Context()
   const resources = trackResources(gl)
-  const buffers: WebGLBuffer[] = []
-  const origBuf = gl.createBuffer.bind(gl)
-  vi.spyOn(gl, 'createBuffer').mockImplementation(() => {
-    const b = origBuf()
-    if (b) buffers.push(b)
-    return b
-  })
-
   const { visualiser: v } = await createVisualiser(gl)
   const internals = v as unknown as { density: unknown }
   expect(internals.density).toBeNull()
@@ -807,7 +799,6 @@ test('planar visualiser compiles DensityGrid lazily and deduplicates concurrent 
 
   v.destruct()
   resources.expectDeleted()
-  for (const b of buffers) expect(gl.isBuffer(b)).toBe(false)
   expect(gl.getError()).toBe(gl.NO_ERROR)
 })
 
