@@ -485,6 +485,187 @@ test('spawns particles on screen and moves them at the screen speed of screen mo
   visualiser.destruct()
 })
 
+async function createFrameTimingVisualiser(
+  gl: WebGL2RenderingContext,
+  numParticles: number,
+  options: Partial<StreamlineVisualiserOptions>
+) {
+  const visualiser = await createVisualiser(
+    gl,
+    numParticles,
+    createOptions(options),
+    createColormap()
+  )
+  visualiser.setVelocityField(
+    globalField(() => [10, 0], 10),
+    true
+  )
+  visualiser.setView(worldView(5000))
+  visualiser.start()
+  return visualiser
+}
+
+test('clamps large tab-resume dt to default maxDt while still resetting ages from raw dt', async () => {
+  const gl = createContext()
+  const numParticles = 200
+  const metresPerPixel = 5000
+  const options = {
+    maxAge: 10,
+    speedFactor: 0.1,
+    fadeAmountPerSecond: 1,
+    maxDisplacement: 2.56,
+    adaptiveDensity: true
+  }
+  const visualiser = await createFrameTimingVisualiser(
+    gl,
+    numParticles,
+    options
+  )
+
+  // First frame spawns particles.
+  visualiser.renderFrame(1 / 60)
+  const before = readParticles(gl, visualiser, numParticles)
+  const live = Array.from({ length: numParticles }, (_, i) => i).filter(
+    i => before.data[4 * i + 2] !== 0
+  )
+  expect(live.length).toBeGreaterThan(0.95 * numParticles)
+
+  const internals = visualiser as unknown as VisualiserInternals & {
+    resetAges(): void
+    fadeRenderer: {
+      framebuffer: WebGLFramebuffer
+      render(fadeAmount: number): void
+    }
+    density: { update(...args: unknown[]): boolean }
+  }
+  expect(internals.dtMin).toBeCloseTo(0.02, 6)
+
+  const resetAgesSpy = vi.spyOn(internals, 'resetAges')
+  const propagateSpy = vi.spyOn(internals, 'propagate')
+  const fadeSpy = vi.spyOn(internals.fadeRenderer, 'render')
+  const densitySpy = vi.spyOn(internals.density, 'update')
+
+  // Tab resume with raw dt = 5.0 s (> 0.1 * maxAge = 1.0 s), default maxDt = 0.1 s.
+  visualiser.renderFrame(5.0)
+
+  expect(resetAgesSpy).toHaveBeenCalledTimes(1)
+  expect(propagateSpy).toHaveBeenCalledTimes(5)
+  const totalDt = propagateSpy.mock.calls.reduce(
+    (sum, [, dtSub]) => sum + dtSub,
+    0
+  )
+  expect(totalDt).toBeCloseTo(0.1, 6)
+  expect(fadeSpy).toHaveBeenCalledTimes(1)
+  expect(fadeSpy.mock.calls[0]![0]).toBeCloseTo(0.1, 6)
+  expect(densitySpy).toHaveBeenCalledTimes(1)
+  expect(densitySpy.mock.calls[0]![0]).toBeCloseTo(0.1, 6)
+
+  // Verify displacement corresponds to clamped 0.1 s, not raw 5.0 s.
+  const after = readParticles(gl, visualiser, numParticles)
+  const expectedMetres =
+    ((10 * options.speedFactor * HEIGHT) / 2) * metresPerPixel * 0.1
+  let movedByClampedDt = 0
+  for (const i of live) {
+    const lat = before.data[4 * i + 1]!
+    if (Math.abs(after.data[4 * i + 1]! - lat) > 1e-4) continue
+    const dLon = wrapAngle(after.data[4 * i]! - before.data[4 * i]!)
+    const metres = dLon * EARTH_RADIUS * Math.cos(lat)
+    if (Math.abs(metres - expectedMetres) / expectedMetres < 0.02) {
+      movedByClampedDt++
+    }
+  }
+  expect(movedByClampedDt).toBeGreaterThan(0.9 * live.length)
+  expect(gl.getError()).toBe(gl.NO_ERROR)
+  visualiser.destruct()
+})
+
+test('respects custom maxDt and Infinity maxDt in GeographicStreamlineVisualiser', async () => {
+  const gl = createContext()
+  const visualiser = await createFrameTimingVisualiser(gl, 64, {
+    maxAge: 10,
+    maxDisplacement: 2.56,
+    fadeAmountPerSecond: 1,
+    maxDt: 0.04
+  })
+
+  const internals = visualiser as unknown as VisualiserInternals & {
+    fadeRenderer: { render(fadeAmount: number): void }
+  }
+  const propagateSpy = vi.spyOn(internals, 'propagate')
+  const fadeSpy = vi.spyOn(internals.fadeRenderer, 'render')
+
+  visualiser.renderFrame(5.0)
+  expect(propagateSpy).toHaveBeenCalledTimes(2)
+  expect(
+    propagateSpy.mock.calls.reduce((sum, [, dtSub]) => sum + dtSub, 0)
+  ).toBeCloseTo(0.04, 6)
+  expect(fadeSpy.mock.calls[0]![0]).toBeCloseTo(0.04, 6)
+
+  await visualiser.updateOptions({ maxDt: Infinity })
+  propagateSpy.mockClear()
+  fadeSpy.mockClear()
+
+  visualiser.renderFrame(0.5)
+  expect(propagateSpy).toHaveBeenCalledTimes(25)
+  expect(
+    propagateSpy.mock.calls.reduce((sum, [, dtSub]) => sum + dtSub, 0)
+  ).toBeCloseTo(0.5, 6)
+  expect(fadeSpy.mock.calls[0]![0]).toBeCloseTo(0.5, 6)
+
+  expect(gl.getError()).toBe(gl.NO_ERROR)
+  visualiser.destruct()
+})
+
+test('handles zero, negative, and non-finite dt safely in GeographicStreamlineVisualiser', async () => {
+  const gl = createContext()
+  const numParticles = 128
+  const visualiser = await createFrameTimingVisualiser(gl, numParticles, {
+    maxAge: 5,
+    fadeAmountPerSecond: 1
+  })
+
+  // Spawn particles on screen first.
+  visualiser.renderFrame(1 / 60)
+  const before = readParticles(gl, visualiser, numParticles)
+  const live = Array.from({ length: numParticles }, (_, i) => i).filter(
+    i => before.data[4 * i + 2] !== 0
+  )
+  expect(live.length).toBeGreaterThan(0.95 * numParticles)
+
+  const internals = visualiser as unknown as VisualiserInternals & {
+    resetAges(): void
+    fadeRenderer: { render(fadeAmount: number): void }
+  }
+  const resetAgesSpy = vi.spyOn(internals, 'resetAges')
+  const propagateSpy = vi.spyOn(internals, 'propagate')
+  const fadeSpy = vi.spyOn(internals.fadeRenderer, 'render')
+
+  for (const invalidDt of [0, -0.5, Number.NaN, Infinity, -Infinity]) {
+    propagateSpy.mockClear()
+    fadeSpy.mockClear()
+    visualiser.renderFrame(invalidDt)
+    expect(resetAgesSpy).not.toHaveBeenCalled()
+    expect(fadeSpy).toHaveBeenCalledWith(0)
+    expect(propagateSpy).toHaveBeenCalledTimes(1)
+    expect(propagateSpy.mock.calls[0]![1]).toBe(0)
+  }
+
+  const after = readParticles(gl, visualiser, numParticles)
+  for (let i = 0; i < after.data.length; i++) {
+    expect(Number.isFinite(after.data[i])).toBe(true)
+  }
+  for (let i = 0; i < after.ages.length; i++) {
+    expect(Number.isFinite(after.ages[i])).toBe(true)
+  }
+  for (const i of live) {
+    expect(after.data[4 * i]).toBeCloseTo(before.data[4 * i]!, 5)
+    expect(after.data[4 * i + 1]).toBeCloseTo(before.data[4 * i + 1]!, 5)
+    expect(after.ages[i]).toBeCloseTo(before.ages[i]!, 5)
+  }
+  expect(gl.getError()).toBe(gl.NO_ERROR)
+  visualiser.destruct()
+})
+
 test('keeps particles out of areas without data and draws the composite there', async () => {
   const gl = createContext()
   const numParticles = 2000

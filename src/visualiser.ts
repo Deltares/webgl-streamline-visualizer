@@ -1,3 +1,4 @@
+import { clampFrameDt } from './utils/frame-time'
 import { DensityGrid } from './render/density'
 import { PerimeterTree } from './render/perimeter-tree'
 import fullscreenVertexShaderSource from './shaders/geo_fullscreen.vert.glsl'
@@ -59,6 +60,12 @@ export interface StreamlineVisualiserOptions {
   fadeAmountPerSecond: number
   maxDisplacement: number
   maxAge: number
+  /**
+   * Maximum frame time step in seconds used for particle propagation, trail
+   * fading, and density updates; 0.1 by default. Set to `Infinity` to disable
+   * clamping.
+   */
+  maxDt?: number
   growthRate?: number
   speedExponent?: number
   particleColor?: string
@@ -126,7 +133,7 @@ export class StreamlineVisualiser {
     this.velocityImage = null
     this.velocityTexture = null
     this.colorMap = null
-    this.dtMin = 0
+    this.dtMin = Infinity
   }
 
   // Compute optimal particle data texture width/height; there are limits to
@@ -574,29 +581,34 @@ export class StreamlineVisualiser {
     // result in undesirable synchronisation of the particle ages: all particles
     // will die and be reborn simultaneously because they suddenly all exceed
     // their maximum age. If we have a time step larger than 10% of the maximum
-    // age, regenerate particles.
-    if (dt > 0.1 * this._options.maxAge) {
+    // age, regenerate particles. Evaluated against raw dt before clamping so
+    // tab-resume pauses still de-synchronise particle ages.
+    if (Number.isFinite(dt) && dt > 0.1 * this._options.maxAge) {
       this.particlePropagator.resetAges()
     }
+
+    // Clamp frame dt to prevent substep death spirals on slow frames and
+    // large jumps/fade-outs when resuming a backgrounded tab.
+    const clampedDt = clampFrameDt(dt, this._options.maxDt)
 
     if (this._options.inflowSeeding && this.isPerimeterTreeStale) {
       this.updatePerimeterTree()
       this.gl.viewport(0, 0, this.width, this.height)
     }
 
-    // Fade the particle trails once by an amount proportional to the full time
-    // step. The fade renderer leaves the trail texture bound, so the particles
-    // of all substeps below are rendered on top of it to produce the fading
-    // "comet trails".
-    this.fadeRenderer.render(this.computeFadeAmount(dt))
+    // Fade the particle trails once by an amount proportional to the clamped
+    // time step. The fade renderer leaves the trail texture bound, so the
+    // particles of all substeps below are rendered on top of it to produce the
+    // fading "comet trails".
+    this.fadeRenderer.render(this.computeFadeAmount(clampedDt))
 
     // Check whether we need to do any substepping.
-    const needSubstepping = dt > this.dtMin
+    const needSubstepping = clampedDt > this.dtMin
     // Never do more than a certain number of substeps.
     const numSubSteps = needSubstepping
-      ? Math.min(Math.floor(dt / this.dtMin), this.MAX_NUM_SUBSTEPS)
+      ? Math.min(Math.floor(clampedDt / this.dtMin), this.MAX_NUM_SUBSTEPS)
       : 1
-    const dtSub = needSubstepping ? dt / numSubSteps : dt
+    const dtSub = needSubstepping ? clampedDt / numSubSteps : clampedDt
     for (let i = 0; i < numSubSteps; i++) {
       // Update the particle positions into an output buffer.
       this.particlePropagator.update(
@@ -618,6 +630,10 @@ export class StreamlineVisualiser {
       // Render the sprite in the final position, on top of everything.
       this.spriteRenderer.render(this.particlePropagator.buffers, this.scaling)
     }
+    this.updateDensity(clampedDt, this.particlePropagator.buffers.data)
+  }
+
+  private updateDensity(dt: number, particleData: WebGLBuffer): void {
     const { velocityImage: image, velocityTexture, gl } = this
     if (
       (this._options.adaptiveDensity || this._options.densityHeatmap) &&
@@ -630,7 +646,7 @@ export class StreamlineVisualiser {
         this.width,
         this.height,
         this._numParticles,
-        this.particlePropagator.buffers.data,
+        particleData,
         this.density.planar,
         p => {
           bindTexture(p, 'u_velocity_values', 0, velocityTexture)
