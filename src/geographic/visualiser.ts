@@ -447,6 +447,9 @@ export class GeographicStreamlineVisualiser {
     const gl = this.gl
     const previous = this._options
     this._options = { ...this._options, ...options }
+    if (previous.boundaryOverlay !== this._options.boundaryOverlay) {
+      this.invalidateMagnitudeCache()
+    }
     const wasDensityActive = !!(
       previous.adaptiveDensity || previous.densityHeatmap
     )
@@ -970,7 +973,7 @@ export class GeographicStreamlineVisualiser {
     const view = this.view
     if (!view) return
 
-    if (view.cameraChanged || this._options.boundaryOverlay) {
+    if (view.cameraChanged) {
       this.invalidateMagnitudeCache()
       this.drawCompositeDirect(programs)
       return
@@ -1084,6 +1087,10 @@ export class GeographicStreamlineVisualiser {
     this.fieldMeta.setUniforms(program, 'u_velocity_grid')
     setProjectionUniforms(program, view.projectionData)
 
+    gl.uniform1i(
+      program.getUniformLocation('u_boundary_overlay'),
+      this._options.boundaryOverlay ? 1 : 0
+    )
     gl.uniform1f(
       program.getUniformLocation('u_colormap_start'),
       this.colormap.start

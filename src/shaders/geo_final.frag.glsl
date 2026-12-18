@@ -23,21 +23,10 @@ out vec4 color;
 
 #include composite_style;
 
-#include boundary_overlay;
-#include grid_box;
+#include geo_boundary_overlay;
 
 void main() {
-    if (u_boundary_overlay) {
-        vec2 uv = box_uv(u_velocity_grid,v_lonlat);
-        int side = boundary_side(uv,u_velocity_grid.wraps);
-        if (side >= 0) {
-            vec2 edge = edge_point(side,side < 2 ? uv.y : uv.x);
-            if (abs(box_lonlat(u_velocity_grid,edge).y) <= VELOCITY_MERCATOR_MAX_LATITUDE) {
-                color = boundary_color(side,box_velocity(u_velocity_values,u_velocity_grid,edge));
-                return;
-            }
-        }
-    }
+    if (geographic_boundary(color)) return;
     vec4 particle_color;
     if (u_style == 2 || u_style == 4) {
         // The trail texture has the size of the drawing buffer.
