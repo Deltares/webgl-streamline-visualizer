@@ -630,6 +630,10 @@ export class StreamlineVisualiser {
       // Render the sprite in the final position, on top of everything.
       this.spriteRenderer.render(this.particlePropagator.buffers, this.scaling)
     }
+    this.updateDensity(clampedDt, this.particlePropagator.buffers.data)
+  }
+
+  private updateDensity(dt: number, particleData: WebGLBuffer): void {
     const { velocityImage: image, velocityTexture, gl } = this
     if (
       (this._options.adaptiveDensity || this._options.densityHeatmap) &&
@@ -638,11 +642,11 @@ export class StreamlineVisualiser {
       this.density?.planar
     ) {
       this.density.update(
-        clampedDt,
+        dt,
         this.width,
         this.height,
         this._numParticles,
-        this.particlePropagator.buffers.data,
+        particleData,
         this.density.planar,
         p => {
           bindTexture(p, 'u_velocity_values', 0, velocityTexture)
