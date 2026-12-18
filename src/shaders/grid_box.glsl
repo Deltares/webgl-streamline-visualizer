@@ -8,6 +8,17 @@ vec2 box_lonlat(VelocityGrid grid, vec2 uv) {
 
 vec2 box_uv(VelocityGrid grid, vec2 p) {
     vec2 uv = (velocity_grid_position(grid,p)+0.5)/vec2(grid.size);
+    if (!grid.wraps) {
+        // Move the periodic branch cut to the antipode of the box centre so
+        // float rounding along the western edge stays slightly negative
+        // instead of wrapping past the eastern edge.
+        float period = grid.crs == VELOCITY_CRS_MERCATOR
+            ? 2.0 * SAMPLE_VELOCITY_PI * MERCATOR_RADIUS
+            : 360.0;
+        float period_uv = period / (abs(grid.spacing.x) * float(grid.size.x));
+        float half_gap = max(0.0, 0.5 * (period_uv - 1.0));
+        if (uv.x > 1.0 + half_gap) uv.x -= period_uv;
+    }
     if (grid.spacing.y < 0.0) uv.y = 1.0-uv.y;
     return uv;
 }

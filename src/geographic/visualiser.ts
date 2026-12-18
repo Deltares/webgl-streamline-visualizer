@@ -92,7 +92,7 @@ export class GeographicStreamlineVisualiser {
   private width: number
   private height: number
   private _numParticles: number
-  private density!: DensityGrid
+  private density: DensityGrid | null = null
   private _options: StreamlineVisualiserOptions
   private isRendering = false
 
@@ -194,22 +194,23 @@ export class GeographicStreamlineVisualiser {
       new VertexShader(gl, fullscreenVertexShaderSource),
       new FragmentShader(gl, compositeCachedFragmentShaderSource)
     )
-    this.density = new DensityGrid(gl, true)
+    const density = new DensityGrid(gl, true)
     const spawnPyramid = new SpawnPyramid(gl)
     try {
       await Promise.all([
-        this.density.initialise(),
+        density.initialise(),
         programFade.link(),
         compositeCachedProgram.link(),
         spawnPyramid.initialise()
       ])
     } catch (error) {
-      this.density.destruct()
+      density.destruct()
       programFade.destruct()
       compositeCachedProgram.destruct()
       spawnPyramid.destruct()
       throw error
     }
+    this.density = density
     this.spawnPyramid = spawnPyramid
     this.compositeCachedProgram = compositeCachedProgram
     this.fadeRenderer = new FadeRenderer(programFade)
@@ -254,6 +255,7 @@ export class GeographicStreamlineVisualiser {
     this.isRendering = false
     gl.useProgram(null)
     this.density?.destruct()
+    this.density = null
     this.programs.destruct()
     this.fadeRenderer?.destruct()
     this.fadeRenderer = null
@@ -295,7 +297,6 @@ export class GeographicStreamlineVisualiser {
     this.meshBounds = null
     this.spawnTable = null
     this.spawnTableTexture = null
-    this.density?.reset()
     this.isSpawnPyramidStale = true
     this.deleteQuad()
     this.deleteMesh()
@@ -396,9 +397,20 @@ export class GeographicStreamlineVisualiser {
     options: Partial<StreamlineVisualiserOptions>
   ): Promise<void> {
     const gl = this.gl
-    this.density.reset()
     const previous = this._options
     this._options = { ...this._options, ...options }
+    const wasDensityActive = !!(
+      previous.adaptiveDensity || previous.densityHeatmap
+    )
+    const isDensityActive = !!(
+      this._options.adaptiveDensity || this._options.densityHeatmap
+    )
+    if (
+      (!wasDensityActive && isDensityActive) ||
+      this._options.maxAge !== previous.maxAge
+    ) {
+      this.density?.reset()
+    }
 
     if (this._options.spriteUrl === undefined) {
       gl.deleteTexture(this.spriteTexture)
@@ -436,11 +448,11 @@ export class GeographicStreamlineVisualiser {
         (this.view?.projectionData.projectionTransition ?? 0) > 0.999)
     ) {
       this.isSpawnPyramidStale = true
-      this.density?.reset()
     }
     this.view = view
     if (view.cameraChanged) {
       this.invalidateMagnitudeCache()
+      this.density?.reset()
     }
     if (view.spawnTable !== this.spawnTable) {
       this.uploadSpawnTable(view.spawnTable)
@@ -515,6 +527,7 @@ export class GeographicStreamlineVisualiser {
     } = this
     if (
       (this._options.adaptiveDensity || this._options.densityHeatmap) &&
+      this.density &&
       outputBuffers &&
       velocityTexture &&
       spawnTableTexture
@@ -634,7 +647,7 @@ export class GeographicStreamlineVisualiser {
     bindTexture(program, 'u_spawn_pyramid', 2, spawnPyramid.texture)
     bindDensity(
       program,
-      this._options.adaptiveDensity ? this.density.texture : undefined
+      this._options.adaptiveDensity ? this.density?.texture : undefined
     )
     fieldMeta.setUniforms(program, 'u_velocity_grid')
     setProjectionUniforms(program, view.projectionData)

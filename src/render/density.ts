@@ -29,15 +29,22 @@ export function bindDensity(program: ShaderProgram, texture?: WebGLTexture) {
   else program.gl.uniform1i(program.getUniformLocation('u_density'), 0)
 }
 
+const ZERO_CLEAR = new Float32Array(4)
+
 function target(gl: WebGL2RenderingContext, width: number, height: number) {
   const texture = gl.createTexture()
   const fbo = gl.createFramebuffer()
-  if (!texture || !fbo)
+  if (!texture || !fbo) {
+    gl.deleteTexture(texture)
+    gl.deleteFramebuffer(fbo)
     throw new Error('Failed to allocate particle density grid')
+  }
   gl.bindTexture(gl.TEXTURE_2D, texture)
   gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RGBA8, width, height)
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST)
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST)
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE)
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE)
   gl.bindFramebuffer(gl.FRAMEBUFFER, fbo)
   gl.framebufferTexture2D(
     gl.FRAMEBUFFER,
@@ -46,6 +53,14 @@ function target(gl: WebGL2RenderingContext, width: number, height: number) {
     texture,
     0
   )
+  const complete =
+    gl.checkFramebufferStatus(gl.FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE
+  gl.bindTexture(gl.TEXTURE_2D, null)
+  if (!complete) {
+    gl.deleteFramebuffer(fbo)
+    gl.deleteTexture(texture)
+    throw new Error('Particle density framebuffer is not complete')
+  }
   return { texture, fbo }
 }
 
@@ -102,6 +117,7 @@ export class DensityGrid {
   }
   reset() {
     this.cancelMeasurement()
+    this.coverage = 1
     this.measureCoverage = true
     this.fresh = true
   }
@@ -178,9 +194,13 @@ export class DensityGrid {
     setupArea: (p: ShaderProgram) => void,
     draw: () => void
   ) {
+    if (w <= 0 || h <= 0) return
     this.elapsed += dt
     if (!this.fresh && this.elapsed < 1 / 30) return
     const gl = this.gl
+    const previousFramebuffer = gl.getParameter(
+      gl.FRAMEBUFFER_BINDING
+    ) as WebGLFramebuffer | null
     this.pollCoverage()
     // Target 30 centres per fully wet cell, even for a small regional field.
     const cells = Math.max(16, n / (30 * this.coverage))
@@ -193,15 +213,26 @@ export class DensityGrid {
       Math.max(4, Math.round(Math.sqrt((cells * h) / w)))
     )
     if (width !== this.width || height !== this.height) {
+      const next: ReturnType<typeof target>[] = []
+      try {
+        next.push(
+          target(gl, width, height),
+          target(gl, 1, 1),
+          target(gl, width, height),
+          target(gl, width, height)
+        )
+      } catch (error) {
+        for (const grid of next) {
+          gl.deleteTexture(grid.texture)
+          gl.deleteFramebuffer(grid.fbo)
+        }
+        gl.bindFramebuffer(gl.FRAMEBUFFER, previousFramebuffer)
+        throw error
+      }
       this.release()
       this.width = width
       this.height = height
-      this.grids = [
-        target(gl, width, height),
-        target(gl, 1, 1),
-        target(gl, width, height),
-        target(gl, width, height)
-      ]
+      this.grids = next
       this.fresh = true
     }
     const area = this.grids[0]!,
@@ -232,7 +263,7 @@ export class DensityGrid {
     }
     gl.viewport(0, 0, width, height)
     gl.bindFramebuffer(gl.FRAMEBUFFER, counts.fbo)
-    gl.clearBufferfv(gl.COLOR, 0, new Float32Array(4))
+    gl.clearBufferfv(gl.COLOR, 0, ZERO_CLEAR)
     gl.enable(gl.BLEND)
     gl.blendEquation(gl.FUNC_ADD)
     gl.blendFunc(gl.ONE, gl.ONE)
@@ -253,15 +284,17 @@ export class DensityGrid {
     gl.blendFunc(gl.CONSTANT_ALPHA, gl.ONE_MINUS_CONSTANT_ALPHA)
     gl.drawArrays(gl.TRIANGLES, 0, 3)
     gl.disable(gl.BLEND)
+    gl.blendColor(0, 0, 0, 0)
+    gl.blendFunc(gl.ONE, gl.ZERO)
     gl.bindVertexArray(null)
-    gl.bindFramebuffer(gl.FRAMEBUFFER, null)
+    gl.bindFramebuffer(gl.FRAMEBUFFER, previousFramebuffer)
     gl.viewport(0, 0, w, h)
     this.fresh = false
     this.elapsed = 0
   }
   overlay(w: number, h: number, bounds?: BoundingBoxScaling) {
     const gl = this.gl
-    if (!this.texture) return
+    if (w <= 0 || h <= 0 || !this.texture) return
     gl.bindVertexArray(this.vao)
     this.heat.use()
     bindTexture(this.heat, 'u_feedback', 0, this.texture)

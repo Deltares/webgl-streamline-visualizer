@@ -108,13 +108,7 @@ bool spawn(inout uint state, out vec2 position) {
     return false;
 }
 
-// Returns the velocity in clip units per second after the speed curve, or zero
-// where the field is missing.
-vec2 scaled_velocity(vec2 position) {
-    vec2 velocity;
-    if (!sample_velocity(u_velocity_values, u_velocity_grid, position, velocity)) {
-        return vec2(0.0);
-    }
+vec2 apply_speed_curve(vec2 velocity) {
     float speed = length(velocity);
     if (speed == 0.0) return vec2(0.0);
     vec2 direction = velocity / speed;
@@ -125,6 +119,16 @@ vec2 scaled_velocity(vec2 position) {
     // Compress the speed: for exponents below 1, high speeds move closer
     // together.
     return direction * pow(speed, u_speed_exponent) * u_speed_factor;
+}
+
+// Returns the velocity in clip units per second after the speed curve, or zero
+// where the field is missing.
+vec2 scaled_velocity(vec2 position) {
+    vec2 velocity;
+    if (!sample_velocity(u_velocity_values, u_velocity_grid, position, velocity)) {
+        return vec2(0.0);
+    }
+    return apply_speed_curve(velocity);
 }
 
 // Advances a position by one time step with the explicit midpoint method, so
@@ -185,10 +189,8 @@ float inflow_candidate(int side, vec2 uv, vec2 normal, float fraction, out vec2 
     if (side < 2 && u_velocity_grid.wraps) return 0.0;
     vec2 p = box_lonlat(u_velocity_grid,uv);
     if (abs(p.y) > MAX_MERCATOR_LATITUDE) return 0.0;
-    vec2 v = box_velocity(u_velocity_values,u_velocity_grid,uv);
-    float speed = length(v);
-    if (speed == 0.0) return 0.0;
-    v *= pow(speed,u_speed_exponent)*u_speed_factor/speed;
+    vec2 v = apply_speed_curve(box_velocity(u_velocity_values,u_velocity_grid,uv));
+    if (v == vec2(0.0)) return 0.0;
     float flux = dot(v,normal);
     if (flux <= 0.0) return 0.0;
     endpoint = wrap_longitude(p + lonlat_rate(p,v*u_metres_per_clip_unit)*(fraction*u_dt));
@@ -259,6 +261,7 @@ void main() {
         }
         if (!do_spawn && u_inflow_seeding && outside_box(position)) {
             do_spawn = !seed_inflow(state,position);
+            if (do_spawn) new_age = 0.0;
         } else if (!do_spawn && u_viewport_buffer && visible && !is_visible(position) &&
                    (!u_spawn_globe || horizon_distance(position)>=0.0) &&
                    has_velocity(u_velocity_values,u_velocity_grid,position)) {

@@ -5,7 +5,8 @@ uniform bool u_boundary_overlay;
 int boundary_side(vec2 uv, bool wraps) {
     vec2 px = min(uv,1.0-uv) / max(fwidth(uv),vec2(1e-10));
     if (wraps) px.x = 1e10;
-    if (min(px.x,px.y) > 3.0) return -1;
+    float edge_px = min(px.x,px.y);
+    if (edge_px < -1.0 || edge_px > 3.0) return -1;
     if (px.x < px.y) return uv.x < 0.5 ? 0 : 1;
     return uv.y < 0.5 ? 2 : 3;
 }

@@ -1,4 +1,5 @@
 precision highp float;
+precision highp int;
 #ifdef GEOGRAPHIC
 #include sphere;
 uniform float u_world_offset;

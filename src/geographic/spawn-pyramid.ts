@@ -7,6 +7,9 @@ import { FragmentShader, VertexShader } from '../utils/shader'
 import { ShaderProgram, bindTexture } from '../utils/shader-program'
 import type { VelocityFieldMetadata } from './regular-velocity-chunk'
 
+const SPAWN_MATRIX_SCRATCH = new Float32Array(16)
+const SPAWN_PLANE_SCRATCH = new Float32Array(4)
+
 /** Use the same inverse projection for the wet mask, respawns and density. */
 export function setSpawnProjection(
   program: ShaderProgram,
@@ -17,14 +20,25 @@ export function setSpawnProjection(
   const globe = data.projectionTransition > 0.999
   gl.uniform1i(program.getUniformLocation('u_spawn_globe'), globe ? 1 : 0)
   if (!globe) return
+  SPAWN_MATRIX_SCRATCH.set(data.mainMatrix)
   gl.uniformMatrix4fv(
     program.getUniformLocation('u_spawn_matrix'),
     false,
-    Float32Array.from(data.mainMatrix)
+    SPAWN_MATRIX_SCRATCH
   )
+  const px = data.clippingPlane[0] ?? 0
+  const py = data.clippingPlane[1] ?? 0
+  const pz = data.clippingPlane[2] ?? 0
+  const pw = data.clippingPlane[3] ?? 0
+  const len = Math.hypot(px, py, pz)
+  const invLen = len > 0 ? 1 / len : 1
+  SPAWN_PLANE_SCRATCH[0] = px * invLen
+  SPAWN_PLANE_SCRATCH[1] = py * invLen
+  SPAWN_PLANE_SCRATCH[2] = pz * invLen
+  SPAWN_PLANE_SCRATCH[3] = pw * invLen
   gl.uniform4fv(
     program.getUniformLocation('u_spawn_plane'),
-    Float32Array.from(data.clippingPlane)
+    SPAWN_PLANE_SCRATCH
   )
 }
 

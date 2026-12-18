@@ -2544,3 +2544,126 @@ test('viewport exits seed upstream only where velocity data extends past the scr
   expect(gl.getError()).toBe(gl.NO_ERROR)
   v.destruct()
 })
+
+test('regional boundary overlay labels west edge as inflow even when west rounds down in float32', async () => {
+  const gl = createContext()
+  const v = await createVisualiser(
+    gl,
+    16,
+    createOptions({ boundaryOverlay: true }),
+    createColormap()
+  )
+  // west = -50 deg -> Mercator x = 130/360 = 0.361111104... (rounds down in f32).
+  const grid: RegularGrid = {
+    crs: 'EPSG:4326',
+    nx: 10,
+    ny: 10,
+    x0: -45,
+    y0: 40.5,
+    dx: 10,
+    dy: -9
+  }
+  v.setVelocityField(
+    RegularVelocityChunk.fromComponents(
+      grid,
+      new Float32Array(100).fill(10),
+      new Float32Array(100)
+    ),
+    true
+  )
+  v.setView(worldView(5000))
+  v.start()
+  v.renderFrame(1 / 60)
+  const rgb = (x: number, y: number) => {
+    const pixel = new Uint8Array(4)
+    gl.readPixels(x, y, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, pixel)
+    return Array.from(pixel.slice(0, 3))
+  }
+  // West edge (-50 deg -> x ≈ 92.44) must be green inflow, never misclassified as east red.
+  expect(rgb(93, 128)).toEqual([0, 224, 89])
+  expect(rgb(162, 128)).toEqual([255, 31, 31])
+  expect(gl.getError()).toBe(gl.NO_ERROR)
+  v.destruct()
+})
+
+test('geographic inflow fallback resets particle age when no valid inlet exists', async () => {
+  const gl = createContext()
+  const n = 64
+  const v = await createVisualiser(
+    gl,
+    n,
+    createOptions({ inflowSeeding: true, maxAge: 5 }),
+    createColormap()
+  )
+  const grid: RegularGrid = {
+    crs: 'EPSG:4326',
+    nx: 10,
+    ny: 10,
+    x0: -45,
+    y0: 40.5,
+    dx: 10,
+    dy: -9
+  }
+  // Outflow on both west (u < 0) and east (u > 0), zero meridional flow.
+  const u = new Float32Array(100)
+  for (let row = 0; row < 10; row++) {
+    for (let col = 0; col < 10; col++) {
+      u[row * 10 + col] = col < 5 ? -10 : 10
+    }
+  }
+  v.setVelocityField(
+    RegularVelocityChunk.fromComponents(grid, u, new Float32Array(100)),
+    true
+  )
+  v.setView(worldView(5000))
+  v.start()
+  const data = new Float32Array(4 * n)
+  const eastRad = (50 * Math.PI) / 180
+  for (let i = 0; i < n; i++) data.set([eastRad - 0.00001, 0, 1, 0], 4 * i)
+  writeParticles(v, data, new Float32Array(n).fill(1))
+  propagate(v, 0.02, 1)
+  const after = readParticles(gl, v, n)
+  for (let i = 0; i < n; i++) {
+    expect(after.ages[i]).toBe(0)
+  }
+  expect(gl.getError()).toBe(gl.NO_ERROR)
+  v.destruct()
+})
+
+test('updateOptions works before initialise and zero viewport is guarded with density enabled', async () => {
+  const gl = createContext()
+  const v = new GeographicStreamlineVisualiser(
+    gl,
+    WIDTH,
+    HEIGHT,
+    64,
+    createOptions({ adaptiveDensity: true, densityHeatmap: true })
+  )
+  await expect(
+    v.updateOptions({ particleSize: 6 })
+  ).resolves.toBeUndefined()
+  await v.initialise(createColormap())
+  await v.prepare(mercatorShaderData)
+  v.setVelocityField(
+    globalField(() => [10, 0]),
+    true
+  )
+  v.setView(worldView(5000))
+  v.start()
+  const density = (
+    v as unknown as {
+      density: {
+        width: number
+        height: number
+        update: (...args: unknown[]) => void
+        overlay: (w: number, h: number) => void
+      }
+    }
+  ).density
+  density.update(1 / 60, 0, 0, 64, null, null, () => {}, () => {})
+  density.overlay(0, 0)
+  expect(Number.isNaN(density.width)).toBe(false)
+  expect(Number.isNaN(density.height)).toBe(false)
+  expect(gl.getError()).toBe(gl.NO_ERROR)
+  v.destruct()
+})

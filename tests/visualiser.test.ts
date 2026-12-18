@@ -413,3 +413,39 @@ test('planar inflow recycles exiting particles on the opposite edge without rese
   expect(gl.getError()).toBe(gl.NO_ERROR)
   v.destruct()
 })
+
+test('planar inflow fallback resets particle age when no valid inlet exists', async () => {
+  const gl = createWebGl2Context()
+  const [v] = await createVisualiser(gl)
+  // Outflow on both west (u = -1) and east (u = +1), zero vertical flow.
+  const raw = new Uint8Array(16 * 16 * 4)
+  for (let row = 0; row < 16; row++) {
+    for (let col = 0; col < 16; col++) {
+      const idx = 4 * (row * 16 + col)
+      raw[idx] = col < 8 ? 0 : 254
+      raw[idx + 1] = 0
+      raw[idx + 2] = 0
+      raw[idx + 3] = 255
+    }
+  }
+  v.setVelocityImage(new VelocityImage(raw, 16, 16, -1, 0, 2, 0), true)
+  await v.updateOptions({ inflowSeeding: true })
+  v.start()
+  const p = (
+    v as unknown as {
+      particlePropagator: import('@/render/propagator').ParticlePropagator
+    }
+  ).particlePropagator
+  const data = new Float32Array(64 * 4)
+  for (let i = 0; i < 64; i++) data.set([0.999, i / 64, 0.1, 0], 4 * i)
+  p.buffers.initialise(data, new Float32Array(64).fill(1))
+  v.renderFrame(0.02)
+  const ages = new Float32Array(64)
+  gl.bindBuffer(gl.ARRAY_BUFFER, p.buffers.age)
+  gl.getBufferSubData(gl.ARRAY_BUFFER, 0, ages)
+  for (let i = 0; i < 64; i++) {
+    expect(ages[i]).toBe(0)
+  }
+  expect(gl.getError()).toBe(gl.NO_ERROR)
+  v.destruct()
+})

@@ -132,7 +132,10 @@ void main() {
         new_age = a_particle_age + u_dt;
         if (u_inflow_seeding && any(greaterThan(abs(new_position),vec2(1.0)))) {
             uint state = hash(uint(gl_VertexID) ^ floatBitsToUint(pos.x) ^ hash(floatBitsToUint(pos.y)));
-            if (!seed_inflow(state,new_position)) new_position = random_position();
+            if (!seed_inflow(state,new_position)) {
+                new_position = random_position();
+                new_age = 0.0;
+            }
         }
     }
 

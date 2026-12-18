@@ -9,7 +9,11 @@ bool viewport_projection(vec2 p, vec2 target, out vec2 screen, out float offset)
     float best = 1e20;
     for (int copy=u_world_copy_min; copy<=u_world_copy_max; ++copy) {
         vec4 clip = projectTile(merc+vec2(float(copy),0.0));
-        if (clip.w<=0.0 || (u_spawn_globe && abs(clip.z)>clip.w)) continue;
+#ifdef GLOBE
+        if (clip.w<=0.0 || abs(clip.z)>clip.w) continue;
+#else
+        if (clip.w<=0.0) continue;
+#endif
         vec2 xy = clip.xy/clip.w;
         float dist = length(xy-target);
         if (dist<best) {
