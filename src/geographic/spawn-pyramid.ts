@@ -93,7 +93,13 @@ export class SpawnPyramid {
       new VertexShader(gl, fullscreenVertexShaderSource),
       new FragmentShader(gl, spawnReduceFragmentShaderSource)
     )
-    await Promise.all([maskProgram.link(), reduceProgram.link()])
+    try {
+      await Promise.all([maskProgram.link(), reduceProgram.link()])
+    } catch (error) {
+      maskProgram.destruct()
+      reduceProgram.destruct()
+      throw error
+    }
     this.maskProgram = maskProgram
     this.reduceProgram = reduceProgram
 
