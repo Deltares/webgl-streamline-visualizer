@@ -148,8 +148,8 @@ export class VelocityImage {
     const computeV = (g: number) => g * this.vScale + this.vOffset
 
     return [
-      Math.max(computeU(0), computeU(1)),
-      Math.max(computeV(0), computeV(1))
+      Math.max(Math.abs(computeU(0)), Math.abs(computeU(1))),
+      Math.max(Math.abs(computeV(0)), Math.abs(computeV(1)))
     ]
   }
 

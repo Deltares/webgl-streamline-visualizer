@@ -154,16 +154,25 @@ export class StreamlineVisualiser {
     this.colorMap = colormap
     const density = new DensityGrid(this.gl)
 
-    let programs: [ShaderProgram, ShaderProgram, ShaderProgram, ShaderProgram]
-    try {
-      ;[, programs] = await Promise.all([
-        density.initialise(),
-        this.compileShaderPrograms()
-      ])
-    } catch (error) {
+    const [densityResult, programsResult] = await Promise.allSettled([
+      density.initialise(),
+      this.compileShaderPrograms()
+    ])
+    if (
+      densityResult.status === 'rejected' ||
+      programsResult.status === 'rejected'
+    ) {
       density.destruct()
-      throw error
+      if (programsResult.status === 'fulfilled') {
+        for (const program of programsResult.value) {
+          program.destruct()
+        }
+      }
+      throw densityResult.status === 'rejected'
+        ? densityResult.reason
+        : (programsResult as PromiseRejectedResult).reason
     }
+    const programs = programsResult.value
     this.density = density
     const [
       programUpdateParticles,
@@ -620,21 +629,25 @@ export class StreamlineVisualiser {
     )
 
     // Wait until all shader programs have been linked.
-    await Promise.all(
-      [
-        programUpdateParticles,
-        programRenderParticles,
-        programFade,
-        programRenderFinal
-      ].map(program => program.link())
-    )
-
-    return [
+    const programs: [
+      ShaderProgram,
+      ShaderProgram,
+      ShaderProgram,
+      ShaderProgram
+    ] = [
       programUpdateParticles,
       programRenderParticles,
       programFade,
       programRenderFinal
     ]
+    try {
+      await Promise.all(programs.map(program => program.link()))
+    } catch (error) {
+      programs.forEach(program => program.destruct())
+      throw error
+    }
+
+    return programs
   }
 
   private computeMinimumTimeStep(): number {
@@ -657,9 +670,10 @@ export class StreamlineVisualiser {
 
     // Compute time step such that the maximum velocity results in the maximum
     // acceptable displacement.
-    const dtMinU = maxDisplacementX / maxU
-    const dtMinV = maxDisplacementY / maxV
-    return Math.min(dtMinU, dtMinV)
+    const dtMinU = maxU > 0 ? maxDisplacementX / maxU : Infinity
+    const dtMinV = maxV > 0 ? maxDisplacementY / maxV : Infinity
+    const dtMin = Math.min(dtMinU, dtMinV)
+    return Number.isFinite(dtMin) && dtMin > 0 ? dtMin : Infinity
   }
 
   private createParticleTexture(): WebGLTexture {

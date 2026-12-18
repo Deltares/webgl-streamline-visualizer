@@ -52,3 +52,36 @@ test('fromComponents handles constant and all-missing fields', () => {
 test('fromComponents rejects mismatched sizes', () => {
   expect(() => VelocityImage.fromComponents([1, 2], [1, 2], 3, 1)).toThrow()
 })
+
+test('maxVelocity returns positive magnitudes for purely negative and asymmetric ranges', () => {
+  // Purely negative (westward/southward) flow.
+  const westwardSouthward = VelocityImage.fromComponents(
+    [-10, -2],
+    [-8, -1],
+    2,
+    1
+  )
+  const [maxU, maxV] = westwardSouthward.maxVelocity()
+  expect(maxU).toBeCloseTo(10, 5)
+  expect(maxV).toBeCloseTo(8, 5)
+
+  // Constant negative flow.
+  const constantNegative = VelocityImage.fromComponents(
+    [-5, -5],
+    [-3, -3],
+    2,
+    1
+  )
+  expect(constantNegative.maxVelocity()).toEqual([5, 3])
+
+  // Asymmetric range where the negative bound has larger magnitude.
+  const asymmetric = VelocityImage.fromComponents([-12, 3], [-9, 1], 2, 1)
+  expect(asymmetric.maxVelocity()[0]).toBeCloseTo(12, 5)
+  expect(asymmetric.maxVelocity()[1]).toBeCloseTo(9, 5)
+
+  // Zero and all-missing fields.
+  const zero = VelocityImage.fromComponents([0, 0], [0, 0], 2, 1)
+  expect(zero.maxVelocity()).toEqual([0, 0])
+  const missing = VelocityImage.fromComponents([NaN, NaN], [NaN, NaN], 2, 1)
+  expect(missing.maxVelocity()).toEqual([0, 0])
+})

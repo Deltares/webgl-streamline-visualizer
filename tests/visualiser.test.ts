@@ -1,4 +1,4 @@
-import { expect, test } from 'vite-plus/test'
+import { expect, test, vi } from 'vite-plus/test'
 import { StreamlineStyle } from '@/render'
 import type { ParticleRenderer } from '@/render/particles'
 import type { ParticleBuffers } from '@/render/propagator'
@@ -618,4 +618,118 @@ test('non-square numParticles renders the last active particle and skips trailin
 
   expect(gl.getError()).toBe(gl.NO_ERROR)
   visualiser.destruct()
+})
+
+test('planar visualiser deletes all WebGLShaders after initialise', async () => {
+  const gl = createWebGl2Context()
+  const createdShaders: WebGLShader[] = []
+  const origCreateShader = gl.createShader.bind(gl)
+  vi.spyOn(gl, 'createShader').mockImplementation(type => {
+    const shader = origCreateShader(type)
+    if (shader) createdShaders.push(shader)
+    return shader
+  })
+
+  const [visualiser] = await createVisualiser(gl)
+  expect(createdShaders.length).toBeGreaterThan(0)
+  for (const shader of createdShaders) {
+    expect(gl.isShader(shader)).toBe(false)
+  }
+  expect(gl.getError()).toBe(gl.NO_ERROR)
+  visualiser.destruct()
+  expect(gl.getError()).toBe(gl.NO_ERROR)
+})
+
+test('planar visualiser animates particles with purely westward and southward velocity', async () => {
+  const gl = createWebGl2Context()
+  const [visualiser] = await createVisualiser(gl)
+  const u = new Float32Array(16 * 16).fill(-5)
+  const v = new Float32Array(16 * 16).fill(-3)
+  visualiser.setVelocityImage(VelocityImage.fromComponents(u, v, 16, 16), true)
+  visualiser.start()
+
+  const internals = visualiser as unknown as {
+    dtMin: number
+    particlePropagator: import('@/render/propagator').ParticlePropagator
+  }
+  expect(internals.dtMin).toBeGreaterThan(0)
+  expect(Number.isFinite(internals.dtMin)).toBe(true)
+
+  const data = new Float32Array(64 * 4)
+  for (let i = 0; i < 64; i++) data.set([0.5, 0.5, -0.5, -0.3], 4 * i)
+  internals.particlePropagator.buffers.initialise(
+    data,
+    new Float32Array(64).fill(0.5)
+  )
+
+  visualiser.renderFrame(0.1)
+
+  const updated = new Float32Array(64 * 4)
+  gl.bindBuffer(gl.ARRAY_BUFFER, internals.particlePropagator.buffers.data)
+  gl.getBufferSubData(gl.ARRAY_BUFFER, 0, updated)
+  for (let i = 0; i < 64; i++) {
+    expect(updated[4 * i]!).toBeLessThan(0.5)
+    expect(updated[4 * i + 1]!).toBeLessThan(0.5)
+    expect(updated[4 * i + 2]!).toBeLessThan(0)
+    expect(updated[4 * i + 3]!).toBeLessThan(0)
+  }
+  expect(gl.getError()).toBe(gl.NO_ERROR)
+  visualiser.destruct()
+})
+
+test('zero-velocity calm pixels produce finite particle positions without NaN', async () => {
+  for (const speedExponent of [0, 1]) {
+    const gl = createWebGl2Context()
+    const visualiser = new StreamlineVisualiser(gl, 16, 16, 64, {
+      style: StreamlineStyle.LightParticlesOnMagnitude,
+      particleSize: 2,
+      speedFactor: 0.1,
+      speedExponent,
+      fadeAmountPerSecond: 1,
+      maxDisplacement: 1,
+      maxAge: 2
+    })
+    await visualiser.initialise(createColormap())
+    const u = new Float32Array(16 * 16).fill(0)
+    const v = new Float32Array(16 * 16).fill(0)
+    visualiser.setVelocityImage(
+      VelocityImage.fromComponents(u, v, 16, 16),
+      true
+    )
+    visualiser.start()
+
+    const internals = visualiser as unknown as {
+      dtMin: number
+      particlePropagator: import('@/render/propagator').ParticlePropagator
+    }
+    expect(internals.dtMin).toBe(Infinity)
+
+    const initialData = new Float32Array(64 * 4)
+    for (let i = 0; i < 64; i++) {
+      initialData.set([0.0, 0.0, 0.1, 0.0], 4 * i)
+    }
+    internals.particlePropagator.buffers.initialise(
+      initialData,
+      new Float32Array(64).fill(0.5)
+    )
+
+    visualiser.renderFrame(0.05)
+    visualiser.renderFrame(0.05)
+
+    const data = new Float32Array(64 * 4)
+    const ages = new Float32Array(64)
+    gl.bindBuffer(gl.ARRAY_BUFFER, internals.particlePropagator.buffers.data)
+    gl.getBufferSubData(gl.ARRAY_BUFFER, 0, data)
+    gl.bindBuffer(gl.ARRAY_BUFFER, internals.particlePropagator.buffers.age)
+    gl.getBufferSubData(gl.ARRAY_BUFFER, 0, ages)
+
+    for (let i = 0; i < data.length; i++) {
+      expect(Number.isFinite(data[i])).toBe(true)
+    }
+    for (let i = 0; i < ages.length; i++) {
+      expect(Number.isFinite(ages[i])).toBe(true)
+    }
+    expect(gl.getError()).toBe(gl.NO_ERROR)
+    visualiser.destruct()
+  }
 })

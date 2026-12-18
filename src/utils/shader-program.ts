@@ -12,6 +12,10 @@ export class ShaderProgram {
   private readonly vertexShader: VertexShader
   private readonly fragmentShader: FragmentShader
   private isLinked: boolean
+  private shadersAttached: boolean
+  private isDestroyed: boolean
+  private pendingLink: Promise<void> | null
+  private cancelPendingLink: (() => void) | null
   private readonly attributes: Map<string, number>
   private readonly uniforms: Map<string, WebGLUniformLocation>
 
@@ -27,24 +31,35 @@ export class ShaderProgram {
     if (program === null) {
       throw new Error('Failed to create shader program.')
     }
-    gl.attachShader(program, vertexShader.shader)
-    gl.attachShader(program, fragmentShader.shader)
+    let vertexAttached = false
+    let fragmentAttached = false
+    try {
+      vertexShader.attach(program)
+      vertexAttached = true
+      fragmentShader.attach(program)
+      fragmentAttached = true
 
-    // Optionally bind transform feedback varyings.
-    if (transformFeedbackVaryings) {
-      gl.transformFeedbackVaryings(
-        program,
-        transformFeedbackVaryings,
-        gl.SEPARATE_ATTRIBS
-      )
-    }
-
-    // Optionally fix attribute locations, so that vertex arrays can be shared
-    // between programs, e.g. between the projection variants of a program.
-    if (attributeLocations) {
-      for (const [name, location] of Object.entries(attributeLocations)) {
-        gl.bindAttribLocation(program, location, name)
+      // Optionally bind transform feedback varyings.
+      if (transformFeedbackVaryings) {
+        gl.transformFeedbackVaryings(
+          program,
+          transformFeedbackVaryings,
+          gl.SEPARATE_ATTRIBS
+        )
       }
+
+      // Optionally fix attribute locations, so that vertex arrays can be shared
+      // between programs, e.g. between the projection variants of a program.
+      if (attributeLocations) {
+        for (const [name, location] of Object.entries(attributeLocations)) {
+          gl.bindAttribLocation(program, location, name)
+        }
+      }
+    } catch (error) {
+      if (fragmentAttached) fragmentShader.detach(program)
+      if (vertexAttached) vertexShader.detach(program)
+      gl.deleteProgram(program)
+      throw error
     }
 
     this.gl = gl
@@ -52,33 +67,72 @@ export class ShaderProgram {
     this.fragmentShader = fragmentShader
     this.program = program
     this.isLinked = false
+    this.shadersAttached = true
+    this.isDestroyed = false
+    this.pendingLink = null
+    this.cancelPendingLink = null
     this.attributes = new Map()
     this.uniforms = new Map()
   }
 
   destruct(): void {
+    if (this.isDestroyed) return
+    this.isDestroyed = true
+    this.isLinked = false
+    this.cancelPendingLink?.()
+    this.cancelPendingLink = null
+    this.detachShaders()
     this.gl.deleteProgram(this.program)
   }
 
   async link(): Promise<void> {
     // Do not try to link more than once.
     if (this.isLinked) return
+    if (this.isDestroyed) {
+      throw new Error('Cannot link a destroyed shader program.')
+    }
+    if (this.pendingLink) return this.pendingLink
+    if (!this.shadersAttached) {
+      throw new Error(
+        'Shader program cannot be re-linked after a failed link attempt.'
+      )
+    }
 
-    // Make sure our shaders are compiled.
-    this.vertexShader.compile()
-    this.fragmentShader.compile()
+    const linkPromise = (async () => {
+      // Make sure our shaders are compiled.
+      this.vertexShader.compile()
+      this.fragmentShader.compile()
 
-    // Request program to link in a background thread, then wait for it to
-    // complete asynchronously.
-    this.gl.linkProgram(this.program)
-    await this.waitForLinking()
+      // Request program to link in a background thread, then wait for it to
+      // complete asynchronously.
+      this.gl.linkProgram(this.program)
+      try {
+        await this.waitForLinking()
+        if (this.isDestroyed) {
+          throw new Error('Shader program was destroyed while linking.')
+        }
+        if (this.gl.isContextLost()) {
+          throw new Error('WebGL context was lost while linking shader program.')
+        }
+        this.checkLinkStatus()
+      } finally {
+        this.detachShaders()
+      }
 
-    this.checkLinkStatus()
+      this.updateActiveAttributes()
+      this.updateActiveUniforms()
 
-    this.updateActiveAttributes()
-    this.updateActiveUniforms()
+      this.isLinked = true
+    })()
 
-    this.isLinked = true
+    this.pendingLink = linkPromise
+    try {
+      await linkPromise
+    } finally {
+      if (this.pendingLink === linkPromise) {
+        this.pendingLink = null
+      }
+    }
   }
 
   use(): void {
@@ -118,7 +172,21 @@ export class ShaderProgram {
     return this.uniforms.get(name) ?? null
   }
 
+  private detachShaders(): void {
+    if (!this.shadersAttached) return
+    this.shadersAttached = false
+    this.vertexShader.detach(this.program)
+    this.fragmentShader.detach(this.program)
+  }
+
   private async waitForLinking(): Promise<void> {
+    if (this.isDestroyed) {
+      throw new Error('Shader program was destroyed while linking.')
+    }
+    if (this.gl.isContextLost()) {
+      throw new Error('WebGL context was lost while linking shader program.')
+    }
+
     // If available, use the KHR_parallel_shader_compile extension to have a
     // non-blocking call for checking the link status.
     const ext = this.gl.getExtension('KHR_parallel_shader_compile')
@@ -128,25 +196,69 @@ export class ShaderProgram {
     if (!ext) {
       // Getting the link status will block until linking has been completed.
       this.gl.getProgramParameter(this.program, this.gl.LINK_STATUS)
+      if (this.gl.isContextLost()) {
+        throw new Error('WebGL context was lost while linking shader program.')
+      }
       return
     }
 
-    // Poll linking status every so often, allow the main thread to continue in
+    // Poll linking status periodically, allowing the main thread to continue in
     // the mean time.
-    const pollInterval = 20
-    return new Promise(resolve => {
-      const isComplete = () => {
+    const pollInterval = 4
+    return new Promise((resolve, reject) => {
+      let timerId: ReturnType<typeof setTimeout> | null = null
+
+      const cleanup = () => {
+        if (timerId !== null) {
+          clearTimeout(timerId)
+          timerId = null
+        }
+        if (this.cancelPendingLink === cancel) {
+          this.cancelPendingLink = null
+        }
+      }
+
+      const cancel = () => {
+        cleanup()
+        reject(new Error('Shader program was destroyed while linking.'))
+      }
+
+      this.cancelPendingLink = cancel
+
+      const checkStatus = () => {
+        timerId = null
+        if (this.isDestroyed) {
+          cleanup()
+          reject(new Error('Shader program was destroyed while linking.'))
+          return
+        }
+        if (this.gl.isContextLost()) {
+          cleanup()
+          reject(
+            new Error('WebGL context was lost while linking shader program.')
+          )
+          return
+        }
         const isLinked = this.gl.getProgramParameter(
           this.program,
           ext.COMPLETION_STATUS_KHR
-        ) as boolean
-        if (isLinked) {
+        ) as boolean | null
+        if (this.gl.isContextLost()) {
+          cleanup()
+          reject(
+            new Error('WebGL context was lost while linking shader program.')
+          )
+          return
+        }
+        if (isLinked || isLinked === null) {
+          cleanup()
           resolve()
         } else {
-          setTimeout(isComplete, pollInterval)
+          timerId = setTimeout(checkStatus, pollInterval)
         }
       }
-      isComplete()
+
+      checkStatus()
     })
   }
 
@@ -158,6 +270,9 @@ export class ShaderProgram {
       gl.LINK_STATUS
     ) as boolean
     if (!isSuccess) {
+      if (gl.isContextLost()) {
+        throw new Error('WebGL context was lost while linking shader program.')
+      }
       // Check whether the shaders have been successfully compiled. We do not
       // check for errors when compiling shaders, because we want to avoid
       // blocking the main thread.
