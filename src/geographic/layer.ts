@@ -246,14 +246,13 @@ export class GeographicStreamlineLayer implements CustomLayerInterface {
   private updateCamera(matrix: ArrayLike<number>, transition: number): boolean {
     const previous = this.previousMatrix
     let isSame =
-      previous !== null &&
-      previous.length === matrix.length &&
+      previous?.length === matrix.length &&
       transition === this.previousTransition
     for (let i = 0; isSame && i < matrix.length; i++) {
       isSame = previous![i] === matrix[i]
     }
     if (isSame) return false
-    if (!previous || previous.length !== matrix.length) {
+    if (previous?.length !== matrix.length) {
       this.previousMatrix = Float64Array.from(matrix)
     } else {
       previous.set(matrix)
