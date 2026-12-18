@@ -10,6 +10,18 @@ export interface ResourceTracker {
   expectDeleted(): void
 }
 
+function track<T>(create: () => T, resources: NonNullable<T>[]): () => T {
+  return () => {
+    const resource = create();
+
+    if (resource != null) {
+      resources.push(resource);
+    }
+
+    return resource;
+  };
+}
+
 export function trackResources(
   gl: WebGL2RenderingContext
 ): ResourceTracker {
@@ -18,21 +30,6 @@ export function trackResources(
   const vaos: WebGLVertexArrayObject[] = []
   const programs: WebGLProgram[] = []
   const shaders: WebGLShader[] = []
-
-  function track<T>(
-    create: () => T,
-    resources: NonNullable<T>[]
-  ): () => T {
-    return () => {
-      const resource = create()
-
-      if (resource != null) {
-        resources.push(resource)
-      }
-
-      return resource
-    }
-  }
 
   // Capture original methods before installing spies.
   const createTexture = gl.createTexture.bind(gl)
