@@ -615,11 +615,12 @@ export class StreamlineVisualiser {
         dtSub,
         this._options.adaptiveDensity ? this.density?.texture : undefined,
         this._options.inflowSeeding,
-        this.perimeterTree?.texture
+        this.perimeterTree?.texture,
+        i === 0
       )
 
       // Use the updated particle position to render sprites at those locations.
-      this.particleRenderer.render(this.particlePropagator.buffers)
+      this.particleRenderer.render(this.particlePropagator.buffers, undefined, i === 0)
     }
 
     // Finally, render the velocity magnitude with the particles (and trails)

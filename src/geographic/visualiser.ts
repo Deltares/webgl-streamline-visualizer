@@ -7,6 +7,7 @@ import fullscreenVertexShaderSource from '../shaders/geo_fullscreen.vert.glsl'
 import compositeCachedFragmentShaderSource from '../shaders/geo_composite_cached.frag.glsl'
 
 import { FadeRenderer, StreamlineStyle } from '../render'
+import { bindParticleTextures, uploadParticleBuffers } from '../render/particles'
 import { ParticleBuffers } from '../render/propagator'
 import type { Colormap } from '../utils/colormap'
 import {
@@ -654,10 +655,10 @@ export class GeographicStreamlineVisualiser {
     const dtSub = needSubstepping ? dt / numSubSteps : dt
 
     for (let i = 0; i < numSubSteps; i++) {
-      this.propagate(programs, dtSub)
+      this.propagate(programs, dtSub, i === 0)
 
       // The fade renderer left the trail framebuffer bound.
-      this.drawParticles(programs, false)
+      this.drawParticles(programs, false, i === 0)
     }
   }
 
@@ -670,7 +671,7 @@ export class GeographicStreamlineVisualiser {
     this.drawComposite(programs)
 
     if (this.spriteTexture) {
-      this.drawParticles(programs, true)
+      this.drawParticles(programs, true, true, !!this.particleTexture)
     }
   }
 
@@ -756,26 +757,8 @@ export class GeographicStreamlineVisualiser {
     gl.blendEquation(gl.FUNC_ADD)
   }
 
-  private propagate(programs: GeographicPrograms, dt: number): void {
+  private refreshSpawnTrees(programs: GeographicPrograms): void {
     const gl = this.gl
-    const program = programs.propagate
-    const view = this.view
-    const fieldMeta = this.fieldMeta
-    const spawnPyramid = this.spawnPyramid
-    const perimeterTree = this.perimeterTree
-    if (
-      !view ||
-      !fieldMeta ||
-      !spawnPyramid?.texture ||
-      !perimeterTree?.texture ||
-      !this.inputBuffers ||
-      !this.outputBuffers ||
-      !this.velocityTexture ||
-      !this.spawnTableTexture ||
-      !this.speedCurve
-    ) {
-      return
-    }
     const needSpawnPyramid = this.isSpawnPyramidStale
     const needPerimeter =
       (this._options.inflowSeeding && this.isInflowTreeStale) ||
@@ -795,100 +778,104 @@ export class GeographicStreamlineVisualiser {
         previousViewport[3]!
       )
     }
+  }
+
+  private propagate(programs: GeographicPrograms, dt: number, firstStep = true): void {
+    const gl = this.gl
+    const program = programs.propagate
+    const view = this.view
+    const fieldMeta = this.fieldMeta
+    const spawnPyramid = this.spawnPyramid
+    const perimeterTree = this.perimeterTree
+    if (
+      !view ||
+      !fieldMeta ||
+      !spawnPyramid?.texture ||
+      !perimeterTree?.texture ||
+      !this.inputBuffers ||
+      !this.outputBuffers ||
+      !this.velocityTexture ||
+      !this.spawnTableTexture ||
+      !this.speedCurve
+    ) {
+      return
+    }
+    if (firstStep) this.refreshSpawnTrees(programs)
     program.use()
 
     // The output of the previous step becomes the input of this one; the
     // output buffers are then read by the particle renderer.
     this.swapBuffers()
 
-    // Attribute locations are fixed, so no vertex array is needed beyond the
-    // buffers bound here.
-    gl.bindVertexArray(null)
-    const bindParticleAttribute = (
-      buffer: WebGLBuffer,
-      location: number,
-      size: number
-    ) => {
-      gl.bindBuffer(gl.ARRAY_BUFFER, buffer)
-      gl.enableVertexAttribArray(location)
-      gl.vertexAttribPointer(location, size, gl.FLOAT, false, 0, 0)
+    gl.bindVertexArray(this.inputBuffers.vertexArray)
+    if (firstStep) {
+      // Readback may have left a future feedback target bound as ARRAY_BUFFER.
+      gl.bindBuffer(gl.ARRAY_BUFFER, null)
+      bindTexture(program, 'u_velocity_values', 0, this.velocityTexture)
+      bindTexture(program, 'u_spawn_table', 1, this.spawnTableTexture)
+      gl.uniform1i(
+        program.getUniformLocation('u_inflow_seeding'),
+        this._options.inflowSeeding ? 1 : 0
+      )
+      gl.uniform1i(
+        program.getUniformLocation('u_viewport_buffer'),
+        this._options.viewportBuffer ? 1 : 0
+      )
+      gl.uniform1i(
+        program.getUniformLocation('u_horizon_buffer'),
+        this._options.horizonBuffer ? 1 : 0
+      )
+      setSpawnProjection(program, view.projectionData)
+      bindTexture(program, 'u_spawn_pyramid', 2, spawnPyramid.texture)
+      bindTexture(program, 'u_perimeter_tree', 4, perimeterTree.texture)
+      bindDensity(
+        program,
+        this._options.adaptiveDensity ? this.density?.texture : undefined
+      )
+      fieldMeta.setUniforms(program, 'u_velocity_grid')
+      setProjectionUniforms(program, view.projectionData)
+
+      gl.uniform2i(
+        program.getUniformLocation('u_spawn_table_size'),
+        view.spawnTable.width,
+        view.spawnTable.height
+      )
+      gl.uniform1i(
+        program.getUniformLocation('u_spawn_pyramid_size'),
+        spawnPyramid.size
+      )
+      gl.uniform1i(
+        program.getUniformLocation('u_spawn_pyramid_levels'),
+        spawnPyramid.levels
+      )
+      gl.uniform1f(
+        program.getUniformLocation('u_speed_factor'),
+        this.speedCurve.exponent === 0
+          ? this.speedCurve.baseFactor
+          : this.speedCurve.factor
+      )
+      gl.uniform1f(
+        program.getUniformLocation('u_speed_exponent'),
+        this.speedCurve.exponent
+      )
+      gl.uniform1f(
+        program.getUniformLocation('u_metres_per_clip_unit'),
+        view.metresPerPixel * 0.5 * this.height
+      )
+      gl.uniform1f(program.getUniformLocation('u_dt'), dt)
+      gl.uniform1f(program.getUniformLocation('u_max_age'), this._options.maxAge)
+      gl.uniform1i(
+        program.getUniformLocation('u_world_copy_min'),
+        view.worldCopies[0]
+      )
+      gl.uniform1i(
+        program.getUniformLocation('u_world_copy_max'),
+        view.worldCopies[1]
+      )
     }
-    bindParticleAttribute(
-      this.inputBuffers.data,
-      ATTRIBUTE_LOCATIONS.propagate.a_particle_data,
-      4
-    )
-    bindParticleAttribute(
-      this.inputBuffers.age,
-      ATTRIBUTE_LOCATIONS.propagate.a_particle_age,
-      1
-    )
-    gl.bindBuffer(gl.ARRAY_BUFFER, null)
-
-    bindTexture(program, 'u_velocity_values', 0, this.velocityTexture)
-    bindTexture(program, 'u_spawn_table', 1, this.spawnTableTexture)
-    gl.uniform1i(
-      program.getUniformLocation('u_inflow_seeding'),
-      this._options.inflowSeeding ? 1 : 0
-    )
-    gl.uniform1i(
-      program.getUniformLocation('u_viewport_buffer'),
-      this._options.viewportBuffer ? 1 : 0
-    )
-    gl.uniform1i(
-      program.getUniformLocation('u_horizon_buffer'),
-      this._options.horizonBuffer ? 1 : 0
-    )
-    setSpawnProjection(program, view.projectionData)
-    bindTexture(program, 'u_spawn_pyramid', 2, spawnPyramid.texture)
-    bindTexture(program, 'u_perimeter_tree', 4, perimeterTree.texture)
-    bindDensity(
-      program,
-      this._options.adaptiveDensity ? this.density?.texture : undefined
-    )
-    fieldMeta.setUniforms(program, 'u_velocity_grid')
-    setProjectionUniforms(program, view.projectionData)
-
-    gl.uniform2i(
-      program.getUniformLocation('u_spawn_table_size'),
-      view.spawnTable.width,
-      view.spawnTable.height
-    )
-    gl.uniform1i(
-      program.getUniformLocation('u_spawn_pyramid_size'),
-      spawnPyramid.size
-    )
-    gl.uniform1i(
-      program.getUniformLocation('u_spawn_pyramid_levels'),
-      spawnPyramid.levels
-    )
     gl.uniform1ui(
       program.getUniformLocation('u_seed'),
       Math.floor(Math.random() * 2 ** 32) // NOSONAR(S2245) - Non-cryptographic random used for visual effect
-    )
-    gl.uniform1f(
-      program.getUniformLocation('u_speed_factor'),
-      this.speedCurve.exponent === 0
-        ? this.speedCurve.baseFactor
-        : this.speedCurve.factor
-    )
-    gl.uniform1f(
-      program.getUniformLocation('u_speed_exponent'),
-      this.speedCurve.exponent
-    )
-    gl.uniform1f(
-      program.getUniformLocation('u_metres_per_clip_unit'),
-      view.metresPerPixel * 0.5 * this.height
-    )
-    gl.uniform1f(program.getUniformLocation('u_dt'), dt)
-    gl.uniform1f(program.getUniformLocation('u_max_age'), this._options.maxAge)
-    gl.uniform1i(
-      program.getUniformLocation('u_world_copy_min'),
-      view.worldCopies[0]
-    )
-    gl.uniform1i(
-      program.getUniformLocation('u_world_copy_max'),
-      view.worldCopies[1]
     )
 
     gl.bindTransformFeedback(gl.TRANSFORM_FEEDBACK, this.transformFeedback)
@@ -904,11 +891,10 @@ export class GeographicStreamlineVisualiser {
     gl.bindBufferBase(gl.TRANSFORM_FEEDBACK_BUFFER, 0, null)
     gl.bindBufferBase(gl.TRANSFORM_FEEDBACK_BUFFER, 1, null)
     gl.bindTransformFeedback(gl.TRANSFORM_FEEDBACK, null)
-    gl.disableVertexAttribArray(ATTRIBUTE_LOCATIONS.propagate.a_particle_data)
-    gl.disableVertexAttribArray(ATTRIBUTE_LOCATIONS.propagate.a_particle_age)
+    gl.bindVertexArray(null)
   }
 
-  private drawParticles(programs: GeographicPrograms, isSprite: boolean): void {
+  private drawParticles(programs: GeographicPrograms, isSprite: boolean, firstStep = true, reuseTextures = false): void {
     const gl = this.gl
     const program = programs.render
     const view = this.view
@@ -934,47 +920,44 @@ export class GeographicStreamlineVisualiser {
       gl.blendFunc(gl.ONE, gl.ONE)
     }
 
-    this.copyBufferToTexture(
-      this.outputBuffers.data,
-      this.particleDataTexture,
-      4
-    )
-    this.copyBufferToTexture(this.outputBuffers.age, this.particleAgeTexture, 1)
-
     gl.bindVertexArray(this.quadVertexArray)
-    bindTexture(program, 'u_particle_texture', 0, texture)
-    bindTexture(program, 'u_particle_data_texture', 1, this.particleDataTexture)
-    bindTexture(program, 'u_particle_age_texture', 2, this.particleAgeTexture)
-    setProjectionUniforms(program, view.projectionData)
+    if (firstStep) {
+      bindParticleTextures(program, texture, this.particleDataTexture, this.particleAgeTexture)
+      setProjectionUniforms(program, view.projectionData)
 
-    const scalingFactor = globalThis.devicePixelRatio ?? 1
-    gl.uniform1i(
-      program.getUniformLocation('u_width'),
-      this.widthParticleDataTexture
-    )
-    // The quad's side in pixels. As in screen mode, particleSize is its side in
-    // clip units times the width, and clip space is 2 units wide: particles are
-    // particleSize / 2 CSS pixels across.
-    gl.uniform1f(
-      program.getUniformLocation('u_particle_size'),
-      0.5 * this._options.particleSize * scalingFactor
-    )
-    gl.uniform2f(
-      program.getUniformLocation('u_viewport_size'),
-      this.width,
-      this.height
-    )
-    const metresPerPixel = program.findUniformLocation('u_metres_per_pixel')
-    if (metresPerPixel) gl.uniform1f(metresPerPixel, view.metresPerPixel)
-    gl.uniform1i(
-      program.getUniformLocation('u_do_rotate_particles'),
-      isSprite || determineDoRotateParticles(this._options) ? 1 : 0
-    )
-    gl.uniform1f(program.getUniformLocation('u_max_age'), this._options.maxAge)
-    gl.uniform1f(
-      program.getUniformLocation('u_growth_rate'),
-      this._options.growthRate ?? this.DEFAULT_GROWTH_RATE
-    )
+      const scalingFactor = globalThis.devicePixelRatio ?? 1
+      gl.uniform1i(
+        program.getUniformLocation('u_width'),
+        this.widthParticleDataTexture
+      )
+      // The quad's side in pixels. As in screen mode, particleSize is its side in
+      // clip units times the width, and clip space is 2 units wide: particles are
+      // particleSize / 2 CSS pixels across.
+      gl.uniform1f(
+        program.getUniformLocation('u_particle_size'),
+        0.5 * this._options.particleSize * scalingFactor
+      )
+      gl.uniform2f(
+        program.getUniformLocation('u_viewport_size'),
+        this.width,
+        this.height
+      )
+      const metresPerPixel = program.findUniformLocation('u_metres_per_pixel')
+      if (metresPerPixel) gl.uniform1f(metresPerPixel, view.metresPerPixel)
+      gl.uniform1i(
+        program.getUniformLocation('u_do_rotate_particles'),
+        isSprite || determineDoRotateParticles(this._options) ? 1 : 0
+      )
+      gl.uniform1f(program.getUniformLocation('u_max_age'), this._options.maxAge)
+      gl.uniform1f(
+        program.getUniformLocation('u_growth_rate'),
+        this._options.growthRate ?? this.DEFAULT_GROWTH_RATE
+      )
+    }
+    if (!reuseTextures) {
+      const size = this.widthParticleDataTexture
+      uploadParticleBuffers(gl, this.outputBuffers, size, size)
+    }
 
     const worldOffset = program.getUniformLocation('u_world_offset')
     for (let copy = view.worldCopies[0]; copy <= view.worldCopies[1]; copy++) {
@@ -1267,8 +1250,9 @@ export class GeographicStreamlineVisualiser {
     const gl = this.gl
     this.inputBuffers?.destroy()
     this.outputBuffers?.destroy()
-    this.inputBuffers = new ParticleBuffers(gl, this.numParticlesAllocate)
-    this.outputBuffers = new ParticleBuffers(gl, this.numParticlesAllocate)
+    const { a_particle_data, a_particle_age } = ATTRIBUTE_LOCATIONS.propagate
+    this.inputBuffers = new ParticleBuffers(gl, this.numParticlesAllocate, a_particle_data, a_particle_age)
+    this.outputBuffers = new ParticleBuffers(gl, this.numParticlesAllocate, a_particle_data, a_particle_age)
 
     // All particles start dormant (zero velocity), so the first propagation
     // step spawns them on screen, with random ages.
@@ -1311,30 +1295,6 @@ export class GeographicStreamlineVisualiser {
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST)
     gl.bindTexture(gl.TEXTURE_2D, null)
     return texture
-  }
-
-  private copyBufferToTexture(
-    buffer: WebGLBuffer,
-    texture: WebGLTexture,
-    numComponents: 1 | 4
-  ): void {
-    const gl = this.gl
-    const size = this.widthParticleDataTexture
-    gl.bindBuffer(gl.PIXEL_UNPACK_BUFFER, buffer)
-    gl.bindTexture(gl.TEXTURE_2D, texture)
-    gl.texSubImage2D(
-      gl.TEXTURE_2D,
-      0,
-      0,
-      0,
-      size,
-      size,
-      numComponents === 1 ? gl.RED : gl.RGBA,
-      gl.FLOAT,
-      0
-    )
-    gl.bindTexture(gl.TEXTURE_2D, null)
-    gl.bindBuffer(gl.PIXEL_UNPACK_BUFFER, null)
   }
 
   private resetTrailTexture(): void {

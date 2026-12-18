@@ -605,8 +605,13 @@ test('respects custom maxDt and Infinity maxDt in GeographicStreamlineVisualiser
   propagateSpy.mockClear()
   fadeSpy.mockClear()
 
+  const dtLocation = internals.programs.get(mercatorShaderData)!.propagate.getUniformLocation('u_dt')
+  const uniforms = vi.spyOn(gl, 'uniform1f')
+  const attributes = vi.spyOn(gl, 'vertexAttribPointer')
   visualiser.renderFrame(0.5)
   expect(propagateSpy).toHaveBeenCalledTimes(25)
+  expect(uniforms.mock.calls.filter(([location]) => location === dtLocation)).toHaveLength(1)
+  expect(attributes).not.toHaveBeenCalled()
   expect(
     propagateSpy.mock.calls.reduce((sum, [, dtSub]) => sum + dtSub, 0)
   ).toBeCloseTo(0.5, 6)

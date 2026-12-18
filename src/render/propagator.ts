@@ -11,14 +11,21 @@ export class ParticleBuffers {
   private readonly gl: WebGL2RenderingContext
   readonly data: WebGLBuffer
   readonly age: WebGLBuffer
+  readonly vertexArray: WebGLVertexArrayObject
 
-  constructor(gl: WebGL2RenderingContext, numParticlesAllocate: number) {
+  constructor(gl: WebGL2RenderingContext, numParticlesAllocate: number, dataLocation: number, ageLocation: number) {
     this.gl = gl
     this.data = ParticleBuffers.createBuffer(gl, 4, numParticlesAllocate)
     this.age = ParticleBuffers.createBuffer(gl, 1, numParticlesAllocate)
+    this.vertexArray = gl.createVertexArray()
+    gl.bindVertexArray(this.vertexArray)
+    bindAttribute(gl, this.data, dataLocation, 4)
+    bindAttribute(gl, this.age, ageLocation, 1)
+    gl.bindVertexArray(null)
   }
 
   destroy(): void {
+    this.gl.deleteVertexArray(this.vertexArray)
     this.gl.deleteBuffer(this.data)
     this.gl.deleteBuffer(this.age)
   }
@@ -53,7 +60,7 @@ export class ParticleBuffers {
     const buffer = gl.createBuffer()
     const numBytesBuffer = 4 * numFloatsPerParticle * numParticlesAllocate
     gl.bindBuffer(gl.ARRAY_BUFFER, buffer)
-    gl.bufferData(gl.ARRAY_BUFFER, numBytesBuffer, gl.STATIC_DRAW)
+    gl.bufferData(gl.ARRAY_BUFFER, numBytesBuffer, gl.DYNAMIC_COPY)
     gl.bindBuffer(gl.ARRAY_BUFFER, null)
     return buffer
   }
@@ -164,8 +171,10 @@ export class ParticlePropagator {
     if (this.outputBuffers) this.outputBuffers.destroy()
 
     const gl = this.program.gl
-    this.inputBuffers = new ParticleBuffers(gl, this.numParticlesAllocate)
-    this.outputBuffers = new ParticleBuffers(gl, this.numParticlesAllocate)
+    const data = this.program.getAttributeLocation('a_particle_data')
+    const age = this.program.getAttributeLocation('a_particle_age')
+    this.inputBuffers = new ParticleBuffers(gl, this.numParticlesAllocate, data, age)
+    this.outputBuffers = new ParticleBuffers(gl, this.numParticlesAllocate, data, age)
 
     // Initialise input buffer with random particle positions and ages.
     const initialCoordinates = this.generateInitialParticleData()
@@ -188,7 +197,8 @@ export class ParticlePropagator {
     dt: number,
     density?: WebGLTexture,
     inflowSeeding = false,
-    perimeterTreeTexture?: WebGLTexture | null
+    perimeterTreeTexture?: WebGLTexture | null,
+    firstStep = true
   ): void {
     const gl = this.program.gl
     this.program.use()
@@ -209,32 +219,25 @@ export class ParticlePropagator {
     // swapped out.
     this.swapBuffers()
 
-    bindAttribute(
-      gl,
-      this.inputBuffers.data,
-      this.program.getAttributeLocation('a_particle_data'),
-      4
-    )
-    bindAttribute(
-      gl,
-      this.inputBuffers.age,
-      this.program.getAttributeLocation('a_particle_age'),
-      1
-    )
-    bindTexture(this.program, 'u_velocity_texture', 0, this.velocityTexture)
-    if (perimeterTreeTexture) {
-      bindTexture(this.program, 'u_perimeter_tree', 1, perimeterTreeTexture)
-    } else {
-      gl.activeTexture(gl.TEXTURE1)
-      gl.bindTexture(gl.TEXTURE_2D, null)
-      gl.uniform1i(this.program.getUniformLocation('u_perimeter_tree'), 1)
+    gl.bindVertexArray(this.inputBuffers.vertexArray)
+    if (firstStep) {
+      // Readback may have left a future feedback target bound as ARRAY_BUFFER.
+      gl.bindBuffer(gl.ARRAY_BUFFER, null)
+      bindTexture(this.program, 'u_velocity_texture', 0, this.velocityTexture)
+      if (perimeterTreeTexture) {
+        bindTexture(this.program, 'u_perimeter_tree', 1, perimeterTreeTexture)
+      } else {
+        gl.activeTexture(gl.TEXTURE1)
+        gl.bindTexture(gl.TEXTURE_2D, null)
+        gl.uniform1i(this.program.getUniformLocation('u_perimeter_tree'), 1)
+      }
+      gl.uniform1i(
+        this.program.getUniformLocation('u_inflow_seeding'),
+        inflowSeeding ? 1 : 0
+      )
+      bindDensity(this.program, density)
+      this.bindUniforms(dt)
     }
-    gl.uniform1i(
-      this.program.getUniformLocation('u_inflow_seeding'),
-      inflowSeeding ? 1 : 0
-    )
-    bindDensity(this.program, density)
-    this.bindUniforms(dt)
 
     // Bind transform feedback and buffer so we can write the updated positions
     // of the particles from the vertex shader to the output buffer.
@@ -252,7 +255,10 @@ export class ParticlePropagator {
 
     // Re-enable the fragment shader and unbind the transform feedback.
     gl.disable(gl.RASTERIZER_DISCARD)
+    gl.bindBufferBase(gl.TRANSFORM_FEEDBACK_BUFFER, 0, null)
+    gl.bindBufferBase(gl.TRANSFORM_FEEDBACK_BUFFER, 1, null)
     gl.bindTransformFeedback(gl.TRANSFORM_FEEDBACK, null)
+    gl.bindVertexArray(null)
   }
 
   private bindUniforms(dt: number): void {

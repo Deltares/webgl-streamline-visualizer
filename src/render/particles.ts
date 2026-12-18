@@ -3,6 +3,37 @@ import { ShaderProgram, bindTexture } from '../utils/shader-program'
 import type { BoundingBoxScaling } from './final'
 import type { ParticleBuffers } from './propagator'
 
+// Keep units 0–4 available for propagation throughout the substep loop.
+const DATA_UNIT = 6
+const AGE_UNIT = 7
+
+export function bindParticleTextures(
+  program: ShaderProgram,
+  particle: WebGLTexture,
+  data: WebGLTexture,
+  age: WebGLTexture
+): void {
+  bindTexture(program, 'u_particle_texture', 5, particle)
+  bindTexture(program, 'u_particle_data_texture', DATA_UNIT, data)
+  bindTexture(program, 'u_particle_age_texture', AGE_UNIT, age)
+}
+
+/** Update the textures already bound by bindParticleTextures. */
+export function uploadParticleBuffers(
+  gl: WebGL2RenderingContext,
+  buffers: ParticleBuffers,
+  width: number,
+  height: number
+): void {
+  gl.activeTexture(gl.TEXTURE0 + DATA_UNIT)
+  gl.bindBuffer(gl.PIXEL_UNPACK_BUFFER, buffers.data)
+  gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, width, height, gl.RGBA, gl.FLOAT, 0)
+  gl.activeTexture(gl.TEXTURE0 + AGE_UNIT)
+  gl.bindBuffer(gl.PIXEL_UNPACK_BUFFER, buffers.age)
+  gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, width, height, gl.RED, gl.FLOAT, 0)
+  gl.bindBuffer(gl.PIXEL_UNPACK_BUFFER, null)
+}
+
 export interface ParticleRendererOptions {
   width: number
   height: number
@@ -125,7 +156,7 @@ export class ParticleRenderer {
     this.doRotateParticles = doRotateParticles
   }
 
-  render(particleBuffers: ParticleBuffers, scaling?: BoundingBoxScaling): void {
+  render(particleBuffers: ParticleBuffers, scaling?: BoundingBoxScaling, firstStep = true): void {
     if (!this.particleDataTexture || !this.particleAgeTexture) {
       throw new Error(
         'No particle data textures defined, particle renderer was not initialised?'
@@ -155,33 +186,21 @@ export class ParticleRenderer {
 
     gl.bindVertexArray(this.vertexArray)
 
-    // Update particle data (i.e. position and velocity) and particle age data
-    // texture for use in the particle renderer.
-    this.updateParticleDataTextureFromBuffer(
-      particleBuffers.data,
-      this.particleDataTexture,
-      4
+    if (firstStep) {
+      bindParticleTextures(
+        this.program,
+        this.particleTexture,
+        this.particleDataTexture,
+        this.particleAgeTexture
+      )
+      this.bindUniforms(scaling)
+    }
+    uploadParticleBuffers(
+      gl,
+      particleBuffers,
+      this.widthParticleDataTexture,
+      this.heightParticleDataTexture
     )
-    this.updateParticleDataTextureFromBuffer(
-      particleBuffers.age,
-      this.particleAgeTexture,
-      1
-    )
-
-    bindTexture(this.program, 'u_particle_texture', 0, this.particleTexture)
-    bindTexture(
-      this.program,
-      'u_particle_data_texture',
-      1,
-      this.particleDataTexture
-    )
-    bindTexture(
-      this.program,
-      'u_particle_age_texture',
-      2,
-      this.particleAgeTexture
-    )
-    this.bindUniforms(scaling)
 
     gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, this.numParticles)
 
@@ -225,36 +244,6 @@ export class ParticleRenderer {
     gl.bindTexture(gl.TEXTURE_2D, null)
 
     return texture
-  }
-
-  private updateParticleDataTextureFromBuffer(
-    particleBuffer: WebGLBuffer,
-    dataTexture: WebGLTexture,
-    numComponents: 1 | 4
-  ): void {
-    if (!this.particleDataTexture) {
-      throw new Error(
-        'No particle position texture defined, particle renderer was not initialised?'
-      )
-    }
-    const gl = this.program.gl
-    gl.bindBuffer(gl.PIXEL_UNPACK_BUFFER, particleBuffer)
-    gl.bindTexture(gl.TEXTURE_2D, dataTexture)
-
-    gl.texSubImage2D(
-      gl.TEXTURE_2D,
-      0, // level
-      0, // x-offset
-      0, // y-offset
-      this.widthParticleDataTexture,
-      this.heightParticleDataTexture,
-      numComponents === 1 ? gl.RED : gl.RGBA,
-      gl.FLOAT,
-      0 // offset into the pixel unpack buffer
-    )
-
-    gl.bindTexture(gl.TEXTURE_2D, null)
-    gl.bindBuffer(gl.PIXEL_UNPACK_BUFFER, null)
   }
 
   private bindUniforms(scaling?: BoundingBoxScaling): void {
