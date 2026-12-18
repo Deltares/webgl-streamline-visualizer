@@ -107,28 +107,43 @@ bool sample_velocity(highp sampler2D values, VelocityGrid grid, vec2 lonlat, out
     velocity = vec2(0.0);
     vec2 position = velocity_grid_position(grid, lonlat);
 
+    ivec2 nearest = ivec2(floor(position + 0.5));
     vec2 nearest_velocity;
-    if (!fetch_velocity(values, grid, ivec2(floor(position + 0.5)), nearest_velocity)) {
+    if (!fetch_velocity(values, grid, nearest, nearest_velocity)) {
         return false;
     }
 
     vec2 base = floor(position);
     vec2 f = position - base;
     ivec2 cell = ivec2(base);
+    // `nearest` is always one of the four corners `cell + {0, 1} x {0, 1}`.
+    // Seed the accumulation with it and fetch only the remaining three corners.
+    ivec2 nearest_offset = nearest - cell;
+    ivec2 other = cell + (ivec2(1) - nearest_offset);
+    bvec2 nearest_hi = notEqual(nearest_offset, ivec2(0));
+    vec2 w_nearest = mix(1.0 - f, f, nearest_hi);
+    vec2 w_other = mix(f, 1.0 - f, nearest_hi);
 
-    vec2 sum = vec2(0.0);
-    float weight_sum = 0.0;
+    float w = w_nearest.x * w_nearest.y;
+    vec2 sum = w * nearest_velocity;
+    float weight_sum = w;
     vec2 v;
-    float w;
 
-    w = (1.0 - f.x) * (1.0 - f.y);
-    if (fetch_velocity(values, grid, cell, v)) { sum += w * v; weight_sum += w; }
-    w = f.x * (1.0 - f.y);
-    if (fetch_velocity(values, grid, cell + ivec2(1, 0), v)) { sum += w * v; weight_sum += w; }
-    w = (1.0 - f.x) * f.y;
-    if (fetch_velocity(values, grid, cell + ivec2(0, 1), v)) { sum += w * v; weight_sum += w; }
-    w = f.x * f.y;
-    if (fetch_velocity(values, grid, cell + ivec2(1, 1), v)) { sum += w * v; weight_sum += w; }
+    w = w_other.x * w_nearest.y;
+    if (w > 0.0 && fetch_velocity(values, grid, ivec2(other.x, nearest.y), v)) {
+        sum += w * v;
+        weight_sum += w;
+    }
+    w = w_nearest.x * w_other.y;
+    if (w > 0.0 && fetch_velocity(values, grid, ivec2(nearest.x, other.y), v)) {
+        sum += w * v;
+        weight_sum += w;
+    }
+    w = w_other.x * w_other.y;
+    if (w > 0.0 && fetch_velocity(values, grid, other, v)) {
+        sum += w * v;
+        weight_sum += w;
+    }
 
     velocity = sum / weight_sum;
     return true;
