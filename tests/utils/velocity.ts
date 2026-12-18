@@ -58,8 +58,8 @@ export function buildField(
   for (let row = 0; row < grid.ny; row++) {
     for (let column = 0; column < grid.nx; column++) {
       const value = f(column, row)
-      u[row * grid.nx + column] = value?.[0] ?? NaN
-      v[row * grid.nx + column] = value?.[1] ?? NaN
+      u[row * grid.nx + column] = value?.[0] ?? Number.NaN
+      v[row * grid.nx + column] = value?.[1] ?? Number.NaN
     }
   }
   return { u, v }
