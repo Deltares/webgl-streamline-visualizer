@@ -39,7 +39,7 @@ float compute_particle_size(float age) {
 
 void main() {
     // Obtain particle position from texture.
-    ivec2 texture_indices = ivec2(gl_InstanceID / u_width, gl_InstanceID % u_width);
+    ivec2 texture_indices = ivec2(gl_InstanceID % u_width, gl_InstanceID / u_width);
     const int mipmap_level = 0;
     vec4 particle_data = texelFetch(u_particle_data_texture, texture_indices, mipmap_level);
     float particle_age = texelFetch(u_particle_age_texture, texture_indices, mipmap_level).r;

@@ -2786,3 +2786,57 @@ test('horizon buffer thins outgoing trajectories approaching the globe limb', as
   expect(gl.getError()).toBe(gl.NO_ERROR)
   v.destruct()
 })
+
+test('non-square numParticles renders the last active particle and skips trailing slots', async () => {
+  const gl = createContext()
+  // numParticles = 6 allocates a 3x3 (9-slot) particle texture:
+  // row-major active slots are 0..5 (last active slot 5 at texel (2, 1)),
+  // trailing uninitialised slots are 6..8 at texels (0, 2), (1, 2), (2, 2).
+  const numParticles = 6
+  const allocated = 9
+  const visualiser = await createVisualiser(
+    gl,
+    numParticles,
+    createOptions({ particleSize: 16, growthRate: 100 }),
+    createColormap()
+  )
+  visualiser.setView(worldView(5000))
+
+  const data = new Float32Array(allocated * 4)
+  const ages = new Float32Array(allocated).fill(1)
+  // Leave active slots 0..4 dormant; place the last active particle (slot 5)
+  // at 90° W, 0° N (pixel x = 64, y = 128) and sentinel particles in trailing
+  // slots 6..8 at 90° E, 0° N (pixel x = 192, y = 128).
+  data.set([-Math.PI / 2, 0, 1, 0], 5 * 4)
+  for (let i = numParticles; i < allocated; i++) {
+    data.set([Math.PI / 2, 0, 1, 0], i * 4)
+  }
+  writeParticles(visualiser, data, ages)
+
+  const internals = visualiser as unknown as VisualiserInternals
+  const programs = internals.programs.get(mercatorShaderData)
+  if (!programs) throw new Error('Programs are not ready.')
+
+  gl.bindFramebuffer(gl.FRAMEBUFFER, null)
+  gl.viewport(0, 0, WIDTH, HEIGHT)
+  gl.clearColor(0, 0, 0, 0)
+  gl.clear(gl.COLOR_BUFFER_BIT)
+  internals.drawParticles(programs, false)
+
+  const pixels = new Uint8Array(WIDTH * HEIGHT * 4)
+  gl.readPixels(0, 0, WIDTH, HEIGHT, gl.RGBA, gl.UNSIGNED_BYTE, pixels)
+  const alphaAt = (x: number, y: number) => pixels[(y * WIDTH + x) * 4 + 3]!
+
+  expect(alphaAt(WIDTH / 4, HEIGHT / 2)).toBeGreaterThan(0)
+  expect(alphaAt((3 * WIDTH) / 4, HEIGHT / 2)).toBe(0)
+  let rightHalfMaxAlpha = 0
+  for (let y = 0; y < HEIGHT; y++) {
+    for (let x = WIDTH / 2; x < WIDTH; x++) {
+      rightHalfMaxAlpha = Math.max(rightHalfMaxAlpha, alphaAt(x, y))
+    }
+  }
+  expect(rightHalfMaxAlpha).toBe(0)
+
+  expect(gl.getError()).toBe(gl.NO_ERROR)
+  visualiser.destruct()
+})
