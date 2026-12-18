@@ -1434,8 +1434,12 @@ test('GeographicStreamlineLayer builds spawn table geometrically and skips rebui
       0.5 - Math.log(Math.tan(Math.PI / 4 + phi / 2)) / (2 * Math.PI)
     return { x: (lng / 360 + 0.5) * WIDTH, y: mercY * HEIGHT }
   })
+  const canvas = { clientWidth: WIDTH, clientHeight: HEIGHT }
+  const on = vi.fn<(event: string, handler: () => void) => void>()
   const mockMap = {
-    getCanvas: () => ({ clientWidth: WIDTH, clientHeight: HEIGHT }),
+    getCanvas: vi.fn(() => canvas),
+    on,
+    off: vi.fn(),
     unproject,
     project,
     triggerRepaint: vi.fn()
@@ -1469,10 +1473,20 @@ test('GeographicStreamlineLayer builds spawn table geometrically and skips rebui
     defaultProjectionData: worldProjection
   } as unknown as CustomRenderMethodInput
 
-  // First render builds the geometric spawn table once without calling field.sample().
+  const globe = {
+    ...renderArgs,
+    defaultProjectionData: { ...worldProjection, projectionTransition: 1 }
+  } as CustomRenderMethodInput
+  // Starting on the globe needs only a complete sampler, no geometric table.
+  project.mockClear()
+  layer.render(gl, globe)
+  expect(project).not.toHaveBeenCalled()
+  expect(gl.getError()).toBe(gl.NO_ERROR)
+
+  // The first Mercator frame immediately builds the geometric table.
   layer.render(gl, renderArgs)
   const unprojectAfterFrame1 = unproject.mock.calls.length
-  expect(unprojectAfterFrame1).toBeGreaterThan(0)
+  expect(project).toHaveBeenCalledTimes(64)
   expect(sampleSpy1).not.toHaveBeenCalled()
 
   // Time-step update with another chunk: must NOT rebuild the spawn table or call sample().
@@ -1492,7 +1506,42 @@ test('GeographicStreamlineLayer builds spawn table geometrically and skips rebui
   expect(unproject.mock.calls).toHaveLength(unprojectAfterFrame1)
   expect(gl.getError()).toBe(gl.NO_ERROR)
 
+  const internals = layer.visualiser as unknown as {
+    updateSpawnPyramid(): void
+    uploadSpawnTable(table: SpawnTable): void
+  }
+  const upload = vi.spyOn(internals, 'uploadSpawnTable')
+  const refresh = vi.spyOn(internals, 'updateSpawnPyramid')
+  project.mockClear()
+  layer.render(gl, globe)
+  expect(refresh).toHaveBeenCalledTimes(1)
+  const matrix = Float64Array.from(worldProjection.mainMatrix)
+  matrix[12] = matrix[12]! + 0.01
+  globe.defaultProjectionData.mainMatrix = matrix
+  layer.render(gl, globe)
+  expect(refresh).toHaveBeenCalledTimes(1)
+  layer.render(gl, globe)
+  expect(refresh).toHaveBeenCalledTimes(2)
+  expect(project).not.toHaveBeenCalled()
+  expect(upload).not.toHaveBeenCalled()
+
+  layer.render(gl, renderArgs)
+  expect(project).toHaveBeenCalledTimes(64)
+  expect(upload).toHaveBeenCalledTimes(1)
+  expect(gl.getError()).toBe(gl.NO_ERROR)
+  expect(mockMap.getCanvas).toHaveBeenCalledTimes(1)
+
+  const resize = on.mock.calls.find(([event]) => event === 'resize')![1]
+  canvas.clientWidth = WIDTH / 2
+  canvas.clientHeight = HEIGHT / 2
+  resize()
+  unproject.mockClear()
+  layer.render(gl, renderArgs)
+  expect(unproject).toHaveBeenCalledWith([WIDTH / 4 - 0.5, HEIGHT / 4])
+  expect(upload).toHaveBeenCalledTimes(2)
+  expect(mockMap.getCanvas).toHaveBeenCalledTimes(2)
   layer.onRemove()
+  expect(mockMap.off).toHaveBeenCalledWith('resize', resize)
   expect(gl.isTexture(extTex)).toBe(true)
   gl.deleteTexture(extTex)
 })

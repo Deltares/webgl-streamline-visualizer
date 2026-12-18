@@ -59,7 +59,22 @@ export class GeographicStreamlineLayer implements CustomLayerInterface {
   private isViewStale = true
   private isSpawnTableStale = true
   private wasSpawnTableRebuilt = false
-  private spawnTable: SpawnTable | null = null
+  // Analytic globe sampling still requires a complete texture for the sampler.
+  private spawnTable: SpawnTable = {
+    width: 1,
+    height: 1,
+    data: new Float32Array(4)
+  }
+  private cssWidth = 0
+  private cssHeight = 0
+  private readonly cacheCanvasSize = (): void => {
+    const canvas = this.map?.getCanvas()
+    if (!canvas) return
+    this.cssWidth = canvas.clientWidth
+    this.cssHeight = canvas.clientHeight
+    this.isViewStale = true
+    this.wasSpawnTableRebuilt = false
+  }
   private metresPerPixel = 1
   private worldCopies: [number, number] = [0, 0]
   private previousFrameTime: DOMHighResTimeStamp | null = null
@@ -75,6 +90,8 @@ export class GeographicStreamlineLayer implements CustomLayerInterface {
 
   onAdd(map: Map, gl: WebGL2RenderingContext): void {
     this.map = map
+    this.cacheCanvasSize()
+    map.on('resize', this.cacheCanvasSize)
     const { numParticles, colormap, visualiserOptions } = this.options
     const visualiser = new GeographicStreamlineVisualiser(
       gl,
@@ -102,8 +119,10 @@ export class GeographicStreamlineLayer implements CustomLayerInterface {
   onRemove(): void {
     this._visualiser?.destruct()
     this._visualiser = null
+    this.map?.off('resize', this.cacheCanvasSize)
     this.map = null
     this.previousMatrix = null
+    this.wasSpawnTableRebuilt = false
     this.previousFrameTime = null
   }
 
@@ -170,6 +189,7 @@ export class GeographicStreamlineLayer implements CustomLayerInterface {
     visualiser.setDimensions(width, height)
 
     const projectionData = args.defaultProjectionData
+    const globe = projectionData.projectionTransition > 0.999
     const cameraChanged = this.updateCamera(
       projectionData.mainMatrix,
       projectionData.projectionTransition
@@ -183,15 +203,17 @@ export class GeographicStreamlineLayer implements CustomLayerInterface {
     // it is rebuilt every other frame; particles that spawn off screen from a
     // table one frame old are respawned in the next step.
     if (
+      !globe &&
       this.isSpawnTableStale &&
-      (!this.spawnTable || !cameraChanged || !this.wasSpawnTableRebuilt)
+      (!cameraChanged || !this.wasSpawnTableRebuilt)
     ) {
       this.spawnTable = buildSpawnTable(
         map,
-        map.getCanvas().clientWidth,
-        map.getCanvas().clientHeight,
+        this.cssWidth,
+        this.cssHeight,
         this.options.spawnTableSize ?? DEFAULT_SPAWN_TABLE_SIZE,
-        this.countCopies(args)
+        this.countCopies(args),
+        this.spawnTable.data
       )
       this.isSpawnTableStale = false
       this.wasSpawnTableRebuilt = true
@@ -203,7 +225,7 @@ export class GeographicStreamlineLayer implements CustomLayerInterface {
       shaderData: args.shaderData,
       projectionData,
       metresPerPixel: this.metresPerPixel,
-      spawnTable: this.spawnTable as SpawnTable,
+      spawnTable: this.spawnTable,
       worldCopies: this.worldCopies,
       cameraChanged
     })
@@ -221,20 +243,20 @@ export class GeographicStreamlineLayer implements CustomLayerInterface {
   }
 
   /** Returns whether the camera changed since the previous frame. */
-  private updateCamera(
-    matrix: ArrayLike<number>,
-    transition: number
-  ): boolean {
+  private updateCamera(matrix: ArrayLike<number>, transition: number): boolean {
     const previous = this.previousMatrix
     let isSame =
-      previous !== null &&
-      previous.length === matrix.length &&
+      previous?.length === matrix.length &&
       transition === this.previousTransition
     for (let i = 0; isSame && i < matrix.length; i++) {
       isSame = previous![i] === matrix[i]
     }
     if (isSame) return false
-    this.previousMatrix = Float64Array.from(matrix)
+    if (previous?.length !== matrix.length) {
+      this.previousMatrix = Float64Array.from(matrix)
+    } else {
+      previous.set(matrix)
+    }
     this.previousTransition = transition
     return true
   }
@@ -245,9 +267,7 @@ export class GeographicStreamlineLayer implements CustomLayerInterface {
     args: CustomRenderMethodInput,
     width: number
   ): void {
-    const canvas = map.getCanvas()
-    const cssWidth = canvas.clientWidth
-    const cssHeight = canvas.clientHeight
+    const { cssWidth, cssHeight } = this
     const pixelRatio = cssWidth > 0 ? width / cssWidth : 1
 
     // Scale at the view centre, in a way that works in any projection.
@@ -293,14 +313,21 @@ export function buildSpawnTable(
   cssWidth: number,
   cssHeight: number,
   size: number,
-  countCopies: (lng: number, lat: number) => number = () => 1
+  countCopies: (lng: number, lat: number) => number = () => 1,
+  buffer?: Float32Array
 ): SpawnTable {
-  const data = new Float32Array(4 * size * size)
+  // A fresh wrapper signals a revision to setView, even when storage is reused.
+  const length = 4 * size * size
+  const data =
+    buffer?.length === length ? buffer.fill(0) : new Float32Array(length)
+  const point: [number, number] = [0, 0]
   for (let row = 0; row < size; row++) {
     for (let column = 0; column < size; column++) {
       const x = ((column + 0.5) / size) * cssWidth
       const y = ((row + 0.5) / size) * cssHeight
-      const location = map.unproject([x, y])
+      point[0] = x
+      point[1] = y
+      const location = map.unproject(point)
       const back = map.project(location)
       if (Math.hypot(back.x - x, back.y - y) > 1) continue
       if (Math.abs(location.lat) > MAX_MERCATOR_LATITUDE) continue
@@ -308,33 +335,25 @@ export function buildSpawnTable(
       const lon = (location.lng * Math.PI) / 180
       const lat = (location.lat * Math.PI) / 180
       const numCopies = Math.max(countCopies(location.lng, location.lat), 1)
-      data.set(
-        [
-          Math.cos(lat) * Math.cos(lon),
-          Math.cos(lat) * Math.sin(lon),
-          Math.sin(lat),
-          1 / numCopies
-        ],
-        4 * (row * size + column)
-      )
+      const offset = 4 * (row * size + column)
+      const cosLat = Math.cos(lat)
+      data[offset] = cosLat * Math.cos(lon)
+      data[offset + 1] = cosLat * Math.sin(lon)
+      data[offset + 2] = Math.sin(lat)
+      data[offset + 3] = 1 / numCopies
     }
   }
   return { width: size, height: size, data }
 }
 
-/** Applies the Mercator matrix to (x, y, 0, 1); returns clip x, y and w. */
-function projectMercator(
+/** Column-major Mercator matrix applied to (x, y, 0, 1). */
+function clipComponent(
   matrix: ArrayLike<number>,
+  row: number,
   x: number,
   y: number
-): [number, number, number] {
-  // Column-major 4 × 4 matrix.
-  const m = (row: number, column: number) => matrix[column * 4 + row] as number
-  return [
-    m(0, 0) * x + m(0, 1) * y + m(0, 3),
-    m(1, 0) * x + m(1, 1) * y + m(1, 3),
-    m(3, 0) * x + m(3, 1) * y + m(3, 3)
-  ]
+): number {
+  return matrix[row]! * x + matrix[row + 4]! * y + matrix[row + 12]!
 }
 
 /** Counts the world copies in which a location is on screen (Mercator). */
@@ -350,7 +369,9 @@ export function countCopiesOnScreen(
   const y = 0.5 - Math.log(Math.tan(Math.PI / 4 + phi / 2)) / (2 * Math.PI)
   let count = 0
   for (let copy = min; copy <= max; copy++) {
-    const [clipX, clipY, w] = projectMercator(matrix, x + copy, y)
+    const clipX = clipComponent(matrix, 0, x + copy, y)
+    const clipY = clipComponent(matrix, 1, x + copy, y)
+    const w = clipComponent(matrix, 3, x + copy, y)
     if (w > 0 && Math.abs(clipX) <= w && Math.abs(clipY) <= w) count++
   }
   return count
@@ -364,34 +385,35 @@ export function countCopiesOnScreen(
 export function visibleWorldCopies(
   matrix: ArrayLike<number>
 ): [number, number] {
-  const project = (x: number, y: number) => projectMercator(matrix, x, y)
-
   let min = Infinity
   let max = -Infinity
   for (let copy = -MAX_WORLD_COPY; copy <= MAX_WORLD_COPY; copy++) {
-    const corners = [
-      project(copy, 0),
-      project(copy + 1, 0),
-      project(copy, 1),
-      project(copy + 1, 1)
-    ]
-    // A corner behind the camera makes the screen extent unbounded; count
-    // the copy as visible.
-    let isVisible = corners.some(([, , w]) => w <= 0)
-    if (!isVisible) {
-      const xs = corners.map(([x, , w]) => x / w)
-      const ys = corners.map(([, y, w]) => y / w)
-      // Strict: a copy that only touches the edge of the screen is not drawn.
-      isVisible =
-        Math.min(...xs) < 1 &&
-        Math.max(...xs) > -1 &&
-        Math.min(...ys) < 1 &&
-        Math.max(...ys) > -1
-    }
-    if (isVisible) {
+    if (isCopyVisible(matrix, copy)) {
       min = Math.min(min, copy)
       max = Math.max(max, copy)
     }
   }
   return min <= max ? [min, max] : [0, 0]
+}
+
+function isCopyVisible(matrix: ArrayLike<number>, copy: number): boolean {
+  let minX = Infinity
+  let maxX = -Infinity
+  let minY = Infinity
+  let maxY = -Infinity
+  for (let corner = 0; corner < 4; corner++) {
+    const x = copy + (corner % 2)
+    const y = Math.floor(corner / 2)
+    const w = clipComponent(matrix, 3, x, y)
+    // A corner behind the camera makes the screen extent unbounded.
+    if (w <= 0) return true
+    const screenX = clipComponent(matrix, 0, x, y) / w
+    const screenY = clipComponent(matrix, 1, x, y) / w
+    minX = Math.min(minX, screenX)
+    maxX = Math.max(maxX, screenX)
+    minY = Math.min(minY, screenY)
+    maxY = Math.max(maxY, screenY)
+  }
+  // Exclude copies that only touch the screen edge.
+  return minX < 1 && maxX > -1 && minY < 1 && maxY > -1
 }

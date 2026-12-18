@@ -148,6 +148,7 @@ export class GeographicStreamlineVisualiser {
   private spawnTableTexture: WebGLTexture | null = null
   private spawnPyramid: SpawnPyramid | null = null
   private isSpawnPyramidStale = true
+  private globeRefreshDeferred = false
   private perimeterTree: PerimeterTree | null = null
   private isInflowTreeStale = true
   private isViewportTreeStale = true
@@ -541,13 +542,15 @@ export class GeographicStreamlineVisualiser {
 
   /** Sets the per-frame input; call it before every {@link renderFrame}. */
   setView(view: GeographicView): void {
-    if (
-      view.cameraChanged &&
-      (view.projectionData.projectionTransition > 0.999 ||
-        (this.view?.projectionData.projectionTransition ?? 0) > 0.999)
-    ) {
+    const globe = view.projectionData.projectionTransition > 0.999
+    const wasGlobe = (this.view?.projectionData.projectionTransition ?? 0) > 0.999
+    // Match the table's alternate-frame cadence during rotation. Flush a
+    // deferred refresh immediately on settling or switching projection.
+    if (globe !== wasGlobe || this.globeRefreshDeferred) {
       this.isSpawnPyramidStale = true
     }
+    this.globeRefreshDeferred = globe && view.cameraChanged &&
+      !this.isSpawnPyramidStale && view.spawnTable === this.spawnTable
     const viewChanged =
       view.cameraChanged ||
       view.spawnTable !== this.spawnTable ||
