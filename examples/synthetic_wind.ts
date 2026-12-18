@@ -4,7 +4,7 @@ import { Colormap, RegularVelocityChunk, type RegularGrid } from '@/index'
  * Generates a synthetic global wind field with mid-latitude zonal jets,
  * tropical trade winds, and several vortices on a 0.5° wrapping grid.
  */
-export function createSyntheticWind(): RegularVelocityChunk {
+export function createSyntheticWind(regional = false): RegularVelocityChunk {
   const spacing = 0.5
   const grid: RegularGrid = {
     crs: 'EPSG:4326',
@@ -14,6 +14,16 @@ export function createSyntheticWind(): RegularVelocityChunk {
     y0: 90,
     dx: spacing,
     dy: -spacing
+  }
+
+  if (regional) {
+    // Crop to 40°W–60°E and 10°S–65°N, keeping the global grid spacing.
+    Object.assign(grid, {
+      nx: 100 / spacing,
+      ny: 75 / spacing,
+      x0: -40 + spacing / 2,
+      y0: 65 - spacing / 2
+    })
   }
 
   // Centre longitude and latitude in degrees, peak speed in m/s (positive is

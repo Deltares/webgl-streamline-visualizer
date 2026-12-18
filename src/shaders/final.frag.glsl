@@ -36,7 +36,19 @@ float get_speed(vec2 pos) {
     return length(velocity);
 }
 
+#include boundary_overlay;
+
 void main() {
+    if (u_boundary_overlay) {
+        vec2 uv = v_tex_coord;
+        int side = boundary_side(uv,false);
+        if (side >= 0) {
+            vec2 edge = edge_point(side,side < 2 ? uv.y : uv.x);
+            vec4 raw = texture(u_velocity_texture,vec2(edge.x,1.0-edge.y));
+            color = boundary_color(side,is_missing_velocity(raw) ? vec2(0.0) : raw.rg*u_scale+u_offset);
+            return;
+        }
+    }
     lowp vec4 particle_color;
     if (u_style == 2 || u_style == 4) {
         // Interpolate the particle texture at this point.

@@ -16,7 +16,15 @@ const map = new Map({
   center: [10, 30],
   zoom: 1.5
 })
+// Keep the options in sync if the basemap takes a while to load.
+const controls = document.querySelectorAll<HTMLInputElement>('.controls input')
+controls.forEach(input => {
+  input.disabled = true
+})
 await map.once('load')
+controls.forEach(input => {
+  input.disabled = false
+})
 map.setProjection({ type: 'globe' })
 
 const layer = new GeographicStreamlineLayer('wind', {
@@ -24,6 +32,8 @@ const layer = new GeographicStreamlineLayer('wind', {
   colormap: createWindColormap(),
   visualiserOptions: {
     style: StreamlineStyle.LightParticlesOnMagnitude,
+    horizonBuffer: true,
+    viewportBuffer: true,
     particleSize: 3,
     speedFactor: 0.015,
     fadeAmountPerSecond: 3,
@@ -61,10 +71,24 @@ styleSelect.addEventListener('change', () => {
   })
 })
 
-for (const key of ['adaptiveDensity', 'densityHeatmap'] as const) {
+const regional = document.getElementById('regional') as HTMLInputElement
+regional.addEventListener('change', () =>
+  layer.setVelocityField(createSyntheticWind(regional.checked), true)
+)
+
+for (const key of [
+  'viewportBuffer',
+  'horizonBuffer',
+  'adaptiveDensity',
+  'densityHeatmap',
+  'inflowSeeding',
+  'boundaryOverlay'
+] as const) {
   const input = document.getElementById(key) as HTMLInputElement
   input.addEventListener('change', () => {
     void layer.setVisualiserOptions({ [key]: input.checked })
+    if (key === 'boundaryOverlay')
+      document.getElementById('boundaryLegend')!.hidden = !input.checked
     if (key === 'densityHeatmap')
       document.getElementById('densityLegend')!.hidden = !input.checked
   })

@@ -112,6 +112,8 @@ export class VisualiserOptionsControl extends HTMLElement {
     this.container.appendChild(styleSelect)
     this.container.appendChild(numParticlesControl)
     for (const [key, label] of [
+      ['inflowSeeding', 'Inflow seeding'],
+      ['boundaryOverlay', 'Boundary overlay'],
       ['adaptiveDensity', 'Adaptive density'],
       ['densityHeatmap', 'Density heatmap']
     ] as const) {
@@ -378,6 +380,10 @@ export class VisualiserOptionsControl extends HTMLElement {
       | 'particleColor'
       | 'spriteUrl'
       | 'trailParticleOptions'
+      | 'viewportBuffer'
+      | 'horizonBuffer'
+      | 'inflowSeeding'
+      | 'boundaryOverlay'
       | 'adaptiveDensity'
       | 'densityHeatmap'
     >,

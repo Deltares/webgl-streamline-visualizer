@@ -184,7 +184,7 @@ export class ParticlePropagator {
     this.outputBuffers?.resetAges(initialAges)
   }
 
-  update(dt: number, density?: WebGLTexture): void {
+  update(dt: number, density?: WebGLTexture, inflowSeeding = false): void {
     const gl = this.program.gl
     this.program.use()
 
@@ -217,6 +217,10 @@ export class ParticlePropagator {
       1
     )
     bindTexture(this.program, 'u_velocity_texture', 0, this.velocityTexture)
+    gl.uniform1i(
+      this.program.getUniformLocation('u_inflow_seeding'),
+      inflowSeeding ? 1 : 0
+    )
     bindDensity(this.program, density)
     this.bindUniforms(dt)
 

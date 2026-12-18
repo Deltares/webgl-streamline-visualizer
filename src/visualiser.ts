@@ -38,6 +38,12 @@ export {
 } from './utils/particle-texture'
 
 export interface StreamlineVisualiserOptions {
+  /** Simulate incoming flow up to five degrees behind the globe horizon. */
+  horizonBuffer?: boolean
+  /** Seed geographic particles upstream of screen edges where data continues. */
+  viewportBuffer?: boolean
+  inflowSeeding?: boolean
+  boundaryOverlay?: boolean
   adaptiveDensity?: boolean
   densityHeatmap?: boolean
   style: StreamlineStyle
@@ -197,6 +203,7 @@ export class StreamlineVisualiser {
       this._options.particleOverlayOpacity
     )
 
+    this.finalRenderer.boundaryOverlay = !!this._options.boundaryOverlay
     this.finalRenderer.particleColor = parseCssColor(
       this._options.particleColor ?? 'black'
     )
@@ -410,6 +417,7 @@ export class StreamlineVisualiser {
     this.finalRenderer.style = this._options.style
     this.finalRenderer.particleOverlayOpacity =
       this._options.particleOverlayOpacity ?? 1.0
+    this.finalRenderer.boundaryOverlay = !!this._options.boundaryOverlay
     this.finalRenderer.particleColor = parseCssColor(
       this._options.particleColor ?? 'black'
     )
@@ -462,7 +470,8 @@ export class StreamlineVisualiser {
       // Update the particle positions into an output buffer.
       this.particlePropagator.update(
         dtSub,
-        this._options.adaptiveDensity ? this.density.texture : undefined
+        this._options.adaptiveDensity ? this.density.texture : undefined,
+        this._options.inflowSeeding
       )
 
       // Use the updated particle position to render sprites at those locations.

@@ -382,3 +382,34 @@ test('planar density heatmap and correction can be toggled independently', async
   }
   v.destruct()
 })
+
+test('planar inflow recycles exiting particles on the opposite edge without resetting ages', async () => {
+  const gl = createWebGl2Context()
+  const [v] = await createVisualiser(gl)
+  const raw = new Uint8Array(16 * 16 * 4).fill(255)
+  for (let i = 0; i < 256; i++) raw[4 * i + 1] = 0
+  v.setVelocityImage(new VelocityImage(raw, 16, 16, 0, 0, 1, 1), true)
+  await v.updateOptions({ inflowSeeding: true, boundaryOverlay: true })
+  v.start()
+  const p = (
+    v as unknown as {
+      particlePropagator: import('@/render/propagator').ParticlePropagator
+    }
+  ).particlePropagator
+  const data = new Float32Array(64 * 4)
+  for (let i = 0; i < 64; i++) data.set([0.999, i / 64, 0.1, 0], 4 * i)
+  p.buffers.initialise(data, new Float32Array(64).fill(1))
+  v.renderFrame(0.02)
+  gl.bindBuffer(gl.ARRAY_BUFFER, p.buffers.data)
+  gl.getBufferSubData(gl.ARRAY_BUFFER, 0, data)
+  const ages = new Float32Array(64)
+  gl.bindBuffer(gl.ARRAY_BUFFER, p.buffers.age)
+  gl.getBufferSubData(gl.ARRAY_BUFFER, 0, ages)
+  for (let i = 0; i < 64; i++) {
+    expect(data[4 * i]!).toBeLessThan(-0.997)
+    expect(data[4 * i]!).toBeGreaterThanOrEqual(-1)
+    expect(ages[i]).toBeCloseTo(1.02)
+  }
+  expect(gl.getError()).toBe(gl.NO_ERROR)
+  v.destruct()
+})

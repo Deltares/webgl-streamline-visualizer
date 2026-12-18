@@ -2309,6 +2309,238 @@ test('globe spawns reach the visible limb even when the coarse table misses it',
     }
   }
   expect(Math.min(...sectors)).toBeGreaterThan(15)
+
+  // A new cohort should include hidden incoming particles, all within 5°
+  // of the limb. Put one just behind the western horizon and track it.
+  await v.updateOptions({ horizonBuffer: true, adaptiveDensity: false })
+  const ages = new Float32Array(n).fill(10)
+  const west = -Math.acos(1 / 3)
+  data.set([west - 0.001, 0, 1, 0], 0)
+  ages[0] = 0.5
+  writeParticles(v, data, ages)
+  v.renderFrame(1 / 60)
+  const cohort = readParticles(gl, v, n)
+  expect(cohort.data[0]!).toBeGreaterThan(west)
+  expect(cohort.ages[0]).toBeCloseTo(0.5 + 1 / 60)
+  let hidden = 0
+  for (let i = 1; i < n; i++) {
+    const lon = cohort.data[4 * i]!
+    const lat = cohort.data[4 * i + 1]!
+    const depth = Math.acos(Math.cos(lon) * Math.cos(lat)) + west
+    if (depth < 0.0001) continue
+    expect(depth).toBeLessThan((5 * Math.PI) / 180 + 0.0001)
+    expect(lon).toBeLessThan(0)
+    hidden++
+  }
+  expect(hidden).toBeGreaterThan(5)
+  expect(gl.getError()).toBe(gl.NO_ERROR)
+  v.destruct()
+})
+
+test('regional exits enter the wet upstream strip with their existing ages and labelled edges', async () => {
+  const gl = createContext()
+  const n = 128
+  const v = await createVisualiser(
+    gl,
+    n,
+    createOptions({ inflowSeeding: true, boundaryOverlay: true, maxAge: 5 }),
+    createColormap()
+  )
+  const grid: RegularGrid = {
+    crs: 'EPSG:4326',
+    nx: 18,
+    ny: 10,
+    x0: -85,
+    y0: 40.5,
+    dx: 10,
+    dy: -9
+  }
+  const u = new Float32Array(180).fill(10)
+  // The northern half of the western edge is missing.
+  for (let i = 0; i < 5; i++) u[i * 18] = NaN
+  v.setVelocityField(
+    RegularVelocityChunk.fromComponents(grid, u, new Float32Array(180)),
+    true
+  )
+  v.setView(worldView(5000))
+  v.start()
+  const data = new Float32Array(4 * n)
+  for (let i = 0; i < n; i++) data.set([Math.PI / 2 - 0.00001, 0, 1, 0], 4 * i)
+  writeParticles(v, data, new Float32Array(n).fill(1))
+  propagate(v, 0.02, 1)
+  const after = readParticles(gl, v, n)
+  for (let i = 0; i < n; i++) {
+    expect(after.data[4 * i]!).toBeGreaterThanOrEqual(-Math.PI / 2 - 1e-6)
+    expect(after.data[4 * i]!).toBeLessThan(-Math.PI / 2 + 0.003)
+    expect(after.data[4 * i + 1]!).toBeLessThan(0)
+    expect(after.data[4 * i + 2]!).toBeGreaterThan(0)
+    expect(after.ages[i]).toBeCloseTo(1.02)
+  }
+  v.renderFrame(1 / 60)
+  const rgb = (x: number, y: number) => {
+    const pixel = new Uint8Array(4)
+    gl.readPixels(x, y, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, pixel)
+    return Array.from(pixel.slice(0, 3))
+  }
+  expect(rgb(65, 115)).toEqual([0, 224, 89])
+  expect(rgb(190, 115)).toEqual([255, 31, 31])
+  expect(rgb(65, 141)).toEqual([140, 140, 140])
+  expect(gl.getError()).toBe(gl.NO_ERROR)
+  v.destruct()
+})
+
+test('inflow seeding leaves a wrapping grid continuous at the antimeridian', async () => {
+  const gl = createContext()
+  const v = await createVisualiser(
+    gl,
+    1,
+    createOptions({ inflowSeeding: true, boundaryOverlay: true }),
+    createColormap()
+  )
+  v.setVelocityField(
+    globalField(() => [10, 0]),
+    true
+  )
+  v.setView(worldView(5000))
+  v.start()
+  writeParticles(
+    v,
+    new Float32Array([Math.PI - 0.0001, 0, 1, 0]),
+    new Float32Array([0.5])
+  )
+  propagate(v, 0.02, 1)
+  const { data, ages } = readParticles(gl, v, 1)
+  expect(data[0]).toBeCloseTo(
+    -Math.PI - 0.0001 + (0.02 * 5000 * HEIGHT) / 2 / EARTH_RADIUS,
+    5
+  )
+  expect(data[1]).toBeCloseTo(0)
+  expect(ages[0]).toBeCloseTo(0.52)
+  expect(gl.getError()).toBe(gl.NO_ERROR)
+  v.destruct()
+})
+
+test('regional coverage refines the density grid and suppresses a crowded inlet', async () => {
+  const gl = createContext()
+  const n = 1920
+  const v = await createVisualiser(
+    gl,
+    n,
+    createOptions({ adaptiveDensity: true, inflowSeeding: true, maxAge: 5 }),
+    createColormap()
+  )
+  const grid: RegularGrid = {
+    crs: 'EPSG:4326',
+    nx: 18,
+    ny: 10,
+    x0: -85,
+    y0: 40.5,
+    dx: 10,
+    dy: -9
+  }
+  v.setVelocityField(
+    RegularVelocityChunk.fromComponents(
+      grid,
+      new Float32Array(180).fill(10),
+      new Float32Array(180)
+    ),
+    true
+  )
+  v.setView(worldView(5000))
+  v.start()
+  const particles = new Float32Array(4 * n)
+  const ages = new Float32Array(n).fill(1)
+  const density = (v as unknown as { density: { width: number } }).density
+  // Keep the entire west edge crowded while the asynchronous area sum arrives.
+  for (let i = 0; i < n; i++)
+    particles.set(
+      [-Math.PI / 2 + 0.001, ((i / n - 0.5) * Math.PI) / 2, 1, 0],
+      4 * i
+    )
+  for (let frame = 0; frame < 30; frame++) {
+    writeParticles(v, particles, ages)
+    v.renderFrame(0.04)
+    // Drain queued shader compilation on software WebGL before polling.
+    if (frame === 0) readParticles(gl, v, n)
+    if (density.width > 8) break
+    await new Promise(resolve => requestAnimationFrame(resolve))
+  }
+  // 50% of world width by ~28% of world Mercator height.
+  expect(density.width).toBeGreaterThanOrEqual(19)
+  expect(density.width).toBeLessThanOrEqual(24)
+  for (let i = 0; i < n; i++) particles[4 * i] = Math.PI / 2 - 0.00001
+  writeParticles(v, particles, ages)
+  propagate(v, 0.02, 1)
+  const { data } = readParticles(gl, v, n)
+  let strip = 0
+  for (let i = 0; i < n; i++) if (data[4 * i]! < -Math.PI / 2 + 0.004) strip++
+  expect(strip / n).toBeLessThan(0.2)
+  expect(gl.getError()).toBe(gl.NO_ERROR)
+  v.destruct()
+})
+
+test('viewport exits seed upstream only where velocity data extends past the screen', async () => {
+  const gl = createContext()
+  const n = 128
+  const v = await createVisualiser(
+    gl,
+    n,
+    createOptions({ viewportBuffer: true, inflowSeeding: true }),
+    createColormap()
+  )
+  // Crop the projected world to longitudes -90..90 degrees.
+  const matrix = [...worldMatrix]
+  matrix[0] = 4
+  matrix[12] = -2
+  v.setVelocityField(
+    globalField(() => [10, 0]),
+    true
+  )
+  v.setView({
+    ...worldView(5000),
+    spawnTable: worldSpawnTable(32, 0.25, 0.75),
+    projectionData: { ...worldProjection, mainMatrix: matrix }
+  })
+  v.start()
+  const data = new Float32Array(4 * n)
+  const ages = new Float32Array(n).fill(0.5)
+  for (let i = 0; i < n; i++) data.set([Math.PI / 2 - 0.00001, 0, 1, 0], 4 * i)
+  writeParticles(v, data, ages)
+  propagate(v, 0.02, 1)
+  const hidden = readParticles(gl, v, n)
+  propagate(v, 0.02, 10)
+  const entered = readParticles(gl, v, n)
+  for (let i = 0; i < n; i++) {
+    expect(hidden.data[4 * i]!).toBeLessThan(-Math.PI / 2)
+    expect(hidden.data[4 * i]!).toBeGreaterThan(-Math.PI * 0.551)
+    expect(entered.data[4 * i]!).toBeGreaterThan(-Math.PI / 2)
+    expect(entered.ages[i]).toBeCloseTo(0.72)
+  }
+  // With the data and screen edges coincident, use ordinary box injection.
+  const grid: RegularGrid = {
+    crs: 'EPSG:4326',
+    nx: 18,
+    ny: 10,
+    x0: -85,
+    y0: 40.5,
+    dx: 10,
+    dy: -9
+  }
+  v.setVelocityField(
+    RegularVelocityChunk.fromComponents(
+      grid,
+      new Float32Array(180).fill(10),
+      new Float32Array(180)
+    ),
+    true
+  )
+  writeParticles(v, data, ages)
+  propagate(v, 0.02, 1)
+  const inside = readParticles(gl, v, n)
+  for (let i = 0; i < n; i++) {
+    expect(inside.data[4 * i]!).toBeGreaterThanOrEqual(-Math.PI / 2 - 1e-6)
+    expect(inside.data[4 * i]!).toBeLessThan(-Math.PI / 2 + 0.003)
+  }
   expect(gl.getError()).toBe(gl.NO_ERROR)
   v.destruct()
 })

@@ -61,6 +61,7 @@ vec2 get_clip_space_velocity(vec2 pos) {
     // Compute velocity in physical coordinates.
     vec2 velocity = velocity_raw.rg * u_scale_in + u_offset_in;
 
+    if (all(equal(velocity,vec2(0.0)))) return vec2(0.0);
     if (u_speed_exponent == 0.0) {
         // For a speed exponent of exactly 0, only use the velocity direction
         // and ignore its magnitude.
@@ -82,6 +83,25 @@ vec2 get_clip_space_velocity(vec2 pos) {
 
     return velocity;
 }
+
+#include particle_random;
+
+float inflow_candidate(int side, vec2 uv, vec2 normal, float fraction, out vec2 endpoint) {
+    vec2 edge = 2.0*uv-1.0;
+    vec2 v = get_clip_space_velocity(edge);
+    float flux = dot(v,normal);
+    if (flux <= 0.0) return 0.0;
+    endpoint = edge + v*(fraction*u_dt);
+    if (any(greaterThan(abs(endpoint),vec2(1.0))) ||
+        all(equal(get_clip_space_velocity(endpoint),vec2(0.0)))) return 0.0;
+    return flux;
+}
+
+float inflow_density_error(vec2 p) {
+    return density_error(u_density,0.5 + p*vec2(0.5,-0.5));
+}
+
+#include inflow;
 
 void main() {
     vec2 pos = a_particle_data.xy;
@@ -110,6 +130,10 @@ void main() {
     } else {
         new_position = pos + velocity * u_dt;
         new_age = a_particle_age + u_dt;
+        if (u_inflow_seeding && any(greaterThan(abs(new_position),vec2(1.0)))) {
+            uint state = hash(uint(gl_VertexID) ^ floatBitsToUint(pos.x) ^ hash(floatBitsToUint(pos.y)));
+            if (!seed_inflow(state,new_position)) new_position = random_position();
+        }
     }
 
     vec2 new_velocity = get_clip_space_velocity(new_position);

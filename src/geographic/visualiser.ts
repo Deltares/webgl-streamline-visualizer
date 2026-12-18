@@ -618,6 +618,18 @@ export class GeographicStreamlineVisualiser {
 
     bindTexture(program, 'u_velocity_values', 0, this.velocityTexture)
     bindTexture(program, 'u_spawn_table', 1, this.spawnTableTexture)
+    gl.uniform1i(
+      program.getUniformLocation('u_inflow_seeding'),
+      this._options.inflowSeeding ? 1 : 0
+    )
+    gl.uniform1i(
+      program.getUniformLocation('u_viewport_buffer'),
+      this._options.viewportBuffer ? 1 : 0
+    )
+    gl.uniform1i(
+      program.getUniformLocation('u_horizon_buffer'),
+      this._options.horizonBuffer ? 1 : 0
+    )
     setSpawnProjection(program, view.projectionData)
     bindTexture(program, 'u_spawn_pyramid', 2, spawnPyramid.texture)
     bindDensity(
@@ -765,7 +777,7 @@ export class GeographicStreamlineVisualiser {
     const view = this.view
     if (!view) return
 
-    if (view.cameraChanged) {
+    if (view.cameraChanged || this._options.boundaryOverlay) {
       this.invalidateMagnitudeCache()
       this.drawCompositeDirect(programs)
       return
@@ -812,6 +824,10 @@ export class GeographicStreamlineVisualiser {
     this.fieldMeta.setUniforms(program, 'u_velocity_grid')
     setProjectionUniforms(program, view.projectionData)
 
+    gl.uniform1i(
+      program.getUniformLocation('u_boundary_overlay'),
+      this._options.boundaryOverlay ? 1 : 0
+    )
     gl.uniform1i(program.getUniformLocation('u_style'), this._options.style)
     const opacity = program.findUniformLocation('u_particle_opacity')
     if (opacity) {

@@ -47,19 +47,7 @@ out float v_new_particle_age;
 const int MAX_SPAWN_ATTEMPTS = 8;
 const float SPAWN_WEIGHT_SCALE = 120.0;
 
-uint hash(uint x) {
-    x ^= x >> 16u;
-    x *= 0x7feb352du;
-    x ^= x >> 15u;
-    x *= 0x846ca68bu;
-    x ^= x >> 16u;
-    return x;
-}
-
-float random_float(inout uint state) {
-    state += 0x9e3779b9u;
-    return float(hash(state) >> 8u) / 16777216.0;
-}
+#include particle_random;
 
 // Picks a wet, visible screen position by descending the GPU importance
 // pyramid, then maps it to the sphere through the geometric spawn table and
@@ -166,12 +154,80 @@ bool is_visible(vec2 position) {
     return false;
 }
 
+#include grid_box;
+
+bool outside_box(vec2 p) {
+    // Row zero may be either north or south. Test the original half-open
+    // cell range, matching the nearest-cell rule in sample_velocity.
+    vec2 cell = velocity_grid_position(u_velocity_grid,p)+0.5;
+    return (!u_velocity_grid.wraps && cell.x >= float(u_velocity_grid.size.x)) ||
+        cell.y < 0.0 || cell.y >= float(u_velocity_grid.size.y);
+}
+
+// Local screen area per unit sphere area. The globe projection compresses
+// both the edge and the entering strip near the horizon. Differentiate the
+// perspective divide, then project its area vector onto the sphere normal.
+float projected_area_scale(vec2 p) {
+    if (!u_spawn_globe) {
+        float c = cos(p.y);
+        return 1.0/(c*c);
+    }
+    vec3 n = vec3(sin(p.x)*cos(p.y), sin(p.y), cos(p.x)*cos(p.y));
+    vec4 clip = u_spawn_matrix*vec4(n,1.0);
+    if (clip.w <= 0.0) return 0.0;
+    mat4 rows = transpose(u_spawn_matrix);
+    vec3 dx = (rows[0].xyz - (clip.x/clip.w)*rows[3].xyz)/clip.w;
+    vec3 dy = (rows[1].xyz - (clip.y/clip.w)*rows[3].xyz)/clip.w;
+    return abs(dot(cross(dx,dy),n));
+}
+
+float inflow_candidate(int side, vec2 uv, vec2 normal, float fraction, out vec2 endpoint) {
+    if (side < 2 && u_velocity_grid.wraps) return 0.0;
+    vec2 p = box_lonlat(u_velocity_grid,uv);
+    if (abs(p.y) > MAX_MERCATOR_LATITUDE) return 0.0;
+    vec2 v = box_velocity(u_velocity_values,u_velocity_grid,uv);
+    float speed = length(v);
+    if (speed == 0.0) return 0.0;
+    v *= pow(speed,u_speed_exponent)*u_speed_factor/speed;
+    float flux = dot(v,normal);
+    if (flux <= 0.0) return 0.0;
+    endpoint = wrap_longitude(p + lonlat_rate(p,v*u_metres_per_clip_unit)*(fraction*u_dt));
+    if (abs(endpoint.y)>MAX_MERCATOR_LATITUDE || outside_box(endpoint) ||
+        !is_visible(endpoint) || !has_velocity(u_velocity_values,u_velocity_grid,endpoint)) return 0.0;
+    // Arc length per unit edge parameter in radians on the unit sphere.
+    vec2 span = abs(u_velocity_grid.spacing)*vec2(u_velocity_grid.size);
+    if (u_velocity_grid.crs == VELOCITY_CRS_MERCATOR) span *= cos(p.y)/MERCATOR_RADIUS;
+    else span = radians(span)*vec2(cos(p.y),1.0);
+    return flux*(side < 2 ? span.y : span.x)*projected_area_scale(endpoint);
+}
+
+float inflow_density_error(vec2 p) {
+    vec2 mercator = to_mercator(p);
+    float error = 0.0;
+    float copies = 0.0;
+    for (int copy=u_world_copy_min; copy<=u_world_copy_max; ++copy) {
+        vec4 clip = projectTile(mercator+vec2(float(copy),0.0));
+        if (!is_on_screen(clip)) continue;
+        error += density_error(u_density,0.5 + clip.xy/clip.w*vec2(0.5,-0.5));
+        copies += 1.0;
+    }
+    return error/max(copies,1.0);
+}
+
+#include inflow;
+#include horizon;
+#include viewport_buffer;
+
 void main() {
     uint state = hash(uint(gl_VertexID) ^ hash(u_seed));
 
     vec2 position = a_particle_data.xy;
     vec2 velocity = a_particle_data.zw;
 
+    bool buffer_active = u_spawn_globe && u_horizon_buffer;
+    float distance_before = buffer_active ? horizon_distance(position) : 0.0;
+    bool behind = buffer_active && distance_before < 0.0;
+    bool visible = !behind && is_visible(position);
     bool do_spawn;
     float new_age;
     if (a_particle_age > u_max_age) {
@@ -183,7 +239,8 @@ void main() {
         // respawned together do not all die together.
         do_spawn = true;
         new_age = random_float(state) * u_max_age;
-    } else if (!is_visible(position)) {
+    } else if (behind ? distance_before < hidden_limit() :
+               (!visible && !(u_viewport_buffer && approaching_viewport(position,velocity)))) {
         // Off screen or behind the horizon.
         do_spawn = true;
         new_age = 0.0;
@@ -191,8 +248,29 @@ void main() {
         do_spawn = false;
         position = step_midpoint(position, velocity);
         new_age = a_particle_age + u_dt;
+        if (buffer_active && distance_before > 0.0 && distance_before < 0.75*(1.0+u_spawn_plane.w)) {
+            // The projected area of a surface patch shrinks to zero at the
+            // limb. Thin outgoing trajectories in proportion to this loss.
+            float after = horizon_distance(position);
+            if (after < distance_before && random_float(state)*distance_before > max(after,0.0)) {
+                do_spawn = true;
+                new_age = 0.0;
+            }
+        }
+        if (!do_spawn && u_inflow_seeding && outside_box(position)) {
+            do_spawn = !seed_inflow(state,position);
+        } else if (!do_spawn && u_viewport_buffer && visible && !is_visible(position) &&
+                   (!u_spawn_globe || horizon_distance(position)>=0.0) &&
+                   has_velocity(u_velocity_values,u_velocity_grid,position)) {
+            do_spawn = !spawn_upstream(state,position);
+            if (do_spawn) new_age = 0.0;
+        }
     }
 
+    if (do_spawn && buffer_active && velocity != vec2(0.0) && spawn_behind_horizon(state,position)) {
+        do_spawn = false;
+        new_age = 0.0;
+    }
     bool is_placed = do_spawn ? spawn(state, position) : true;
 
     // Particles that could not be placed, or left Web Mercator's latitude
