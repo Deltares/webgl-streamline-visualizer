@@ -1,24 +1,27 @@
 #include boundary;
+#include perimeter_sample;
 uniform bool u_inflow_seeding;
 
-// Stratify perimeter samples across all four sides. Weighted reservoir sampling
-// selects one valid endpoint without a CPU readback or a list of particles.
+// Sample an inflow edge bin from the GPU binary sum tree in O(log N) and place
+// the exiting particle in the corresponding inward entry strip.
 bool seed_inflow(inout uint state, inout vec2 position) {
-    float total = 0.0;
-    // More strata reduce the bias from normalising a small random sample
-    // when the velocity varies sharply along an edge.
-    const int strata = 12;
-    for (int i=0; i<4*strata; ++i) {
-        int side = i%4;
-        float t = (float(i/4) + random_float(state))/float(strata);
-        vec2 endpoint;
-        float weight = inflow_candidate(side,edge_point(side,t),inward_normal(side),
-                                        random_float(state),endpoint);
-        if (weight <= 0.0) continue;
-        total += weight;
-        if (random_float(state)*total < weight) position = endpoint;
+    int side;
+    int bin_in_side;
+    if (!sample_perimeter_bin(state, 0, side, bin_in_side)) return false;
+    vec2 normal = inward_normal(side);
+    bool placed = false;
+    vec2 endpoint;
+    for (int attempt = 0; attempt < 2; ++attempt) {
+        float t = (float(bin_in_side) + (attempt == 0 ? random_float(state) : 0.5)) /
+            float(PERIMETER_BINS_PER_SIDE);
+        float fraction = max(random_float(state), 1e-4);
+        if (inflow_endpoint(side, edge_point(side, t), normal, fraction, endpoint)) {
+            placed = true;
+            break;
+        }
     }
-    if (total <= 0.0) return false;
+    if (!placed) return false;
+    position = endpoint;
     if (!u_adaptive_density) return true;
     // Reject after selection: re-normalising over crowded candidates would
     // otherwise force every exit back into an already saturated inlet.

@@ -1,4 +1,7 @@
 import { DensityGrid } from './render/density'
+import { PerimeterTree } from './render/perimeter-tree'
+import fullscreenVertexShaderSource from './shaders/geo_fullscreen.vert.glsl'
+import planarPerimeterFragmentShaderSource from './shaders/planar_perimeter.frag.glsl'
 import particleVertexShaderSource from './shaders/particle.vert.glsl'
 import renderVertexShaderSource from './shaders/render.vert.glsl'
 import fadeVertexShaderSource from './shaders/fade.vert.glsl'
@@ -75,6 +78,10 @@ export class StreamlineVisualiser {
   private _numParticles: number
   private programRenderParticles: ShaderProgram | null
   private density: DensityGrid | null = null
+  private perimeterTree: PerimeterTree | null = null
+  private perimeterProgram: ShaderProgram | null = null
+  private isPerimeterTreeStale = true
+  private speedCurve: SpeedCurve | null = null
   private _options: StreamlineVisualiserOptions
 
   private fadeRenderer: FadeRenderer | null
@@ -153,27 +160,54 @@ export class StreamlineVisualiser {
   async initialise(colormap: Colormap): Promise<void> {
     this.colorMap = colormap
     const density = new DensityGrid(this.gl)
+    const perimeterTree = new PerimeterTree(this.gl, 1)
+    const perimeterProgram = new ShaderProgram(
+      this.gl,
+      new VertexShader(this.gl, fullscreenVertexShaderSource),
+      new FragmentShader(this.gl, planarPerimeterFragmentShaderSource)
+    )
 
-    const [densityResult, programsResult] = await Promise.allSettled([
+    const [
+      densityResult,
+      perimeterTreeResult,
+      perimeterProgramResult,
+      programsResult
+    ] = await Promise.allSettled([
       density.initialise(),
+      perimeterTree.initialise(),
+      perimeterProgram.link(),
       this.compileShaderPrograms()
     ])
     if (
       densityResult.status === 'rejected' ||
+      perimeterTreeResult.status === 'rejected' ||
+      perimeterProgramResult.status === 'rejected' ||
       programsResult.status === 'rejected'
     ) {
       density.destruct()
+      perimeterTree.destruct()
+      perimeterProgram.destruct()
       if (programsResult.status === 'fulfilled') {
         for (const program of programsResult.value) {
           program.destruct()
         }
       }
-      throw densityResult.status === 'rejected'
-        ? densityResult.reason
-        : (programsResult as PromiseRejectedResult).reason
+      const firstRejected = [
+        densityResult,
+        perimeterTreeResult,
+        perimeterProgramResult,
+        programsResult
+      ].find(
+        (result): result is PromiseRejectedResult =>
+          result.status === 'rejected'
+      )
+      throw firstRejected!.reason
     }
     const programs = programsResult.value
     this.density = density
+    this.perimeterTree = perimeterTree
+    this.perimeterProgram = perimeterProgram
+    this.isPerimeterTreeStale = true
     const [
       programUpdateParticles,
       programRenderParticles,
@@ -193,6 +227,7 @@ export class StreamlineVisualiser {
       colormap,
       this._options
     )
+    this.speedCurve = speedCurve
 
     // Create and the renderers for the different stages of the visualisation.
     this.fadeRenderer = new FadeRenderer(programFade)
@@ -273,8 +308,14 @@ export class StreamlineVisualiser {
   }
 
   destruct(): void {
+    this.gl.useProgram(null)
     this.density?.destruct()
     this.density = null
+    this.perimeterTree?.destruct()
+    this.perimeterTree = null
+    this.perimeterProgram?.destruct()
+    this.perimeterProgram = null
+    this.isPerimeterTreeStale = true
     if (this.fadeRenderer) this.fadeRenderer.destruct()
     if (this.particlePropagator) this.particlePropagator.destruct()
     // The sprite renderer shares its shader program with the particle
@@ -303,6 +344,7 @@ export class StreamlineVisualiser {
 
     this.particlePropagator.setDimensions(width, height)
     this.particleRenderer.setDimensions(width, height)
+    this.isPerimeterTreeStale = true
     if (this.spriteRenderer) {
       this.spriteRenderer.setDimensions(width, height)
     }
@@ -356,7 +398,9 @@ export class StreamlineVisualiser {
       colorMap,
       this._options
     )
+    this.speedCurve = curve
     this.particlePropagator.setSpeedCurve(curve)
+    this.isPerimeterTreeStale = true
   }
 
   setVelocityImage(
@@ -438,7 +482,9 @@ export class StreamlineVisualiser {
       this.colorMap,
       this._options
     )
+    this.speedCurve = curve
     this.particlePropagator.setSpeedCurve(curve)
+    this.isPerimeterTreeStale = true
 
     const growthRate = this._options.growthRate ?? this.DEFAULT_GROWTH_RATE
     this.particleRenderer.particleSize = this._options.particleSize
@@ -488,6 +534,11 @@ export class StreamlineVisualiser {
       this.particlePropagator.resetAges()
     }
 
+    if (this._options.inflowSeeding && this.isPerimeterTreeStale) {
+      this.updatePerimeterTree()
+      this.gl.viewport(0, 0, this.width, this.height)
+    }
+
     // Fade the particle trails once by an amount proportional to the full time
     // step. The fade renderer leaves the trail texture bound, so the particles
     // of all substeps below are rendered on top of it to produce the fading
@@ -506,7 +557,8 @@ export class StreamlineVisualiser {
       this.particlePropagator.update(
         dtSub,
         this._options.adaptiveDensity ? this.density?.texture : undefined,
-        this._options.inflowSeeding
+        this._options.inflowSeeding,
+        this.perimeterTree?.texture
       )
 
       // Use the updated particle position to render sprites at those locations.
@@ -724,6 +776,7 @@ export class StreamlineVisualiser {
     }
     this.density?.reset()
     this.velocityImage = velocityImage
+    this.isPerimeterTreeStale = true
     // Upload the velocity image once and share the texture between the
     // particle propagator and the final renderer.
     this.gl.deleteTexture(this.velocityTexture)
@@ -734,6 +787,54 @@ export class StreamlineVisualiser {
     )
     this.finalRenderer.setVelocityImage(velocityImage, this.velocityTexture)
     this.dtMin = this.computeMinimumTimeStep()
+  }
+
+  private updatePerimeterTree(): void {
+    const perimeterTree = this.perimeterTree
+    const program = this.perimeterProgram
+    const velocityImage = this.velocityImage
+    const velocityTexture = this.velocityTexture
+    const speedCurve = this.speedCurve
+    if (
+      !perimeterTree ||
+      !program ||
+      !velocityImage ||
+      !velocityTexture ||
+      !speedCurve ||
+      this.width <= 0 ||
+      this.height <= 0
+    ) {
+      return
+    }
+    const gl = this.gl
+    perimeterTree.updateRow(0, () => {
+      program.use()
+      bindTexture(program, 'u_velocity_texture', 0, velocityTexture)
+      gl.uniform1f(
+        program.getUniformLocation('u_aspect_ratio'),
+        this.height / this.width
+      )
+      gl.uniform2f(
+        program.getUniformLocation('u_scale_in'),
+        velocityImage.uScale,
+        velocityImage.vScale
+      )
+      gl.uniform2f(
+        program.getUniformLocation('u_offset_in'),
+        velocityImage.uOffset,
+        velocityImage.vOffset
+      )
+      gl.uniform1f(
+        program.getUniformLocation('u_speed_factor'),
+        speedCurve.exponent === 0 ? speedCurve.baseFactor : speedCurve.factor
+      )
+      gl.uniform1f(
+        program.getUniformLocation('u_speed_exponent'),
+        speedCurve.exponent
+      )
+      gl.drawArrays(gl.TRIANGLES, 0, 3)
+    })
+    this.isPerimeterTreeStale = false
   }
 
   private static computeSpeedCurve(

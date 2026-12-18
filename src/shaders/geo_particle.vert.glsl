@@ -168,39 +168,15 @@ bool outside_box(vec2 p) {
         cell.y < 0.0 || cell.y >= float(u_velocity_grid.size.y);
 }
 
-// Local screen area per unit sphere area. The globe projection compresses
-// both the edge and the entering strip near the horizon. Differentiate the
-// perspective divide, then project its area vector onto the sphere normal.
-float projected_area_scale(vec2 p) {
-    if (!u_spawn_globe) {
-        float c = cos(p.y);
-        return 1.0/(c*c);
-    }
-    vec3 n = vec3(sin(p.x)*cos(p.y), sin(p.y), cos(p.x)*cos(p.y));
-    vec4 clip = u_spawn_matrix*vec4(n,1.0);
-    if (clip.w <= 0.0) return 0.0;
-    mat4 rows = transpose(u_spawn_matrix);
-    vec3 dx = (rows[0].xyz - (clip.x/clip.w)*rows[3].xyz)/clip.w;
-    vec3 dy = (rows[1].xyz - (clip.y/clip.w)*rows[3].xyz)/clip.w;
-    return abs(dot(cross(dx,dy),n));
-}
-
-float inflow_candidate(int side, vec2 uv, vec2 normal, float fraction, out vec2 endpoint) {
-    if (side < 2 && u_velocity_grid.wraps) return 0.0;
-    vec2 p = box_lonlat(u_velocity_grid,uv);
-    if (abs(p.y) > MAX_MERCATOR_LATITUDE) return 0.0;
-    vec2 v = apply_speed_curve(box_velocity(u_velocity_values,u_velocity_grid,uv));
-    if (v == vec2(0.0)) return 0.0;
-    float flux = dot(v,normal);
-    if (flux <= 0.0) return 0.0;
-    endpoint = wrap_longitude(p + lonlat_rate(p,v*u_metres_per_clip_unit)*(fraction*u_dt));
-    if (abs(endpoint.y)>MAX_MERCATOR_LATITUDE || outside_box(endpoint) ||
-        !is_visible(endpoint) || !has_velocity(u_velocity_values,u_velocity_grid,endpoint)) return 0.0;
-    // Arc length per unit edge parameter in radians on the unit sphere.
-    vec2 span = abs(u_velocity_grid.spacing)*vec2(u_velocity_grid.size);
-    if (u_velocity_grid.crs == VELOCITY_CRS_MERCATOR) span *= cos(p.y)/MERCATOR_RADIUS;
-    else span = radians(span)*vec2(cos(p.y),1.0);
-    return flux*(side < 2 ? span.y : span.x)*projected_area_scale(endpoint);
+bool inflow_endpoint(int side, vec2 uv, vec2 normal, float fraction, out vec2 endpoint) {
+    if (side < 2 && u_velocity_grid.wraps) return false;
+    vec2 p = box_lonlat(u_velocity_grid, uv);
+    if (abs(p.y) > MAX_MERCATOR_LATITUDE) return false;
+    vec2 v = apply_speed_curve(box_velocity(u_velocity_values, u_velocity_grid, uv));
+    if (v == vec2(0.0) || dot(v, normal) <= 0.0) return false;
+    endpoint = wrap_longitude(p + lonlat_rate(p, v * u_metres_per_clip_unit) * (fraction * u_dt));
+    return abs(endpoint.y) <= MAX_MERCATOR_LATITUDE && !outside_box(endpoint) &&
+        is_visible(endpoint) && has_velocity(u_velocity_values, u_velocity_grid, endpoint);
 }
 
 float inflow_density_error(vec2 p) {

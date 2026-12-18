@@ -2840,3 +2840,246 @@ test('non-square numParticles renders the last active particle and skips trailin
   expect(gl.getError()).toBe(gl.NO_ERROR)
   visualiser.destruct()
 })
+
+test('perimeter tree weights geographic inflow proportionally across sides and captures narrow inlets', async () => {
+  const gl = createContext()
+  const n = 512
+  const v = await createVisualiser(
+    gl,
+    n,
+    createOptions({ inflowSeeding: true, maxAge: 5 }),
+    createColormap(20)
+  )
+  // 32x32 regional grid spanning [-32, +32] deg in lon and lat.
+  const nx = 32
+  const ny = 32
+  const grid: RegularGrid = {
+    crs: 'EPSG:4326',
+    nx,
+    ny,
+    x0: -31,
+    y0: 31,
+    dx: 2,
+    dy: -2
+  }
+  const u = new Float32Array(nx * ny).fill(10)
+  const vy = new Float32Array(nx * ny)
+  // West edge (col 0): dry except a narrow 1-cell inlet at row 16 (lat -2..0 deg) with fast flow u = 40.
+  for (let row = 0; row < ny; row++) {
+    u[row * nx] = row === 16 ? 40 : NaN
+    vy[row * nx] = 0
+  }
+  u[16 * nx + 1] = 40
+  // South edge (row 31): dry except an 8-cell inlet at cols 12..19 (lon -8..+8 deg) with slower flow v = 5.
+  for (let col = 0; col < nx; col++) {
+    if (col >= 12 && col < 20) {
+      u[(ny - 1) * nx + col] = 0
+      vy[(ny - 1) * nx + col] = 5
+      u[(ny - 2) * nx + col] = 0
+      vy[(ny - 2) * nx + col] = 5
+    } else {
+      u[(ny - 1) * nx + col] = NaN
+      vy[(ny - 1) * nx + col] = NaN
+    }
+  }
+  v.setVelocityField(RegularVelocityChunk.fromComponents(grid, u, vy), true)
+  const view = worldView(5000)
+  v.setView(view)
+  v.start()
+
+  const perimeterTree = (
+    v as unknown as {
+      perimeterTree: { updateRow: (row: number, fn: () => void) => void }
+    }
+  ).perimeterTree
+  const updateSpy = vi.spyOn(perimeterTree, 'updateRow')
+
+  // Exit all particles across the east edge.
+  const eastRad = (32 * Math.PI) / 180
+  const westRad = -eastRad
+  const southRad = -eastRad
+  const data = new Float32Array(4 * n)
+  for (let i = 0; i < n; i++) {
+    data.set([eastRad - 1e-5, 0, 1, 0], 4 * i)
+  }
+  writeParticles(v, data, new Float32Array(n).fill(1))
+  propagate(v, 0.02, 1)
+
+  const after = readParticles(gl, v, n)
+  let westInlet = 0
+  let southInlet = 0
+  for (let i = 0; i < n; i++) {
+    const lon = after.data[4 * i]!
+    const lat = after.data[4 * i + 1]!
+    expect(after.ages[i]).toBeCloseTo(1.02)
+    if (
+      lon >= westRad - 1e-5 &&
+      lon < westRad + 0.01 &&
+      lat >= (-2 * Math.PI) / 180 - 1e-4 &&
+      lat <= 1e-4
+    ) {
+      westInlet++
+    } else if (
+      lat >= southRad - 1e-5 &&
+      lat < southRad + 0.01 &&
+      lon >= (-8 * Math.PI) / 180 - 1e-4 &&
+      lon <= (8 * Math.PI) / 180 + 1e-4
+    ) {
+      southInlet++
+    }
+  }
+  expect(westInlet + southInlet).toBe(n)
+  // Integrated flux ratio is ~46% west (narrow, fast) vs ~54% south (broad, slow).
+  expect(westInlet / n).toBeGreaterThan(0.3)
+  expect(westInlet / n).toBeLessThan(0.65)
+  expect(southInlet / n).toBeGreaterThan(0.35)
+  expect(southInlet / n).toBeLessThan(0.7)
+
+  // Stationary frames must reuse the cached perimeter tree without rebuilding.
+  expect(updateSpy).toHaveBeenCalledTimes(1)
+  v.setView(view)
+  v.renderFrame(1 / 60)
+  v.setView(view)
+  v.renderFrame(1 / 60)
+  expect(updateSpy).toHaveBeenCalledTimes(1)
+
+  expect(gl.getError()).toBe(gl.NO_ERROR)
+  v.destruct()
+})
+
+test('geographic visualiser cleans up all WebGL objects including perimeter tree on destruct', async () => {
+  const gl = createContext()
+  const textures: WebGLTexture[] = []
+  const framebuffers: WebGLFramebuffer[] = []
+  const vaos: WebGLVertexArrayObject[] = []
+  const programs: WebGLProgram[] = []
+  const origTex = gl.createTexture.bind(gl)
+  const origFbo = gl.createFramebuffer.bind(gl)
+  const origVao = gl.createVertexArray.bind(gl)
+  const origProg = gl.createProgram.bind(gl)
+  vi.spyOn(gl, 'createTexture').mockImplementation(() => {
+    const t = origTex()
+    if (t) textures.push(t)
+    return t
+  })
+  vi.spyOn(gl, 'createFramebuffer').mockImplementation(() => {
+    const f = origFbo()
+    if (f) framebuffers.push(f)
+    return f
+  })
+  vi.spyOn(gl, 'createVertexArray').mockImplementation(() => {
+    const vao = origVao()
+    if (vao) vaos.push(vao)
+    return vao
+  })
+  vi.spyOn(gl, 'createProgram').mockImplementation(() => {
+    const p = origProg()
+    if (p) programs.push(p)
+    return p
+  })
+
+  const v = await createVisualiser(
+    gl,
+    64,
+    createOptions({ inflowSeeding: true, viewportBuffer: true }),
+    createColormap()
+  )
+  v.setVelocityField(
+    globalField(() => [10, 0]),
+    true
+  )
+  v.setView(worldView(5000))
+  v.start()
+  v.renderFrame(1 / 60)
+  expect(gl.getError()).toBe(gl.NO_ERROR)
+
+  v.destruct()
+  for (const t of textures) expect(gl.isTexture(t)).toBe(false)
+  for (const f of framebuffers) expect(gl.isFramebuffer(f)).toBe(false)
+  for (const vao of vaos) expect(gl.isVertexArray(vao)).toBe(false)
+  for (const p of programs) expect(gl.isProgram(p)).toBe(false)
+  expect(gl.getError()).toBe(gl.NO_ERROR)
+})
+
+test('viewportBuffer perimeter tree row caches stationary frames and invalidates on view, field, size, colormap, and density updates', async () => {
+  const gl = createContext()
+  const v = await createVisualiser(
+    gl,
+    64,
+    createOptions({ viewportBuffer: true, adaptiveDensity: false }),
+    createColormap(20)
+  )
+  const field = globalField(() => [10, 0])
+  v.setVelocityField(field, true)
+  const matrix = [...worldMatrix]
+  matrix[0] = 4
+  matrix[12] = -2
+  const view: GeographicView = {
+    ...worldView(5000),
+    spawnTable: worldSpawnTable(16, 0.25, 0.75),
+    projectionData: { ...worldProjection, mainMatrix: matrix }
+  }
+  v.setView(view)
+  v.start()
+
+  const perimeterTree = (
+    v as unknown as {
+      perimeterTree: { updateRow: (row: number, fn: () => void) => void }
+    }
+  ).perimeterTree
+  const updateSpy = vi.spyOn(perimeterTree, 'updateRow')
+
+  // Initial render builds row 1 once; subsequent stationary frames reuse it.
+  v.renderFrame(1 / 60)
+  expect(updateSpy).toHaveBeenCalledTimes(1)
+  expect(updateSpy).toHaveBeenLastCalledWith(1, expect.any(Function))
+  v.setView(view)
+  v.renderFrame(1 / 60)
+  v.setView(view)
+  v.renderFrame(1 / 60)
+  expect(updateSpy).toHaveBeenCalledTimes(1)
+
+  // Camera move invalidates row 1.
+  v.setView({ ...view, cameraChanged: true })
+  v.renderFrame(1 / 60)
+  expect(updateSpy).toHaveBeenCalledTimes(2)
+  v.setView(view)
+  v.renderFrame(1 / 60)
+  expect(updateSpy).toHaveBeenCalledTimes(2)
+
+  // In-place velocity field update (doResetParticles = false) invalidates row 1.
+  v.setVelocityField(field, false)
+  v.renderFrame(1 / 60)
+  expect(updateSpy).toHaveBeenCalledTimes(3)
+
+  // Resize invalidates row 1.
+  v.setDimensions(WIDTH - 16, HEIGHT - 16)
+  v.renderFrame(1 / 60)
+  expect(updateSpy).toHaveBeenCalledTimes(4)
+
+  // Colormap / speed curve change invalidates row 1.
+  v.setColorMap(createColormap(40))
+  v.renderFrame(1 / 60)
+  expect(updateSpy).toHaveBeenCalledTimes(5)
+
+  // Enabling adaptiveDensity and updating the density grid invalidates row 1.
+  await v.updateOptions({ adaptiveDensity: true })
+  // First frame rebuilds row 1 for option change and runs initial density update
+  // at end of frame, marking row 1 stale for the next frame.
+  v.renderFrame(0.05)
+  expect(updateSpy).toHaveBeenCalledTimes(6)
+  // Next frame rebuilds row 1 to incorporate the fresh density texture; a small
+  // dt (< 1/30 s) skips density update so the following frame stays cached.
+  v.renderFrame(0.01)
+  expect(updateSpy).toHaveBeenCalledTimes(7)
+  v.renderFrame(0.01)
+  expect(updateSpy).toHaveBeenCalledTimes(7)
+  // Advancing past the 30 Hz density cadence updates density and marks row 1 stale.
+  v.renderFrame(0.04)
+  expect(updateSpy).toHaveBeenCalledTimes(7)
+  v.renderFrame(0.01)
+  expect(updateSpy).toHaveBeenCalledTimes(8)
+
+  expect(gl.getError()).toBe(gl.NO_ERROR)
+  v.destruct()
+})

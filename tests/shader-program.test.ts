@@ -29,11 +29,13 @@ function mockParallelShaderCompile(
 ) {
   const originalGetProgramParameter = gl.getProgramParameter.bind(gl)
 
-  const getExtension = gl as WebGL2RenderingContext & {
-    getExtension(name: string): unknown
+  type ExtensionContext = {
+    getExtension: (name: string) => unknown
   }
 
-  vi.spyOn(getExtension, 'getExtension').mockImplementation(name => {
+  const extensionContext = gl as ExtensionContext
+
+  vi.spyOn(extensionContext, 'getExtension').mockImplementation(name => {
     if (name === 'KHR_parallel_shader_compile') {
       return { COMPLETION_STATUS_KHR }
     }

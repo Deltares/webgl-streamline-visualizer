@@ -1,5 +1,7 @@
 import { countProgram } from '../render/density'
 import particleVertexBody from '../shaders/geo_particle.vert.glsl'
+import perimeterVertexBody from '../shaders/geo_perimeter.vert.glsl'
+import perimeterFragmentSource from '../shaders/geo_perimeter.frag.glsl'
 import renderVertexBody from '../shaders/geo_render.vert.glsl'
 import finalVertexBody from '../shaders/geo_final.vert.glsl'
 import placeholderFragmentSource from '../shaders/placeholder.frag.glsl'
@@ -61,7 +63,8 @@ export class GeographicPrograms {
     readonly render: ShaderProgram,
     readonly final: ShaderProgram,
     readonly magnitude: ShaderProgram,
-    readonly count: ShaderProgram
+    readonly count: ShaderProgram,
+    readonly perimeter: ShaderProgram
   ) {}
 
   static async create(
@@ -104,14 +107,26 @@ export class GeographicPrograms {
       gl,
       assembleVertexShader(shaderData, '#define GEOGRAPHIC\n')
     )
-    const programs = [propagate, render, final, magnitude, count]
+    const perimeter = new ShaderProgram(
+      gl,
+      vertex(perimeterVertexBody),
+      new FragmentShader(gl, perimeterFragmentSource)
+    )
+    const programs = [propagate, render, final, magnitude, count, perimeter]
     try {
       await Promise.all(programs.map(program => program.link()))
     } catch (error) {
       programs.forEach(program => program.destruct())
       throw error
     }
-    return new GeographicPrograms(propagate, render, final, magnitude, count)
+    return new GeographicPrograms(
+      propagate,
+      render,
+      final,
+      magnitude,
+      count,
+      perimeter
+    )
   }
 
   destruct(): void {
@@ -120,6 +135,7 @@ export class GeographicPrograms {
     this.final.destruct()
     this.magnitude.destruct()
     this.count.destruct()
+    this.perimeter.destruct()
   }
 }
 
