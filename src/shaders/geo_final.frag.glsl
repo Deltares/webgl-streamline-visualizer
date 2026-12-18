@@ -26,7 +26,8 @@ out vec4 color;
 #include geo_boundary_overlay;
 
 void main() {
-    if (geographic_boundary(color)) return;
+    vec2 lonlat = geographic_position();
+    if (geographic_boundary(lonlat, color)) return;
     vec4 particle_color;
     if (u_style == 2 || u_style == 4) {
         // The trail texture has the size of the drawing buffer.
@@ -35,7 +36,7 @@ void main() {
             discard;
         }
         if (u_style == 4) {
-            if (!has_velocity(u_velocity_values, u_velocity_grid, v_lonlat)) {
+            if (!has_velocity(u_velocity_values, u_velocity_grid, lonlat)) {
                 discard;
             }
             color = composite_style(vec4(0.0), particle_color);
@@ -44,7 +45,7 @@ void main() {
     }
 
     vec2 velocity;
-    if (!sample_velocity(u_velocity_values, u_velocity_grid, v_lonlat, velocity)) {
+    if (!sample_velocity(u_velocity_values, u_velocity_grid, lonlat, velocity)) {
         discard;
     }
     float speed = length(velocity);

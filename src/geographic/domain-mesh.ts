@@ -76,7 +76,7 @@ const EDGE_TOLERANCE = 1e-6
  * that pole with a row of pole vertices, as MapLibre does for its own tiles,
  * so the globe has no hole there.
  */
-export function createDomainMeshData(bounds: MercatorBounds): {
+export function createDomainMeshData(bounds: MercatorBounds, includeFlatQuad = false): {
   vertices: Float32Array
   indices: Uint16Array
 } {
@@ -117,7 +117,7 @@ export function createDomainMeshData(bounds: MercatorBounds): {
   })
 
   const numQuadRows = rows.length - 1
-  const indices = new Uint16Array(6 * numX * numQuadRows)
+  const indices = new Uint16Array(6 * numX * numQuadRows + (includeFlatQuad ? 6 : 0))
   let k = 0
   for (let j = 0; j < numQuadRows; j++) {
     for (let i = 0; i < numX; i++) {
@@ -128,6 +128,13 @@ export function createDomainMeshData(bounds: MercatorBounds): {
       indices.set([a, c, b, b, c, d], k)
       k += 6
     }
+  }
+  if (includeFlatQuad) {
+    // Reuse the four non-polar corners for the flat Mercator draw.
+    const northWest = hasNorthPole ? numColumns : 0
+    const southWest = northWest + numY * numColumns
+    const northEast = northWest + numX
+    indices.set([northWest, southWest, northEast, northEast, southWest, southWest + numX], k)
   }
   return { vertices, indices }
 }

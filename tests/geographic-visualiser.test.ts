@@ -828,7 +828,9 @@ test.each([
   if (!programs) throw new Error('Programs are not ready.')
   geoGl.bindFramebuffer(geoGl.FRAMEBUFFER, null)
   geoGl.viewport(0, 0, WIDTH, HEIGHT)
+  const draw = vi.spyOn(geoGl, 'drawArraysInstanced')
   geoInternals.drawParticles(programs, isSprite)
+  expect(draw).toHaveBeenCalledWith(geoGl.TRIANGLE_STRIP, 0, 4, 1)
   const geoSize = drawnSize(geoGl)
   expect(geoGl.getError()).toBe(geoGl.NO_ERROR)
   geographic.destruct()
@@ -1955,6 +1957,7 @@ test.each([
 
     // Moving camera renders directly with no cache allocation.
     const uncached = renderAndRead(true)
+    expect(drawElementsSpy.mock.calls[0]?.[1]).toBe(6)
     expect(drawElementsSpy).toHaveBeenCalledTimes(1)
     expect(drawArraysSpy).not.toHaveBeenCalled()
     expect(internals.magnitudeTexture).toBeNull()
@@ -3085,7 +3088,9 @@ test('non-square numParticles renders the last active particle and skips trailin
   gl.viewport(0, 0, WIDTH, HEIGHT)
   gl.clearColor(0, 0, 0, 0)
   gl.clear(gl.COLOR_BUFFER_BIT)
+  const draw = vi.spyOn(gl, 'drawArraysInstanced')
   internals.drawParticles(programs, false)
+  expect(draw).toHaveBeenCalledWith(gl.POINTS, 0, 1, numParticles)
 
   const pixels = new Uint8Array(WIDTH * HEIGHT * 4)
   gl.readPixels(0, 0, WIDTH, HEIGHT, gl.RGBA, gl.UNSIGNED_BYTE, pixels)

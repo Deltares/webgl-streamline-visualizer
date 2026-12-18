@@ -19,14 +19,15 @@ out vec4 color;
 #include geo_boundary_overlay;
 
 void main() {
-    if (geographic_boundary(color)) {
+    vec2 lonlat = geographic_position();
+    if (geographic_boundary(lonlat, color)) {
         // RGB colormap samples are opaque and cleared pixels transparent.
         // Mark boundaries with intermediate alpha to keep them above trails.
         color.a = 0.5;
         return;
     }
     vec2 velocity;
-    if (!sample_velocity(u_velocity_values, u_velocity_grid, v_lonlat, velocity)) {
+    if (!sample_velocity(u_velocity_values, u_velocity_grid, lonlat, velocity)) {
         discard;
     }
     float speed = length(velocity);

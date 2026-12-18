@@ -1,4 +1,4 @@
-// Draws particles and sprites in geographic mode, as instanced quads.
+// Draws particles and sprites in geographic mode, as points or instanced quads.
 //
 // This is the body of the shader: it is assembled with `#version 300 es`,
 // MapLibre's vertex shader prelude and its define (see geographic/programs.ts).
@@ -26,7 +26,9 @@ uniform float u_world_offset;
 uniform float u_max_age;
 uniform float u_growth_rate;
 
+uniform bool u_points;
 out vec2 v_tex_coord;
+flat out vec3 v_point;
 
 // Distance ahead used to find the direction of a particle on screen.
 const float HEADING_DISTANCE_PIXELS = 4.0;
@@ -53,11 +55,13 @@ void main() {
     vec2 particle_velocity = particle_data.zw;
 
     v_tex_coord = a_tex_coord;
+    v_point = vec3(0.0);
+    gl_PointSize = 1.0;
 
     if (particle_velocity.x == 0.0 && particle_velocity.y == 0.0) {
         // Dormant particle: give all vertices the same position, so the
         // triangles are degenerate and nothing is drawn.
-        gl_Position = vec4(0.0, 0.0, 0.0, 1.0);
+        gl_Position = vec4(0.0, 0.0, 2.0, 1.0);
         return;
     }
 
@@ -65,6 +69,24 @@ void main() {
     vec2 mercator = to_mercator(particle_position);
     vec4 centre = projectTile(mercator + offset);
 
+    float size = compute_particle_size(particle_age);
+    if (u_points) {
+        if (size <= 0.0 || centre.w <= 0.0) {
+            gl_Position = vec4(0.0, 0.0, 2.0, 1.0);
+            return;
+        }
+        // Keep partially visible points inside the clip volume. Sample with
+        // the original centre so clipping never shifts the particle texture.
+        vec2 ndc = centre.xy / centre.w;
+        if (any(greaterThan(abs(ndc), 1.0 + size / u_viewport_size))) {
+            gl_Position = vec4(0.0, 0.0, 2.0, 1.0);
+            return;
+        }
+        v_point = vec3((ndc + 1.0) * 0.5 * u_viewport_size, size);
+        gl_Position = vec4(clamp(ndc, -1.0, 1.0) * centre.w, centre.zw);
+        gl_PointSize = ceil(size);
+        return;
+    }
     vec2 corner = a_position;
     if (u_do_rotate_particles == 1) {
         // Direction on screen: project a point a few pixels ahead along the
@@ -83,6 +105,6 @@ void main() {
 
     // Extrude the quad in pixels, so particles have the same size everywhere
     // on screen.
-    corner *= compute_particle_size(particle_age);
+    corner *= size;
     gl_Position = centre + vec4(corner * 2.0 / u_viewport_size * centre.w, 0.0, 0.0);
 }

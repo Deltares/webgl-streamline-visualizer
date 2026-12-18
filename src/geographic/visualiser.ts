@@ -14,6 +14,7 @@ import {
   createParticleTexture,
   createSpriteTexture,
   determineDoRotateParticles,
+  TrailParticleShape,
   parseCssColor
 } from '../utils/particle-texture'
 import { FragmentShader, VertexShader } from '../utils/shader'
@@ -127,6 +128,7 @@ export class GeographicStreamlineVisualiser {
   private meshBuffers: WebGLBuffer[] = []
   private meshVertexArray: WebGLVertexArrayObject | null = null
   private meshIndexCount = 0
+  private readonly maxPointSize: number
 
   private trailTexture: WebGLTexture | null = null
   private particleTexture: WebGLTexture | null = null
@@ -167,6 +169,7 @@ export class GeographicStreamlineVisualiser {
     onProgramsReady?: () => void
   ) {
     this.gl = gl
+    this.maxPointSize = gl.getParameter(gl.ALIASED_POINT_SIZE_RANGE)[1]
     this.width = width
     this.height = height
     this._numParticles = numParticles
@@ -926,12 +929,16 @@ export class GeographicStreamlineVisualiser {
       gl.blendFunc(gl.ONE, gl.ONE)
     }
 
+    const diameter = 0.5 * this._options.particleSize * (globalThis.devicePixelRatio ?? 1)
+    const rotate = isSprite || determineDoRotateParticles(this._options)
+    const points = !rotate && diameter <= this.maxPointSize &&
+      this._options.trailParticleOptions?.shape !== TrailParticleShape.Rectangle
     gl.bindVertexArray(this.quadVertexArray)
     if (firstStep) {
       bindParticleTextures(program, texture, this.particleDataTexture, this.particleAgeTexture)
       setProjectionUniforms(program, view.projectionData)
 
-      const scalingFactor = globalThis.devicePixelRatio ?? 1
+      gl.uniform1i(program.getUniformLocation('u_points'), points ? 1 : 0)
       gl.uniform1i(
         program.getUniformLocation('u_width'),
         this.widthParticleDataTexture
@@ -941,7 +948,7 @@ export class GeographicStreamlineVisualiser {
       // particleSize / 2 CSS pixels across.
       gl.uniform1f(
         program.getUniformLocation('u_particle_size'),
-        0.5 * this._options.particleSize * scalingFactor
+        diameter
       )
       gl.uniform2f(
         program.getUniformLocation('u_viewport_size'),
@@ -952,7 +959,7 @@ export class GeographicStreamlineVisualiser {
       if (metresPerPixel) gl.uniform1f(metresPerPixel, view.metresPerPixel)
       gl.uniform1i(
         program.getUniformLocation('u_do_rotate_particles'),
-        isSprite || determineDoRotateParticles(this._options) ? 1 : 0
+        rotate ? 1 : 0
       )
       gl.uniform1f(program.getUniformLocation('u_max_age'), this._options.maxAge)
       gl.uniform1f(
@@ -968,7 +975,8 @@ export class GeographicStreamlineVisualiser {
     const worldOffset = program.getUniformLocation('u_world_offset')
     for (let copy = view.worldCopies[0]; copy <= view.worldCopies[1]; copy++) {
       gl.uniform1f(worldOffset, copy)
-      gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, this._numParticles)
+      if (points) gl.drawArraysInstanced(gl.POINTS, 0, 1, this._numParticles)
+      else gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, this._numParticles)
     }
   }
 
@@ -993,6 +1001,18 @@ export class GeographicStreamlineVisualiser {
     }
 
     this.drawCompositeDirect(programs)
+  }
+
+  private drawDomain(program: ShaderProgram, view: GeographicView): void {
+    const gl = this.gl
+    const flat = view.shaderData.variantName === 'mercator'
+    gl.uniform1i(program.getUniformLocation('u_flat_mercator'), flat ? 1 : 0)
+    const offset = flat ? this.meshIndexCount * Uint16Array.BYTES_PER_ELEMENT : 0
+    const worldOffset = program.getUniformLocation('u_world_offset')
+    for (let copy = view.worldCopies[0]; copy <= view.worldCopies[1]; copy++) {
+      gl.uniform1f(worldOffset, copy)
+      gl.drawElements(gl.TRIANGLES, flat ? 6 : this.meshIndexCount, gl.UNSIGNED_SHORT, offset)
+    }
   }
 
   private drawCompositeDirect(programs: GeographicPrograms): void {
@@ -1043,11 +1063,7 @@ export class GeographicStreamlineVisualiser {
       this.colormap.end
     )
 
-    const worldOffset = program.getUniformLocation('u_world_offset')
-    for (let copy = view.worldCopies[0]; copy <= view.worldCopies[1]; copy++) {
-      gl.uniform1f(worldOffset, copy)
-      gl.drawElements(gl.TRIANGLES, this.meshIndexCount, gl.UNSIGNED_SHORT, 0)
-    }
+    this.drawDomain(program, view)
   }
 
   private renderMagnitudeCache(programs: GeographicPrograms): void {
@@ -1103,11 +1119,7 @@ export class GeographicStreamlineVisualiser {
       this.colormap.end
     )
 
-    const worldOffset = program.getUniformLocation('u_world_offset')
-    for (let copy = view.worldCopies[0]; copy <= view.worldCopies[1]; copy++) {
-      gl.uniform1f(worldOffset, copy)
-      gl.drawElements(gl.TRIANGLES, this.meshIndexCount, gl.UNSIGNED_SHORT, 0)
-    }
+    this.drawDomain(program, view)
 
     gl.bindVertexArray(null)
     gl.bindFramebuffer(gl.FRAMEBUFFER, previousFramebuffer)
@@ -1509,7 +1521,7 @@ export class GeographicStreamlineVisualiser {
   private createMesh(bounds: MercatorBounds): void {
     const gl = this.gl
     this.deleteMesh()
-    const { vertices, indices } = createDomainMeshData(bounds)
+    const { vertices, indices } = createDomainMeshData(bounds, true)
 
     const vertexArray = gl.createVertexArray()
     gl.bindVertexArray(vertexArray)
@@ -1527,7 +1539,7 @@ export class GeographicStreamlineVisualiser {
 
     this.meshBuffers = [vertexBuffer, indexBuffer]
     this.meshVertexArray = vertexArray
-    this.meshIndexCount = indices.length
+    this.meshIndexCount = indices.length - 6
   }
 
   private deleteMesh(): void {
