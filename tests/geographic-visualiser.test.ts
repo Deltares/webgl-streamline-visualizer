@@ -1,4 +1,5 @@
 import { expectPendingDensityCleanup, trackResources } from './utils/resources'
+import { createParticleData } from './utils/particles'
 import { expect, test, vi } from 'vite-plus/test'
 import type { CustomRenderMethodInput, Map as MapLibreMap } from 'maplibre-gl'
 import {
@@ -605,8 +606,13 @@ test('respects custom maxDt and Infinity maxDt in GeographicStreamlineVisualiser
   propagateSpy.mockClear()
   fadeSpy.mockClear()
 
+  const dtLocation = internals.programs.get(mercatorShaderData)!.propagate.getUniformLocation('u_dt')
+  const uniforms = vi.spyOn(gl, 'uniform1f')
+  const attributes = vi.spyOn(gl, 'vertexAttribPointer')
   visualiser.renderFrame(0.5)
   expect(propagateSpy).toHaveBeenCalledTimes(25)
+  expect(uniforms.mock.calls.filter(([location]) => location === dtLocation)).toHaveLength(1)
+  expect(attributes).not.toHaveBeenCalled()
   expect(
     propagateSpy.mock.calls.reduce((sum, [, dtSub]) => sum + dtSub, 0)
   ).toBeCloseTo(0.5, 6)
@@ -624,7 +630,12 @@ test('handles zero, negative, and non-finite dt safely in GeographicStreamlineVi
     fadeAmountPerSecond: 1
   })
 
-  // Spawn particles on screen first.
+  // Keep the timing assertion independent of random edge or age respawns.
+  writeParticles(
+    visualiser,
+    createParticleData(numParticles, i => [i / numParticles - 0.5, 0, 10, 0]),
+    new Float32Array(numParticles).fill(1)
+  )
   visualiser.renderFrame(1 / 60)
   const before = readParticles(gl, visualiser, numParticles)
   const live = Array.from({ length: numParticles }, (_, i) => i).filter(

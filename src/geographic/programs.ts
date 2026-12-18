@@ -365,33 +365,40 @@ export class GeographicProgramCache extends ProjectionProgramCache<GeographicPro
   }
 }
 
+const projectionScratch = new Float32Array(16)
+
+function matrix(program: ShaderProgram, name: string, value: ArrayLike<number>) {
+  const gl = program.gl
+  const location = program.findUniformLocation(name)
+  if (location) {
+    projectionScratch.set(value)
+    gl.uniformMatrix4fv(location, false, projectionScratch)
+  }
+}
+function vec4(program: ShaderProgram, name: string, value: ArrayLike<number>) {
+  const gl = program.gl
+  const location = program.findUniformLocation(name)
+  if (location) {
+    gl.uniform4f(
+      location,
+      value[0] as number,
+      value[1] as number,
+      value[2] as number,
+      value[3] as number
+    )
+  }
+}
+
 /** Sets the `u_projection_*` uniforms that the prelude declares. */
 export function setProjectionUniforms(
   program: ShaderProgram,
   data: ProjectionUniformData
 ): void {
   const gl = program.gl
-  const matrix = (name: string, value: ArrayLike<number>) => {
-    const location = program.findUniformLocation(name)
-    if (location) gl.uniformMatrix4fv(location, false, Float32Array.from(value))
-  }
-  const vec4 = (name: string, value: ArrayLike<number>) => {
-    const location = program.findUniformLocation(name)
-    if (location) {
-      gl.uniform4f(
-        location,
-        value[0] as number,
-        value[1] as number,
-        value[2] as number,
-        value[3] as number
-      )
-    }
-  }
-
-  matrix('u_projection_matrix', data.mainMatrix)
-  matrix('u_projection_fallback_matrix', data.fallbackMatrix)
-  vec4('u_projection_tile_mercator_coords', data.tileMercatorCoords)
-  vec4('u_projection_clipping_plane', data.clippingPlane)
+  matrix(program, 'u_projection_matrix', data.mainMatrix)
+  matrix(program, 'u_projection_fallback_matrix', data.fallbackMatrix)
+  vec4(program, 'u_projection_tile_mercator_coords', data.tileMercatorCoords)
+  vec4(program, 'u_projection_clipping_plane', data.clippingPlane)
   const transition = program.findUniformLocation('u_projection_transition')
   if (transition) gl.uniform1f(transition, data.projectionTransition)
 }
