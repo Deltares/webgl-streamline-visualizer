@@ -64,6 +64,16 @@ function target(gl: WebGL2RenderingContext, width: number, height: number) {
   return { texture, fbo }
 }
 
+type RenderTarget = ReturnType<typeof target>
+
+interface DensityTargets {
+  area: RenderTarget
+  rowSums: RenderTarget
+  total: RenderTarget
+  counts: RenderTarget
+  feedback: RenderTarget
+}
+
 /** Four additive byte counters per cell, partitioned by particle id. */
 export class DensityGrid {
   private readonly area: ShaderProgram
@@ -71,16 +81,17 @@ export class DensityGrid {
   private readonly feedback: ShaderProgram
   private readonly heat: ShaderProgram
   readonly planar: ShaderProgram | null
-  private readonly vao: WebGLVertexArrayObject | null
-  private grids: ReturnType<typeof target>[] = []
+  private vao: WebGLVertexArrayObject | null
+  private targets: DensityTargets | null = null
   private width = 0
   private height = 0
   private elapsed = 0
   private fresh = true
   private coverage = 1
   private measureCoverage = true
+  private coverageBuffer: WebGLBuffer | null = null
+  private readonly coverageBytes = new Uint8Array(4)
   private pending: {
-    buffer: WebGLBuffer
     fence: WebGLSync
     cells: number
   } | null = null
@@ -88,12 +99,9 @@ export class DensityGrid {
     private readonly gl: WebGL2RenderingContext,
     geographic = false
   ) {
+    const fullscreenVertex = new VertexShader(gl, fullscreen)
     const pass = (source: string) =>
-      new ShaderProgram(
-        gl,
-        new VertexShader(gl, fullscreen),
-        new FragmentShader(gl, source)
-      )
+      new ShaderProgram(gl, fullscreenVertex, new FragmentShader(gl, source))
     this.area = pass(
       geographic
         ? areaFragment.replace(
@@ -109,72 +117,96 @@ export class DensityGrid {
     this.vao = gl.createVertexArray()
   }
   async initialise() {
-    await Promise.all(
-      [this.area, this.total, this.feedback, this.heat, this.planar].map(
-        p => p?.link() ?? Promise.resolve()
-      )
+    const programs = [
+      this.area,
+      this.total,
+      this.feedback,
+      this.heat,
+      this.planar
+    ]
+    const results = await Promise.allSettled(
+      programs.map(p => p?.link() ?? Promise.resolve())
     )
+    const rejected = results.find(
+      (result): result is PromiseRejectedResult => result.status === 'rejected'
+    )
+    if (rejected) {
+      this.destruct()
+      throw rejected.reason
+    }
   }
   reset() {
     this.cancelMeasurement()
     this.coverage = 1
     this.measureCoverage = true
     this.fresh = true
+    this.elapsed = 0
   }
 
   private cancelMeasurement() {
     if (!this.pending) return
     this.gl.deleteSync(this.pending.fence)
-    this.gl.deleteBuffer(this.pending.buffer)
     this.pending = null
   }
 
   // Read only the packed 1x1 area sum. Never wait for the GPU on the render thread.
   private queueCoverage() {
+    this.cancelMeasurement()
     const gl = this.gl
-    const buffer = gl.createBuffer()
-    if (!buffer) return
-    gl.bindBuffer(gl.PIXEL_PACK_BUFFER, buffer)
-    gl.bufferData(gl.PIXEL_PACK_BUFFER, 4, gl.STREAM_READ)
+    if (!this.coverageBuffer) {
+      const buffer = gl.createBuffer()
+      if (!buffer) return
+      gl.bindBuffer(gl.PIXEL_PACK_BUFFER, buffer)
+      gl.bufferData(gl.PIXEL_PACK_BUFFER, 4, gl.STREAM_READ)
+      this.coverageBuffer = buffer
+    } else {
+      gl.bindBuffer(gl.PIXEL_PACK_BUFFER, this.coverageBuffer)
+    }
     gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, 0)
     gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null)
     const fence = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0)
     gl.flush()
-    if (fence) this.pending = { buffer, fence, cells: this.width * this.height }
-    else gl.deleteBuffer(buffer)
+    if (fence) this.pending = { fence, cells: this.width * this.height }
     this.measureCoverage = false
   }
 
   private pollCoverage() {
-    if (!this.pending) return
+    if (!this.pending || !this.coverageBuffer) return
     const gl = this.gl
-    const { buffer, fence, cells } = this.pending
+    const { fence, cells } = this.pending
     const status = gl.clientWaitSync(fence, 0, 0)
     if (status === gl.TIMEOUT_EXPIRED) return
     if (status !== gl.WAIT_FAILED) {
-      const bytes = new Uint8Array(4)
-      gl.bindBuffer(gl.PIXEL_PACK_BUFFER, buffer)
-      gl.getBufferSubData(gl.PIXEL_PACK_BUFFER, 0, bytes)
+      gl.bindBuffer(gl.PIXEL_PACK_BUFFER, this.coverageBuffer)
+      gl.getBufferSubData(gl.PIXEL_PACK_BUFFER, 0, this.coverageBytes)
       gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null)
-      const sum = bytes[0]! + 256 * bytes[1]! + 65536 * bytes[2]!
+      const sum =
+        this.coverageBytes[0]! +
+        256 * this.coverageBytes[1]! +
+        65536 * this.coverageBytes[2]!
       this.coverage = sum > 0 ? sum / (255 * cells) : 1
     }
     this.cancelMeasurement()
   }
   get texture() {
-    return this.fresh ? undefined : this.grids[3]?.texture
+    return this.fresh ? undefined : this.targets?.feedback.texture
   }
   private release() {
-    for (const grid of this.grids) {
+    if (!this.targets) return
+    for (const grid of Object.values(this.targets)) {
       this.gl.deleteTexture(grid.texture)
       this.gl.deleteFramebuffer(grid.fbo)
     }
-    this.grids = []
+    this.targets = null
   }
   destruct() {
+    this.gl.useProgram(null)
     this.cancelMeasurement()
+    this.gl.deleteBuffer(this.coverageBuffer)
+    this.coverageBuffer = null
     this.release()
     this.gl.deleteVertexArray(this.vao)
+    this.vao = null
     for (const p of [
       this.area,
       this.total,
@@ -212,33 +244,34 @@ export class DensityGrid {
       128,
       Math.max(4, Math.round(Math.sqrt((cells * h) / w)))
     )
-    if (width !== this.width || height !== this.height) {
-      const next: ReturnType<typeof target>[] = []
+    if (width !== this.width || height !== this.height || !this.targets) {
+      const created: RenderTarget[] = []
       try {
-        next.push(
-          target(gl, width, height),
-          target(gl, 1, 1),
-          target(gl, width, height),
-          target(gl, width, height)
-        )
+        const area = target(gl, width, height)
+        created.push(area)
+        const rowSums = target(gl, 1, height)
+        created.push(rowSums)
+        const total = target(gl, 1, 1)
+        created.push(total)
+        const counts = target(gl, width, height)
+        created.push(counts)
+        const feedback = target(gl, width, height)
+        created.push(feedback)
+        this.release()
+        this.width = width
+        this.height = height
+        this.targets = { area, rowSums, total, counts, feedback }
+        this.fresh = true
       } catch (error) {
-        for (const grid of next) {
+        for (const grid of created) {
           gl.deleteTexture(grid.texture)
           gl.deleteFramebuffer(grid.fbo)
         }
         gl.bindFramebuffer(gl.FRAMEBUFFER, previousFramebuffer)
         throw error
       }
-      this.release()
-      this.width = width
-      this.height = height
-      this.grids = next
-      this.fresh = true
     }
-    const area = this.grids[0]!,
-      total = this.grids[1]!,
-      counts = this.grids[2]!,
-      feedback = this.grids[3]!
+    const { area, rowSums, total, counts, feedback } = this.targets
     gl.bindVertexArray(this.vao)
     gl.disable(gl.BLEND)
     gl.disable(gl.DEPTH_TEST)
@@ -254,10 +287,19 @@ export class DensityGrid {
       gl.uniform1i(this.area.getUniformLocation('u_samples'), 8)
       setupArea(this.area)
       gl.drawArrays(gl.TRIANGLES, 0, 3)
+
+      // Parallel 2-pass area reduction: row sums (1 x height) -> total (1 x 1).
+      gl.bindFramebuffer(gl.FRAMEBUFFER, rowSums.fbo)
+      gl.viewport(0, 0, 1, height)
+      this.total.use()
+      gl.uniform1i(this.total.getUniformLocation('u_pass'), 0)
+      bindTexture(this.total, 'u_area', 0, area.texture)
+      gl.drawArrays(gl.TRIANGLES, 0, 3)
+
       gl.bindFramebuffer(gl.FRAMEBUFFER, total.fbo)
       gl.viewport(0, 0, 1, 1)
-      this.total.use()
-      bindTexture(this.total, 'u_area', 0, area.texture)
+      gl.uniform1i(this.total.getUniformLocation('u_pass'), 1)
+      bindTexture(this.total, 'u_area', 0, rowSums.texture)
       gl.drawArrays(gl.TRIANGLES, 0, 3)
       if (this.measureCoverage) this.queueCoverage()
     }
@@ -286,6 +328,12 @@ export class DensityGrid {
     gl.disable(gl.BLEND)
     gl.blendColor(0, 0, 0, 0)
     gl.blendFunc(gl.ONE, gl.ZERO)
+    gl.activeTexture(gl.TEXTURE2)
+    gl.bindTexture(gl.TEXTURE_2D, null)
+    gl.activeTexture(gl.TEXTURE1)
+    gl.bindTexture(gl.TEXTURE_2D, null)
+    gl.activeTexture(gl.TEXTURE0)
+    gl.bindTexture(gl.TEXTURE_2D, null)
     gl.bindVertexArray(null)
     gl.bindFramebuffer(gl.FRAMEBUFFER, previousFramebuffer)
     gl.viewport(0, 0, w, h)

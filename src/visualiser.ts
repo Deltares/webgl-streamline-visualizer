@@ -78,6 +78,9 @@ export class StreamlineVisualiser {
   private _numParticles: number
   private programRenderParticles: ShaderProgram | null
   private density: DensityGrid | null = null
+  private pendingDensity: DensityGrid | null = null
+  private densityInit: Promise<void> | null = null
+  private isDestroyed = false
   private perimeterTree: PerimeterTree | null = null
   private perimeterProgram: ShaderProgram | null = null
   private isPerimeterTreeStale = true
@@ -157,9 +160,13 @@ export class StreamlineVisualiser {
     return this._numParticles
   }
 
+  private get isDensityEnabled(): boolean {
+    return Boolean(this._options.adaptiveDensity || this._options.densityHeatmap)
+  }
+
   async initialise(colormap: Colormap): Promise<void> {
     this.colorMap = colormap
-    const density = new DensityGrid(this.gl)
+    const density = this.isDensityEnabled ? new DensityGrid(this.gl) : null
     const perimeterTree = new PerimeterTree(this.gl, 1)
     const perimeterProgram = new ShaderProgram(
       this.gl,
@@ -173,7 +180,7 @@ export class StreamlineVisualiser {
       perimeterProgramResult,
       programsResult
     ] = await Promise.allSettled([
-      density.initialise(),
+      density ? density.initialise() : Promise.resolve(),
       perimeterTree.initialise(),
       perimeterProgram.link(),
       this.compileShaderPrograms()
@@ -184,7 +191,7 @@ export class StreamlineVisualiser {
       perimeterProgramResult.status === 'rejected' ||
       programsResult.status === 'rejected'
     ) {
-      density.destruct()
+      density?.destruct()
       perimeterTree.destruct()
       perimeterProgram.destruct()
       if (programsResult.status === 'fulfilled') {
@@ -308,9 +315,13 @@ export class StreamlineVisualiser {
   }
 
   destruct(): void {
+    this.isDestroyed = true
     this.gl.useProgram(null)
+    this.pendingDensity?.destruct()
+    this.pendingDensity = null
     this.density?.destruct()
     this.density = null
+    this.densityInit = null
     this.perimeterTree?.destruct()
     this.perimeterTree = null
     this.perimeterProgram?.destruct()
@@ -508,6 +519,40 @@ export class StreamlineVisualiser {
 
     const doRotateParticles = determineDoRotateParticles(this._options)
     this.particleRenderer.setDoRotateParticles(doRotateParticles)
+
+    if (isDensityActive) {
+      await this.ensureDensity()
+    }
+  }
+
+  private async ensureDensity(): Promise<void> {
+    if (this.density || this.isDestroyed) return
+    if (!this.densityInit) {
+      const density = new DensityGrid(this.gl)
+      this.pendingDensity = density
+      const pending = density
+        .initialise()
+        .then(() => {
+          if (this.pendingDensity === density) this.pendingDensity = null
+          if (this.isDestroyed) {
+            density.destruct()
+            return
+          }
+          this.density = density
+        })
+        .catch(error => {
+          if (this.pendingDensity === density) this.pendingDensity = null
+          density.destruct()
+          if (this.isDestroyed) return
+          throw error
+        })
+        .finally(() => {
+          if (this.pendingDensity === density) this.pendingDensity = null
+          if (this.densityInit === pending) this.densityInit = null
+        })
+      this.densityInit = pending
+    }
+    await this.densityInit
   }
 
   renderFrame(dt: number) {

@@ -18,16 +18,13 @@ import {
   initialiseParticles,
   readParticles
 } from './utils/particles'
-import { trackResources } from './utils/resources'
+import { expectPendingDensityCleanup, trackResources } from './utils/resources'
 import {
   createConstantVelocityImage,
   createVelocityImage,
   createVelocityImageFromFunction
 } from './utils/velocity'
-import {
-  createColormap,
-  createVisualiser
-} from './utils/visualiser'
+import { createColormap, createVisualiser } from './utils/visualiser'
 
 test('setDimensions attaches the new trail texture to the framebuffer', async () => {
   const gl = createWebGl2Context()
@@ -91,9 +88,7 @@ test('resetting particles clears the trail texture in place', async () => {
   visualiser.setVelocityImage(createVelocityImage(16, 16), true)
 
   expect(internals.trailTexture).toBe(texture)
-  expect(readTexture(gl, texture, 16, 16)).toEqual(
-    new Uint8Array(16 * 16 * 4)
-  )
+  expect(readTexture(gl, texture, 16, 16)).toEqual(new Uint8Array(16 * 16 * 4))
   expect(gl.getError()).toBe(gl.NO_ERROR)
 })
 
@@ -212,12 +207,8 @@ test('ParticlesOnly and MagnitudeColoredParticles early-out on empty trails and 
   const height = 16
 
   // Left half missing (NaN), right half valid velocity (1, 0).
-  const velocityImage = createVelocityImageFromFunction(
-    width,
-    height,
-    x => x < width / 2
-      ? [Number.NaN, Number.NaN]
-      : [1, 0]
+  const velocityImage = createVelocityImageFromFunction(width, height, x =>
+    x < width / 2 ? [Number.NaN, Number.NaN] : [1, 0]
   )
 
   const { visualiser, internals } = await createVisualiser(gl, {
@@ -234,8 +225,7 @@ test('ParticlesOnly and MagnitudeColoredParticles early-out on empty trails and 
 
   visualiser.start()
 
-  const readRgb = (x: number, y: number) =>
-    readPixel(gl, x, y).slice(0, 3)
+  const readRgb = (x: number, y: number) => readPixel(gl, x, y).slice(0, 3)
 
   const drawOn = (background: [number, number, number, number]) =>
     renderOn(gl, visualiser, width, height, background)
@@ -350,12 +340,7 @@ test('planar inflow recycles exiting particles on the opposite edge without rese
 
   visualiser.start()
 
-  const data = createParticleData(64, i => [
-    0.999,
-    i / 64,
-    0.1,
-    0
-  ])
+  const data = createParticleData(64, i => [0.999, i / 64, 0.1, 0])
 
   initialiseParticles(internals, data, 1)
 
@@ -397,12 +382,7 @@ test('planar inflow fallback resets particle age when no valid inlet exists', as
   await visualiser.updateOptions({ inflowSeeding: true })
   visualiser.start()
 
-  const data = createParticleData(64, i => [
-    0.999,
-    i / 64,
-    0.1,
-    0
-  ])
+  const data = createParticleData(64, i => [0.999, i / 64, 0.1, 0])
 
   initialiseParticles(internals, data, 1)
 
@@ -568,30 +548,18 @@ test('non-square numParticles renders the last active particle and skips trailin
   gl.clearColor(0, 0, 0, 0)
   gl.clear(gl.COLOR_BUFFER_BIT)
 
-  internals.particleRenderer.render(
-    internals.particlePropagator.buffers,
-    {
-      scaleX: 1,
-      scaleY: 1,
-      offsetX: 0,
-      offsetY: 0
-    }
-  )
+  internals.particleRenderer.render(internals.particlePropagator.buffers, {
+    scaleX: 1,
+    scaleY: 1,
+    offsetX: 0,
+    offsetY: 0
+  })
 
   const pixels = new Uint8Array(width * height * 4)
 
-  gl.readPixels(
-    0,
-    0,
-    width,
-    height,
-    gl.RGBA,
-    gl.UNSIGNED_BYTE,
-    pixels
-  )
+  gl.readPixels(0, 0, width, height, gl.RGBA, gl.UNSIGNED_BYTE, pixels)
 
-  const alphaAt = (x: number, y: number) =>
-    pixels[(y * width + x) * 4 + 3]!
+  const alphaAt = (x: number, y: number) => pixels[(y * width + x) * 4 + 3]!
 
   // Last active particle must be rendered.
   expect(alphaAt(16, 32)).toBeGreaterThan(0)
@@ -603,10 +571,7 @@ test('non-square numParticles renders the last active particle and skips trailin
 
   for (let y = 0; y < height; y++) {
     for (let x = width / 2; x < width; x++) {
-      rightHalfMaxAlpha = Math.max(
-        rightHalfMaxAlpha,
-        alphaAt(x, y)
-      )
+      rightHalfMaxAlpha = Math.max(rightHalfMaxAlpha, alphaAt(x, y))
     }
   }
 
@@ -647,12 +612,7 @@ test('planar visualiser animates particles with purely westward and southward ve
   expect(internals.dtMin).toBeGreaterThan(0)
   expect(Number.isFinite(internals.dtMin)).toBe(true)
 
-  const data = createParticleData(64, () => [
-    0.5,
-    0.5,
-    -0.5,
-    -0.3
-  ])
+  const data = createParticleData(64, () => [0.5, 0.5, -0.5, -0.3])
 
   initialiseParticles(internals, data, 0.5)
 
@@ -683,12 +643,7 @@ test('zero-velocity calm pixels produce finite particle positions without NaN', 
 
     expect(internals.dtMin).toBe(Infinity)
 
-    const data = createParticleData(64, () => [
-      0,
-      0,
-      0.1,
-      0
-    ])
+    const data = createParticleData(64, () => [0, 0, 0.1, 0])
 
     initialiseParticles(internals, data, 0.5)
 
@@ -770,12 +725,7 @@ test('planar perimeter tree weights inflow across sides, caches builds, and clea
 
   const updateSpy = vi.spyOn(internals.perimeterTree, 'updateRow')
 
-  const data = createParticleData(n, () => [
-    0.999,
-    0,
-    0.2,
-    0
-  ])
+  const data = createParticleData(n, () => [0.999, 0, 0.2, 0])
 
   initialiseParticles(internals, data, 1)
 
@@ -819,4 +769,42 @@ test('planar perimeter tree weights inflow across sides, caches builds, and clea
 
   resources.expectDeleted()
   expect(gl.getError()).toBe(gl.NO_ERROR)
+})
+
+test('planar visualiser compiles DensityGrid lazily and deduplicates concurrent toggles', async () => {
+  const gl = createWebGl2Context()
+  const resources = trackResources(gl)
+  const { visualiser: v } = await createVisualiser(gl)
+  const internals = v as unknown as { density: unknown }
+  expect(internals.density).toBeNull()
+  const programsBeforeDensity = resources.programs.length
+
+  v.start()
+  v.renderFrame(0.05)
+  expect(internals.density).toBeNull()
+  expect(resources.programs.length).toBe(programsBeforeDensity)
+
+  // Concurrent enable calls must share one lazy DensityGrid compilation.
+  await Promise.all([
+    v.updateOptions({ adaptiveDensity: true }),
+    v.updateOptions({ densityHeatmap: true })
+  ])
+  expect(internals.density).not.toBeNull()
+  // Planar DensityGrid compiles 5 programs (area, total, feedback, heat, planar count).
+  expect(resources.programs.length).toBe(programsBeforeDensity + 5)
+
+  v.renderFrame(0.05)
+  expect(gl.getError()).toBe(gl.NO_ERROR)
+  for (const s of resources.shaders) expect(gl.isShader(s)).toBe(false)
+
+  v.destruct()
+  resources.expectDeleted()
+  expect(gl.getError()).toBe(gl.NO_ERROR)
+})
+
+test('planar visualiser destructs in-flight lazy DensityGrid immediately without unhandled rejection', async () => {
+  const gl = createWebGl2Context()
+  const { visualiser: v } = await createVisualiser(gl, { autoCleanup: false })
+
+  await expectPendingDensityCleanup(gl, v)
 })

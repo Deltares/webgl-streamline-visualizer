@@ -58,18 +58,101 @@ export function assembleVertexShader(
 
 /** The programs of geographic mode, for one projection variant. */
 export class GeographicPrograms {
+  private _count: ShaderProgram | null
+  private pendingCount: ShaderProgram | null = null
+  private countInit: Promise<ShaderProgram | null> | null = null
+  private countFailed = false
+  private isDestroyed = false
+
   private constructor(
+    private readonly gl: WebGL2RenderingContext,
+    private readonly shaderData: ProjectionShaderData,
     readonly propagate: ShaderProgram,
     readonly render: ShaderProgram,
     readonly final: ShaderProgram,
     readonly magnitude: ShaderProgram,
-    readonly count: ShaderProgram,
-    readonly perimeter: ShaderProgram
-  ) {}
+    readonly perimeter: ShaderProgram,
+    count: ShaderProgram | null
+  ) {
+    this._count = count
+  }
+
+  get count(): ShaderProgram | null {
+    return this._count
+  }
+
+  /**
+   * Returns the density count program if compiled; otherwise kicks off
+   * asynchronous compilation and returns null until ready.
+   */
+  getCount(onReady?: () => void): ShaderProgram | null {
+    if (this._count) return this._count
+    if (!this.countInit && !this.countFailed && !this.isDestroyed) {
+      this.ensureCount(onReady).catch(() => {})
+    }
+    return null
+  }
+
+  /** Compiles the density count program on demand and resolves when ready. */
+  async ensureCount(onReady?: () => void): Promise<ShaderProgram | null> {
+    if (this._count || this.isDestroyed) return this._count
+    if (this.gl.isContextLost()) {
+      this.countFailed = true
+      return null
+    }
+    if (!this.countInit) {
+      let program: ShaderProgram
+      try {
+        program = countProgram(
+          this.gl,
+          assembleVertexShader(this.shaderData, '#define GEOGRAPHIC\n')
+        )
+      } catch (error) {
+        this.countFailed = true
+        console.error(
+          `Failed to compile density count shader for projection "${this.shaderData.variantName}":`,
+          error
+        )
+        throw error
+      }
+      this.pendingCount = program
+      const pending = program
+        .link()
+        .then(() => {
+          if (this.pendingCount === program) this.pendingCount = null
+          if (this.isDestroyed) {
+            program.destruct()
+            return null
+          }
+          this._count = program
+          this.countFailed = false
+          onReady?.()
+          return program
+        })
+        .catch(error => {
+          if (this.pendingCount === program) this.pendingCount = null
+          program.destruct()
+          if (this.isDestroyed) return null
+          this.countFailed = true
+          console.error(
+            `Failed to compile density count shader for projection "${this.shaderData.variantName}":`,
+            error
+          )
+          throw error
+        })
+        .finally(() => {
+          if (this.pendingCount === program) this.pendingCount = null
+          if (this.countInit === pending) this.countInit = null
+        })
+      this.countInit = pending
+    }
+    return this.countInit
+  }
 
   static async create(
     gl: WebGL2RenderingContext,
-    shaderData: ProjectionShaderData
+    shaderData: ProjectionShaderData,
+    includeCount = false
   ): Promise<GeographicPrograms> {
     const vertex = (body: string) =>
       new VertexShader(gl, assembleVertexShader(shaderData, body))
@@ -103,38 +186,57 @@ export class GeographicPrograms {
       undefined,
       ATTRIBUTE_LOCATIONS.final
     )
-    const count = countProgram(
-      gl,
-      assembleVertexShader(shaderData, '#define GEOGRAPHIC\n')
-    )
+    const count = includeCount
+      ? countProgram(
+          gl,
+          assembleVertexShader(shaderData, '#define GEOGRAPHIC\n')
+        )
+      : null
     const perimeter = new ShaderProgram(
       gl,
       vertex(perimeterVertexBody),
       new FragmentShader(gl, perimeterFragmentSource)
     )
-    const programs = [propagate, render, final, magnitude, count, perimeter]
-    try {
-      await Promise.all(programs.map(program => program.link()))
-    } catch (error) {
-      programs.forEach(program => program.destruct())
-      throw error
-    }
-    return new GeographicPrograms(
+    const programs = [
       propagate,
       render,
       final,
       magnitude,
-      count,
-      perimeter
+      perimeter,
+      ...(count ? [count] : [])
+    ]
+    const results = await Promise.allSettled(
+      programs.map(program => program.link())
+    )
+    const rejected = results.find(
+      (result): result is PromiseRejectedResult => result.status === 'rejected'
+    )
+    if (rejected) {
+      programs.forEach(program => program.destruct())
+      throw rejected.reason
+    }
+    return new GeographicPrograms(
+      gl,
+      shaderData,
+      propagate,
+      render,
+      final,
+      magnitude,
+      perimeter,
+      count
     )
   }
 
   destruct(): void {
+    this.isDestroyed = true
     this.propagate.destruct()
     this.render.destruct()
     this.final.destruct()
     this.magnitude.destruct()
-    this.count.destruct()
+    this.pendingCount?.destruct()
+    this.pendingCount = null
+    this._count?.destruct()
+    this._count = null
     this.perimeter.destruct()
   }
 }
@@ -169,6 +271,15 @@ export class ProjectionProgramCache<T extends { destruct(): void }> {
       this.compile(shaderData).catch(() => {})
     }
     return null
+  }
+
+  /** Returns the compiled programs for a variant if cached, without compiling. */
+  peek(variantName: string): T | null {
+    return this.programs.get(variantName) ?? null
+  }
+
+  protected cachedPrograms(): IterableIterator<T> {
+    return this.programs.values()
   }
 
   /** Compiles the programs for a variant, and resolves when they are ready. */
@@ -211,11 +322,45 @@ export class ProjectionProgramCache<T extends { destruct(): void }> {
  * Compiles the geographic streamline programs once per projection variant.
  */
 export class GeographicProgramCache extends ProjectionProgramCache<GeographicPrograms> {
-  constructor(gl: WebGL2RenderingContext, onReady?: () => void) {
+  private readonly shouldIncludeCount: () => boolean
+  private readonly notifyReady?: () => void
+
+  constructor(
+    gl: WebGL2RenderingContext,
+    shouldIncludeCount: () => boolean = () => false,
+    onReady?: () => void
+  ) {
     super(
       gl,
-      (ctx, shaderData) => GeographicPrograms.create(ctx, shaderData),
+      (ctx, shaderData) =>
+        GeographicPrograms.create(ctx, shaderData, shouldIncludeCount()),
       onReady
+    )
+    this.shouldIncludeCount = shouldIncludeCount
+    this.notifyReady = onReady
+  }
+
+  override async prepare(shaderData: ProjectionShaderData): Promise<void> {
+    await super.prepare(shaderData)
+    if (this.shouldIncludeCount()) {
+      await this.ensureCount(shaderData.variantName)
+    }
+  }
+
+  /**
+   * Compiles the density count program for the active projection variant (or
+   * all already-cached variants when no variant is specified).
+   */
+  async ensureCount(variantName?: string): Promise<void> {
+    if (variantName !== undefined) {
+      const programs = this.peek(variantName)
+      if (programs) await programs.ensureCount(this.notifyReady)
+      return
+    }
+    await Promise.all(
+      [...this.cachedPrograms()].map(programs =>
+        programs.ensureCount(this.notifyReady)
+      )
     )
   }
 }
