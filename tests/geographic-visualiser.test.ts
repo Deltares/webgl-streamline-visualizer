@@ -89,9 +89,9 @@ interface ScreenVisualiserInternals {
   spriteRenderer: ParticleRenderer
 }
 
-function createContext(): WebGL2RenderingContext {
+function createContext(antialias = true): WebGL2RenderingContext {
   const canvas = new OffscreenCanvas(WIDTH, HEIGHT)
-  const gl = canvas.getContext('webgl2', { premultipliedAlpha: false })
+  const gl = canvas.getContext('webgl2', { premultipliedAlpha: false, antialias })
   if (!gl) throw new Error('Failed to create WebGL2 context.')
   return gl
 }
@@ -1862,7 +1862,8 @@ test.each([
 ])(
   'caches the magnitude background when stationary for $name and matches uncached output pixel-for-pixel',
   async ({ style }) => {
-    const gl = createContext()
+    // Match the single-sample cache at the regional mesh edges.
+    const gl = createContext(false)
     const visualiser = await createVisualiser(
       gl,
       16,
@@ -1927,6 +1928,19 @@ test.each([
     expect(drawElementsSpy).not.toHaveBeenCalled()
     expect(drawArraysSpy).toHaveBeenCalledWith(gl.TRIANGLES, 0, 3)
     expect(cachedFrame2).toEqual(uncached)
+
+    visualiser.setVelocityField(regionalOverlayField(), true)
+    const withoutOverlay = renderAndRead(false)
+    await visualiser.updateOptions({ boundaryOverlay: true })
+    const withOverlay = renderAndRead(false)
+    expect(withOverlay).not.toEqual(withoutOverlay)
+    drawElementsSpy.mockClear()
+    expect(renderAndRead(false)).toEqual(withOverlay)
+    expect(drawElementsSpy).not.toHaveBeenCalled()
+    expect(renderAndRead(true)).toEqual(withOverlay)
+    expect(renderAndRead(false)).toEqual(withOverlay)
+    await visualiser.updateOptions({ boundaryOverlay: false })
+    expect(renderAndRead(false)).toEqual(withoutOverlay)
 
     // Also verify a smooth spatial gradient matches pixel-for-pixel with empty trails.
     const gradientField = globalField(lon =>
@@ -2738,15 +2752,7 @@ test('viewport exits seed upstream only where velocity data extends past the scr
   v.destruct()
 })
 
-test('regional boundary overlay labels west edge as inflow even when west rounds down in float32', async () => {
-  const gl = createContext()
-  const v = await createVisualiser(
-    gl,
-    16,
-    createOptions({ boundaryOverlay: true }),
-    createColormap()
-  )
-  // west = -50 deg -> Mercator x = 130/360 = 0.361111104... (rounds down in f32).
+function regionalOverlayField(): RegularVelocityChunk {
   const grid: RegularGrid = {
     crs: 'EPSG:4326',
     nx: 10,
@@ -2756,14 +2762,23 @@ test('regional boundary overlay labels west edge as inflow even when west rounds
     dx: 10,
     dy: -9
   }
-  v.setVelocityField(
-    RegularVelocityChunk.fromComponents(
-      grid,
-      new Float32Array(100).fill(10),
-      new Float32Array(100)
-    ),
-    true
+  return RegularVelocityChunk.fromComponents(
+    grid,
+    new Float32Array(100).fill(10),
+    new Float32Array(100)
   )
+}
+
+test('regional boundary overlay labels west edge as inflow even when west rounds down in float32', async () => {
+  const gl = createContext()
+  const v = await createVisualiser(
+    gl,
+    16,
+    createOptions({ boundaryOverlay: true }),
+    createColormap()
+  )
+  // west = -50 deg -> Mercator x = 130/360 = 0.361111104... (rounds down in f32).
+  v.setVelocityField(regionalOverlayField(), true)
   v.setView(worldView(5000))
   v.start()
   v.renderFrame(1 / 60)

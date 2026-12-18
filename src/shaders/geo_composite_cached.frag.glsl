@@ -18,6 +18,11 @@ void main() {
     if (magnitude_color.a == 0.0) {
         discard;
     }
+    // Intermediate alpha identifies an opaque boundary in the magnitude cache.
+    if (magnitude_color.a < 1.0) {
+        color = vec4(magnitude_color.rgb, 1.0);
+        return;
+    }
     vec4 particle_color = texelFetch(u_particle_texture, pixel, 0);
     color = composite_style(magnitude_color, particle_color);
 }
