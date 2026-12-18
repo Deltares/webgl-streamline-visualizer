@@ -82,15 +82,13 @@ vec2 random_position(inout uint state) {
     return candidate;
 }
 
-float inflow_candidate(int side, vec2 uv, vec2 normal, float fraction, out vec2 endpoint) {
-    vec2 edge = 2.0*uv-1.0;
+bool inflow_endpoint(int side, vec2 uv, vec2 normal, float fraction, out vec2 endpoint) {
+    vec2 edge = 2.0 * uv - 1.0;
     vec2 v = get_clip_space_velocity(edge);
-    float flux = dot(v,normal);
-    if (flux <= 0.0) return 0.0;
-    endpoint = edge + v*(fraction*u_dt);
-    if (any(greaterThan(abs(endpoint),vec2(1.0))) ||
-        all(equal(get_clip_space_velocity(endpoint),vec2(0.0)))) return 0.0;
-    return flux;
+    if (dot(v, normal) <= 0.0) return false;
+    endpoint = edge + v * (fraction * u_dt);
+    return !any(greaterThan(abs(endpoint), vec2(1.0))) &&
+        !all(equal(get_clip_space_velocity(endpoint), vec2(0.0)));
 }
 
 float inflow_density_error(vec2 p) {

@@ -1,4 +1,5 @@
 import { DensityGrid, bindDensity } from '../render/density'
+import { PERIMETER_BINS, PerimeterTree } from '../render/perimeter-tree'
 import fadeVertexShaderSource from '../shaders/fade.vert.glsl'
 import fadeFragmentShaderSource from '../shaders/fade.frag.glsl'
 import fullscreenVertexShaderSource from '../shaders/geo_fullscreen.vert.glsl'
@@ -140,6 +141,14 @@ export class GeographicStreamlineVisualiser {
   private spawnTableTexture: WebGLTexture | null = null
   private spawnPyramid: SpawnPyramid | null = null
   private isSpawnPyramidStale = true
+  private perimeterTree: PerimeterTree | null = null
+  private isInflowTreeStale = true
+  private isViewportTreeStale = true
+  private perimeterVariant: string | null = null
+  private perimeterWorldCopyMin = 0
+  private perimeterWorldCopyMax = 0
+  private perimeterMetresPerPixel = 0
+  private readonly perimeterProjectionData = new Float64Array(41)
 
   constructor(
     gl: WebGL2RenderingContext,
@@ -196,22 +205,28 @@ export class GeographicStreamlineVisualiser {
     )
     const density = new DensityGrid(gl, true)
     const spawnPyramid = new SpawnPyramid(gl)
-    try {
-      await Promise.all([
-        density.initialise(),
-        programFade.link(),
-        compositeCachedProgram.link(),
-        spawnPyramid.initialise()
-      ])
-    } catch (error) {
+    const perimeterTree = new PerimeterTree(gl, 2)
+    const results = await Promise.allSettled([
+      density.initialise(),
+      programFade.link(),
+      compositeCachedProgram.link(),
+      spawnPyramid.initialise(),
+      perimeterTree.initialise()
+    ])
+    const rejected = results.find(
+      (result): result is PromiseRejectedResult => result.status === 'rejected'
+    )
+    if (rejected) {
       density.destruct()
       programFade.destruct()
       compositeCachedProgram.destruct()
       spawnPyramid.destruct()
-      throw error
+      perimeterTree.destruct()
+      throw rejected.reason
     }
     this.density = density
     this.spawnPyramid = spawnPyramid
+    this.perimeterTree = perimeterTree
     this.compositeCachedProgram = compositeCachedProgram
     this.fadeRenderer = new FadeRenderer(programFade)
     this.fadeRenderer.initialise()
@@ -266,6 +281,8 @@ export class GeographicStreamlineVisualiser {
     this.fullscreenVertexArray = null
     this.spawnPyramid?.destruct()
     this.spawnPyramid = null
+    this.perimeterTree?.destruct()
+    this.perimeterTree = null
     this.inputBuffers?.destroy()
     this.inputBuffers = null
     this.outputBuffers?.destroy()
@@ -298,6 +315,9 @@ export class GeographicStreamlineVisualiser {
     this.spawnTable = null
     this.spawnTableTexture = null
     this.isSpawnPyramidStale = true
+    this.isInflowTreeStale = true
+    this.isViewportTreeStale = true
+    this.perimeterVariant = null
     this.deleteQuad()
     this.deleteMesh()
   }
@@ -310,11 +330,16 @@ export class GeographicStreamlineVisualiser {
       this.resetTrailTexture()
       this.releaseMagnitudeCache()
     }
+    this.isInflowTreeStale = true
+    this.isViewportTreeStale = true
     this.dtMin = this.computeMinimumTimeStep()
   }
 
   setNumParticles(numParticles: number): void {
-    if (this._numParticles !== numParticles) this.density?.reset()
+    if (this._numParticles !== numParticles) {
+      this.density?.reset()
+      this.isViewportTreeStale = true
+    }
     if (this._numParticles === numParticles) return
     this._numParticles = numParticles
     if (this.isInitialised) {
@@ -342,8 +367,8 @@ export class GeographicStreamlineVisualiser {
    * caller-owned texture directly without taking ownership, so callers can
    * update it in place across views and time steps; call `setVelocityField`
    * again with `doResetParticles = false` after in-place texture updates to
-   * invalidate cached GPU state (the stationary magnitude background and spawn
-   * pyramid).
+   * invalidate cached GPU state (the stationary magnitude background, spawn
+   * pyramid, and perimeter trees).
    *
    * @param field the new field (CPU chunk or caller-owned texture).
    * @param doResetParticles whether to restart all particles and clear their
@@ -380,6 +405,8 @@ export class GeographicStreamlineVisualiser {
     this.fieldMeta = metadata
     this.density?.reset()
     this.isSpawnPyramidStale = true
+    this.isInflowTreeStale = true
+    this.isViewportTreeStale = true
     this.invalidateMagnitudeCache()
     if (domainChanged) {
       this.createMesh(bounds)
@@ -410,6 +437,16 @@ export class GeographicStreamlineVisualiser {
       this._options.maxAge !== previous.maxAge
     ) {
       this.density?.reset()
+    }
+    if (this._options.inflowSeeding && !previous.inflowSeeding) {
+      this.isInflowTreeStale = true
+    }
+    if (
+      (this._options.viewportBuffer && !previous.viewportBuffer) ||
+      this._options.adaptiveDensity !== previous.adaptiveDensity ||
+      this._options.maxAge !== previous.maxAge
+    ) {
+      this.isViewportTreeStale = true
     }
 
     if (this._options.spriteUrl === undefined) {
@@ -449,6 +486,18 @@ export class GeographicStreamlineVisualiser {
     ) {
       this.isSpawnPyramidStale = true
     }
+    const viewChanged =
+      view.cameraChanged ||
+      view.spawnTable !== this.spawnTable ||
+      this.perimeterVariant !== view.shaderData.variantName ||
+      this.perimeterWorldCopyMin !== view.worldCopies[0] ||
+      this.perimeterWorldCopyMax !== view.worldCopies[1] ||
+      this.perimeterMetresPerPixel !== view.metresPerPixel ||
+      !projectionDataMatches(this.perimeterProjectionData, view.projectionData)
+    if (viewChanged) {
+      this.isInflowTreeStale = true
+      this.isViewportTreeStale = true
+    }
     this.view = view
     if (view.cameraChanged) {
       this.invalidateMagnitudeCache()
@@ -486,9 +535,10 @@ export class GeographicStreamlineVisualiser {
     gl.depthMask(false)
     gl.colorMask(true, true, true, true)
 
-    // Rebuild the GPU wet-mask importance pyramid whenever the field or
-    // geometric spawn table changed, before fadeRenderer binds the trail FBO.
+    // Rebuild the GPU wet-mask importance pyramid and active perimeter trees
+    // whenever inputs changed, before fadeRenderer binds the trail FBO.
     if (this.isSpawnPyramidStale) this.updateSpawnPyramid()
+    this.updatePerimeterTree(programs)
 
     // Large time steps (e.g. when the window loses focus) would make all
     // particles die and be reborn together; spread their ages again.
@@ -532,7 +582,7 @@ export class GeographicStreamlineVisualiser {
       velocityTexture &&
       spawnTableTexture
     ) {
-      this.density.update(
+      const densityUpdated = this.density.update(
         dt,
         this.width,
         this.height,
@@ -558,6 +608,13 @@ export class GeographicStreamlineVisualiser {
           }
         }
       )
+      if (
+        densityUpdated &&
+        this._options.adaptiveDensity &&
+        this._options.viewportBuffer
+      ) {
+        this.isViewportTreeStale = true
+      }
       if (this._options.densityHeatmap)
         this.density.overlay(this.width, this.height)
     }
@@ -573,10 +630,12 @@ export class GeographicStreamlineVisualiser {
     const view = this.view
     const fieldMeta = this.fieldMeta
     const spawnPyramid = this.spawnPyramid
+    const perimeterTree = this.perimeterTree
     if (
       !view ||
       !fieldMeta ||
       !spawnPyramid?.texture ||
+      !perimeterTree?.texture ||
       !this.inputBuffers ||
       !this.outputBuffers ||
       !this.velocityTexture ||
@@ -585,12 +644,17 @@ export class GeographicStreamlineVisualiser {
     ) {
       return
     }
-    if (this.isSpawnPyramidStale) {
+    const needSpawnPyramid = this.isSpawnPyramidStale
+    const needPerimeter =
+      (this._options.inflowSeeding && this.isInflowTreeStale) ||
+      (this._options.viewportBuffer && this.isViewportTreeStale)
+    if (needSpawnPyramid || needPerimeter) {
       const previousFramebuffer = gl.getParameter(
         gl.FRAMEBUFFER_BINDING
       ) as WebGLFramebuffer | null
       const previousViewport = gl.getParameter(gl.VIEWPORT) as Int32Array
-      this.updateSpawnPyramid()
+      if (needSpawnPyramid) this.updateSpawnPyramid()
+      if (needPerimeter) this.updatePerimeterTree(programs)
       gl.bindFramebuffer(gl.FRAMEBUFFER, previousFramebuffer)
       gl.viewport(
         previousViewport[0]!,
@@ -645,6 +709,7 @@ export class GeographicStreamlineVisualiser {
     )
     setSpawnProjection(program, view.projectionData)
     bindTexture(program, 'u_spawn_pyramid', 2, spawnPyramid.texture)
+    bindTexture(program, 'u_perimeter_tree', 4, perimeterTree.texture)
     bindDensity(
       program,
       this._options.adaptiveDensity ? this.density?.texture : undefined
@@ -1032,6 +1097,8 @@ export class GeographicStreamlineVisualiser {
       this._options.speedFactor,
       this.colormap.end
     )
+    this.isInflowTreeStale = true
+    this.isViewportTreeStale = true
     this.dtMin = this.computeMinimumTimeStep()
   }
 
@@ -1238,6 +1305,103 @@ export class GeographicStreamlineVisualiser {
       this.view.projectionData
     )
     this.isSpawnPyramidStale = false
+  }
+
+  private updatePerimeterTree(programs: GeographicPrograms): void {
+    const needInflow =
+      Boolean(this._options.inflowSeeding) && this.isInflowTreeStale
+    const needViewport =
+      Boolean(this._options.viewportBuffer) && this.isViewportTreeStale
+    if (!needInflow && !needViewport) return
+
+    const perimeterTree = this.perimeterTree
+    const velocityTexture = this.velocityTexture
+    const fieldMeta = this.fieldMeta
+    const spawnTableTexture = this.spawnTableTexture
+    const view = this.view
+    const spawnTable = this.spawnTable
+    const speedCurve = this.speedCurve
+    if (
+      !perimeterTree ||
+      !velocityTexture ||
+      !fieldMeta ||
+      !spawnTableTexture ||
+      !view ||
+      !spawnTable ||
+      !speedCurve ||
+      this.width <= 0 ||
+      this.height <= 0
+    ) {
+      return
+    }
+
+    const gl = this.gl
+    const program = programs.perimeter
+    const speedFactor =
+      speedCurve.exponent === 0 ? speedCurve.baseFactor : speedCurve.factor
+    const metresPerClipUnit = view.metresPerPixel * 0.5 * this.height
+
+    const drawRow = (mode: 0 | 1) => {
+      perimeterTree.updateRow(mode, () => {
+        program.use()
+        bindTexture(program, 'u_velocity_values', 0, velocityTexture)
+        bindTexture(program, 'u_spawn_table', 1, spawnTableTexture)
+        bindDensity(
+          program,
+          mode === 1 && this._options.adaptiveDensity
+            ? this.density?.texture
+            : undefined
+        )
+        fieldMeta.setUniforms(program, 'u_velocity_grid')
+        setSpawnProjection(program, view.projectionData)
+        setProjectionUniforms(program, view.projectionData)
+        gl.uniform2i(
+          program.getUniformLocation('u_spawn_table_size'),
+          spawnTable.width,
+          spawnTable.height
+        )
+        gl.uniform1f(program.getUniformLocation('u_speed_factor'), speedFactor)
+        gl.uniform1f(
+          program.getUniformLocation('u_speed_exponent'),
+          speedCurve.exponent
+        )
+        gl.uniform1f(
+          program.getUniformLocation('u_metres_per_clip_unit'),
+          metresPerClipUnit
+        )
+        gl.uniform1f(
+          program.getUniformLocation('u_max_age'),
+          this._options.maxAge
+        )
+        gl.uniform1i(
+          program.getUniformLocation('u_world_copy_min'),
+          view.worldCopies[0]
+        )
+        gl.uniform1i(
+          program.getUniformLocation('u_world_copy_max'),
+          view.worldCopies[1]
+        )
+        gl.uniform1i(program.getUniformLocation('u_perimeter_mode'), mode)
+        gl.drawArrays(gl.POINTS, 0, PERIMETER_BINS)
+      })
+    }
+
+    if (needInflow) {
+      drawRow(0)
+      this.isInflowTreeStale = false
+    }
+    if (needViewport) {
+      drawRow(1)
+      gl.activeTexture(gl.TEXTURE3)
+      gl.bindTexture(gl.TEXTURE_2D, null)
+      this.isViewportTreeStale = false
+    }
+
+    this.perimeterVariant = view.shaderData.variantName
+    this.perimeterWorldCopyMin = view.worldCopies[0]
+    this.perimeterWorldCopyMax = view.worldCopies[1]
+    this.perimeterMetresPerPixel = view.metresPerPixel
+    copyProjectionData(this.perimeterProjectionData, view.projectionData)
   }
 
   private createMesh(bounds: MercatorBounds): void {

@@ -193,10 +193,10 @@ export class DensityGrid {
     count: ShaderProgram,
     setupArea: (p: ShaderProgram) => void,
     draw: () => void
-  ) {
-    if (w <= 0 || h <= 0) return
+  ): boolean {
+    if (w <= 0 || h <= 0) return false
     this.elapsed += dt
-    if (!this.fresh && this.elapsed < 1 / 30) return
+    if (!this.fresh && this.elapsed < 1 / 30) return false
     const gl = this.gl
     const previousFramebuffer = gl.getParameter(
       gl.FRAMEBUFFER_BINDING
@@ -291,6 +291,7 @@ export class DensityGrid {
     gl.viewport(0, 0, w, h)
     this.fresh = false
     this.elapsed = 0
+    return true
   }
   overlay(w: number, h: number, bounds?: BoundingBoxScaling) {
     const gl = this.gl

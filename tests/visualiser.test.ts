@@ -733,3 +733,126 @@ test('zero-velocity calm pixels produce finite particle positions without NaN', 
     visualiser.destruct()
   }
 })
+
+test('planar perimeter tree weights inflow across sides, caches builds, and cleans up on destruct', async () => {
+  const gl = createWebGl2Context()
+  const textures: WebGLTexture[] = []
+  const framebuffers: WebGLFramebuffer[] = []
+  const vaos: WebGLVertexArrayObject[] = []
+  const programs: WebGLProgram[] = []
+  const origTex = gl.createTexture.bind(gl)
+  const origFbo = gl.createFramebuffer.bind(gl)
+  const origVao = gl.createVertexArray.bind(gl)
+  const origProg = gl.createProgram.bind(gl)
+  vi.spyOn(gl, 'createTexture').mockImplementation(() => {
+    const t = origTex()
+    if (t) textures.push(t)
+    return t
+  })
+  vi.spyOn(gl, 'createFramebuffer').mockImplementation(() => {
+    const f = origFbo()
+    if (f) framebuffers.push(f)
+    return f
+  })
+  vi.spyOn(gl, 'createVertexArray').mockImplementation(() => {
+    const vao = origVao()
+    if (vao) vaos.push(vao)
+    return vao
+  })
+  vi.spyOn(gl, 'createProgram').mockImplementation(() => {
+    const p = origProg()
+    if (p) programs.push(p)
+    return p
+  })
+
+  const n = 512
+  const v = new StreamlineVisualiser(gl, 64, 64, n, {
+    style: StreamlineStyle.ParticlesOnly,
+    particleSize: 2,
+    speedFactor: 0.1,
+    fadeAmountPerSecond: 1,
+    maxDisplacement: 1,
+    maxAge: 5,
+    inflowSeeding: true
+  })
+  await v.initialise(createColormap())
+
+  // 32x32 planar grid: row 0 is top (y = +1), row 31 is bottom (y = -1).
+  // West edge (col 0): narrow 4-cell inlet at rows 14..17 with u = +1.0, missing elsewhere.
+  // South edge (row 31): wide 16-cell inlet at cols 8..23 with v = +0.25, missing elsewhere.
+  // Integrated flux: 4 * 1.0 = 4 vs 16 * 0.25 = 4 (50/50 split).
+  const size = 32
+  const u = new Float32Array(size * size).fill(0.5)
+  const vy = new Float32Array(size * size).fill(0)
+  for (let row = 0; row < size; row++) {
+    if (row >= 14 && row < 18) {
+      u[row * size] = 1.0
+      u[row * size + 1] = 1.0
+    } else {
+      u[row * size] = NaN
+      vy[row * size] = NaN
+    }
+  }
+  for (let col = 0; col < size; col++) {
+    if (col >= 8 && col < 24) {
+      u[(size - 1) * size + col] = 0
+      vy[(size - 1) * size + col] = 0.25
+      u[(size - 2) * size + col] = 0
+      vy[(size - 2) * size + col] = 0.25
+    } else {
+      u[(size - 1) * size + col] = NaN
+      vy[(size - 1) * size + col] = NaN
+    }
+  }
+  v.setVelocityImage(VelocityImage.fromComponents(u, vy, size, size), true)
+  v.start()
+
+  const internals = v as unknown as {
+    particlePropagator: import('@/render/propagator').ParticlePropagator
+    perimeterTree: { updateRow: (row: number, fn: () => void) => void }
+  }
+  const updateSpy = vi.spyOn(internals.perimeterTree, 'updateRow')
+
+  const data = new Float32Array(n * 4)
+  for (let i = 0; i < n; i++) data.set([0.999, 0, 0.2, 0], 4 * i)
+  internals.particlePropagator.buffers.initialise(
+    data,
+    new Float32Array(n).fill(1)
+  )
+  v.renderFrame(0.02)
+
+  gl.bindBuffer(gl.ARRAY_BUFFER, internals.particlePropagator.buffers.data)
+  gl.getBufferSubData(gl.ARRAY_BUFFER, 0, data)
+  const ages = new Float32Array(n)
+  gl.bindBuffer(gl.ARRAY_BUFFER, internals.particlePropagator.buffers.age)
+  gl.getBufferSubData(gl.ARRAY_BUFFER, 0, ages)
+
+  let west = 0
+  let south = 0
+  for (let i = 0; i < n; i++) {
+    const x = data[4 * i]!
+    const y = data[4 * i + 1]!
+    expect(ages[i]).toBeCloseTo(1.02)
+    if (x < -0.95) west++
+    else if (y < -0.95) south++
+  }
+  expect(west + south).toBe(n)
+  expect(west / n).toBeGreaterThan(0.3)
+  expect(west / n).toBeLessThan(0.7)
+  expect(south / n).toBeGreaterThan(0.3)
+  expect(south / n).toBeLessThan(0.7)
+
+  // Subsequent frames reuse cached perimeter tree.
+  expect(updateSpy).toHaveBeenCalledTimes(1)
+  v.renderFrame(0.02)
+  v.renderFrame(0.02)
+  expect(updateSpy).toHaveBeenCalledTimes(1)
+
+  expect(gl.getError()).toBe(gl.NO_ERROR)
+  v.destruct()
+  for (const t of textures) expect(gl.isTexture(t)).toBe(false)
+  for (const f of framebuffers) expect(gl.isFramebuffer(f)).toBe(false)
+  for (const vao of vaos) expect(gl.isVertexArray(vao)).toBe(false)
+  for (const p of programs) expect(gl.isProgram(p)).toBe(false)
+  expect(gl.getError()).toBe(gl.NO_ERROR)
+})

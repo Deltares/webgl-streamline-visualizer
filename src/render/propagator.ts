@@ -184,7 +184,12 @@ export class ParticlePropagator {
     this.outputBuffers?.resetAges(initialAges)
   }
 
-  update(dt: number, density?: WebGLTexture, inflowSeeding = false): void {
+  update(
+    dt: number,
+    density?: WebGLTexture,
+    inflowSeeding = false,
+    perimeterTreeTexture?: WebGLTexture | null
+  ): void {
     const gl = this.program.gl
     this.program.use()
 
@@ -217,6 +222,13 @@ export class ParticlePropagator {
       1
     )
     bindTexture(this.program, 'u_velocity_texture', 0, this.velocityTexture)
+    if (perimeterTreeTexture) {
+      bindTexture(this.program, 'u_perimeter_tree', 1, perimeterTreeTexture)
+    } else {
+      gl.activeTexture(gl.TEXTURE1)
+      gl.bindTexture(gl.TEXTURE_2D, null)
+      gl.uniform1i(this.program.getUniformLocation('u_perimeter_tree'), 1)
+    }
     gl.uniform1i(
       this.program.getUniformLocation('u_inflow_seeding'),
       inflowSeeding ? 1 : 0

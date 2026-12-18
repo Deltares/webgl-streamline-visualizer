@@ -7,9 +7,11 @@ uniform vec4 u_spawn_plane;
 // a whole interpolation patch whenever one of its corners lies in the sky.
 bool globe_position(vec2 uv, out vec2 position) {
     vec2 ndc = vec2(2.0, -2.0) * uv + vec2(-1.0, 1.0);
-    mat4 rows = transpose(u_spawn_matrix);
-    vec4 a = rows[0] - ndc.x * rows[3];
-    vec4 b = rows[1] - ndc.y * rows[3];
+    vec4 row0 = vec4(u_spawn_matrix[0][0], u_spawn_matrix[1][0], u_spawn_matrix[2][0], u_spawn_matrix[3][0]);
+    vec4 row1 = vec4(u_spawn_matrix[0][1], u_spawn_matrix[1][1], u_spawn_matrix[2][1], u_spawn_matrix[3][1]);
+    vec4 row3 = vec4(u_spawn_matrix[0][3], u_spawn_matrix[1][3], u_spawn_matrix[2][3], u_spawn_matrix[3][3]);
+    vec4 a = row0 - ndc.x * row3;
+    vec4 b = row1 - ndc.y * row3;
     vec3 direction = cross(a.xyz, b.xyz);
     float norm2 = dot(direction, direction);
     if (norm2 <= 0.0) return false;
@@ -21,7 +23,7 @@ bool globe_position(vec2 uv, out vec2 position) {
     if (dot(direction, u_spawn_plane.xyz) < 0.0) direction = -direction;
     vec3 hit = closest + direction * sqrt(remaining / norm2);
     if (dot(u_spawn_plane, vec4(hit, 1.0)) < 0.0 ||
-        dot(rows[3], vec4(hit, 1.0)) <= 0.0) return false;
+        dot(row3, vec4(hit, 1.0)) <= 0.0) return false;
     // MapLibre uses +Y north and +Z at Greenwich.
     position = vec2(atan(hit.x, hit.z), atan(hit.y, length(hit.xz)));
     return true;
