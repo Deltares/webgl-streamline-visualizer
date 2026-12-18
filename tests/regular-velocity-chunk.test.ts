@@ -1,16 +1,11 @@
+import { buildField } from './utils/velocity'
+import { sampleOnGpuWithCounts, type Sample } from './utils/gpu-velocity'
 import { expect, test } from 'vite-plus/test'
 import {
   RegularVelocityChunk,
   type RegularGrid
 } from '@/geographic/regular-velocity-chunk'
-import { FragmentShader, VertexShader } from '@/utils/shader'
-import { ShaderProgram } from '@/utils/shader-program'
 import { VelocityImage } from '@/utils/velocity-image'
-import isMissingVelocity from '../src/shaders/is_missing_velocity.glsl?raw'
-import sampleVelocity from '../src/shaders/sample_velocity.glsl?raw'
-import { createWebGl2Context } from './utils'
-
-type Sample = [number, number] | null
 
 // A small deterministic random number generator, so failures reproduce.
 function createRandom(seed: number): () => number {
@@ -21,128 +16,12 @@ function createRandom(seed: number): () => number {
   }
 }
 
-function buildField(
-  grid: RegularGrid,
-  f: (column: number, row: number) => [number, number] | null
-): { u: Float32Array; v: Float32Array } {
-  const u = new Float32Array(grid.nx * grid.ny)
-  const v = new Float32Array(grid.nx * grid.ny)
-  for (let row = 0; row < grid.ny; row++) {
-    for (let column = 0; column < grid.nx; column++) {
-      const value = f(column, row)
-      u[row * grid.nx + column] = value?.[0] ?? NaN
-      v[row * grid.nx + column] = value?.[1] ?? NaN
-    }
-  }
-  return { u, v }
-}
-
-/** Samples a chunk on the GPU at positions in degrees. */
 async function sampleOnGpu(
   chunk: RegularVelocityChunk,
   positions: [number, number][]
 ): Promise<Sample[]> {
-  const gl = createWebGl2Context()
-  if (!gl.getExtension('EXT_color_buffer_float')) {
-    throw new Error('EXT_color_buffer_float is required for this test.')
-  }
-  const count = positions.length
-
-  const vertex = new VertexShader(
-    gl,
-    `#version 300 es
-    void main() {
-      vec2 corners[3] = vec2[3](vec2(-1.0, -1.0), vec2(3.0, -1.0), vec2(-1.0, 3.0));
-      gl_Position = vec4(corners[gl_VertexID], 0.0, 1.0);
-    }`
-  )
-  const fragment = new FragmentShader(
-    gl,
-    `#version 300 es
-    precision highp float;
-    precision highp int;
-    uniform sampler2D u_positions;
-    uniform sampler2D u_values;
-    uniform VelocityGrid u_grid;
-    out vec4 color;
-    void main() {
-      vec2 lonlat = radians(texelFetch(u_positions, ivec2(gl_FragCoord.x, 0), 0).xy);
-      vec2 velocity;
-      bool valid = sample_velocity(u_values, u_grid, lonlat, velocity);
-      color = vec4(velocity, valid ? 1.0 : 0.0, 1.0);
-    }`
-      // Struct and function declarations must precede their use.
-      .replace(
-        'uniform sampler2D u_positions;',
-        `${isMissingVelocity}\n${sampleVelocity}\nuniform sampler2D u_positions;`
-      )
-  )
-  const program = new ShaderProgram(gl, vertex, fragment)
-  await program.link()
-  program.use()
-
-  // Positions as an RG32F texture of count × 1.
-  const positionTexture = gl.createTexture()
-  gl.bindTexture(gl.TEXTURE_2D, positionTexture)
-  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST)
-  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST)
-  gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RG32F, count, 1)
-  gl.texSubImage2D(
-    gl.TEXTURE_2D,
-    0,
-    0,
-    0,
-    count,
-    1,
-    gl.RG,
-    gl.FLOAT,
-    Float32Array.from(positions.flat())
-  )
-
-  const valueTexture = chunk.createTexture(gl)
-
-  // RGBA32F render target of count × 1.
-  const target = gl.createTexture()
-  gl.bindTexture(gl.TEXTURE_2D, target)
-  gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RGBA32F, count, 1)
-  const framebuffer = gl.createFramebuffer()
-  gl.bindFramebuffer(gl.FRAMEBUFFER, framebuffer)
-  gl.framebufferTexture2D(
-    gl.FRAMEBUFFER,
-    gl.COLOR_ATTACHMENT0,
-    gl.TEXTURE_2D,
-    target,
-    0
-  )
-  expect(gl.checkFramebufferStatus(gl.FRAMEBUFFER)).toBe(
-    gl.FRAMEBUFFER_COMPLETE
-  )
-
-  gl.activeTexture(gl.TEXTURE0)
-  gl.bindTexture(gl.TEXTURE_2D, positionTexture)
-  gl.uniform1i(program.getUniformLocation('u_positions'), 0)
-  gl.activeTexture(gl.TEXTURE1)
-  gl.bindTexture(gl.TEXTURE_2D, valueTexture)
-  gl.uniform1i(program.getUniformLocation('u_values'), 1)
-  chunk.setUniforms(program, 'u_grid')
-
-  gl.viewport(0, 0, count, 1)
-  gl.drawArrays(gl.TRIANGLES, 0, 3)
-
-  const pixels = new Float32Array(4 * count)
-  gl.readPixels(0, 0, count, 1, gl.RGBA, gl.FLOAT, pixels)
-  expect(gl.getError()).toBe(gl.NO_ERROR)
-
-  program.destruct()
-  gl.deleteTexture(positionTexture)
-  gl.deleteTexture(valueTexture)
-  gl.deleteTexture(target)
-  gl.deleteFramebuffer(framebuffer)
-
-  return positions.map((_, i) =>
-    pixels[4 * i + 2] === 1
-      ? [pixels[4 * i] as number, pixels[4 * i + 1] as number]
-      : null
+  return (await sampleOnGpuWithCounts(chunk, positions)).map(
+    sample => sample.velocity
   )
 }
 

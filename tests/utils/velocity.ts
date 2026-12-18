@@ -1,3 +1,4 @@
+import type { RegularGrid } from '@/geographic/regular-velocity-chunk'
 import { VelocityImage } from '@/utils/velocity-image'
 
 export function createVelocityImage(
@@ -6,15 +7,7 @@ export function createVelocityImage(
 ): VelocityImage {
   const data = new Uint8Array(width * height * 4).fill(128)
 
-  return new VelocityImage(
-    data,
-    width,
-    height,
-    -1,
-    -1,
-    2,
-    2
-  )
+  return new VelocityImage(data, width, height, -1, -1, 2, 2)
 }
 
 export function createConstantVelocityImage(
@@ -36,10 +29,7 @@ export function createConstantVelocityImage(
 export function createVelocityImageFromFunction(
   width: number,
   height: number,
-  velocity: (
-    x: number,
-    y: number
-  ) => [u: number, v: number]
+  velocity: (x: number, y: number) => [u: number, v: number]
 ): VelocityImage {
   const count = width * height
 
@@ -56,10 +46,21 @@ export function createVelocityImageFromFunction(
     }
   }
 
-  return VelocityImage.fromComponents(
-    u,
-    v,
-    width,
-    height
-  )
+  return VelocityImage.fromComponents(u, v, width, height)
+}
+
+export function buildField(
+  grid: RegularGrid,
+  f: (column: number, row: number) => [number, number] | null
+): { u: Float32Array; v: Float32Array } {
+  const u = new Float32Array(grid.nx * grid.ny)
+  const v = new Float32Array(grid.nx * grid.ny)
+  for (let row = 0; row < grid.ny; row++) {
+    for (let column = 0; column < grid.nx; column++) {
+      const value = f(column, row)
+      u[row * grid.nx + column] = value?.[0] ?? NaN
+      v[row * grid.nx + column] = value?.[1] ?? NaN
+    }
+  }
+  return { u, v }
 }

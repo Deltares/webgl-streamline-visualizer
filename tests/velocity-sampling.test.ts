@@ -1,33 +1,18 @@
+import { buildField } from './utils/velocity'
+import {
+  createGpuSampler,
+  sampleOnGpuWithCounts,
+  type Sample,
+  type TextureSource
+} from './utils/gpu-velocity'
 import { expect, test } from 'vite-plus/test'
 import {
   gridWraps,
   MISSING_FLOAT_SENTINEL,
   RegularVelocityChunk,
-  setVelocityGridUniforms,
-  type RegularGrid,
-  type VelocityTextureEncoding
+  type RegularGrid
 } from '@/geographic/regular-velocity-chunk'
-import { FragmentShader, VertexShader } from '@/utils/shader'
-import { ShaderProgram } from '@/utils/shader-program'
 import { VelocityImage } from '@/utils/velocity-image'
-import isMissingVelocity from '../src/shaders/is_missing_velocity.glsl?raw'
-import sampleVelocity from '../src/shaders/sample_velocity.glsl?raw'
-import { createWebGl2Context } from './utils'
-
-type Sample = [number, number] | null
-
-interface GpuSampleResult {
-  velocity: Sample
-  hasVelocity: boolean
-  fetchCount: number
-}
-
-interface TextureSource {
-  grid: RegularGrid
-  wraps: boolean
-  encoding: VelocityTextureEncoding
-  createTexture: (gl: WebGL2RenderingContext) => WebGLTexture
-}
 
 function fromChunk(chunk: RegularVelocityChunk): TextureSource {
   return {
@@ -35,189 +20,6 @@ function fromChunk(chunk: RegularVelocityChunk): TextureSource {
     wraps: chunk.wraps,
     encoding: { type: 'float' },
     createTexture: gl => chunk.createTexture(gl)
-  }
-}
-
-function buildField(
-  grid: RegularGrid,
-  f: (column: number, row: number) => [number, number] | null
-): { u: Float32Array; v: Float32Array } {
-  const u = new Float32Array(grid.nx * grid.ny)
-  const v = new Float32Array(grid.nx * grid.ny)
-  for (let row = 0; row < grid.ny; row++) {
-    for (let column = 0; column < grid.nx; column++) {
-      const value = f(column, row)
-      u[row * grid.nx + column] = value?.[0] ?? NaN
-      v[row * grid.nx + column] = value?.[1] ?? NaN
-    }
-  }
-  return { u, v }
-}
-
-interface GpuSampler {
-  sample: (
-    source: RegularVelocityChunk | TextureSource,
-    positions: [number, number][]
-  ) => GpuSampleResult[]
-  destruct: () => void
-}
-
-/**
- * Creates a reusable GPU harness that evaluates `sample_velocity` and
- * `has_velocity` while counting the exact number of `texelFetch` calls
- * executed inside `sample_velocity`.
- */
-async function createGpuSampler(): Promise<GpuSampler> {
-  const gl = createWebGl2Context()
-  if (!gl.getExtension('EXT_color_buffer_float')) {
-    throw new Error('EXT_color_buffer_float is required for this test.')
-  }
-
-  const vertex = new VertexShader(
-    gl,
-    `#version 300 es
-    void main() {
-      vec2 corners[3] = vec2[3](vec2(-1.0, -1.0), vec2(3.0, -1.0), vec2(-1.0, 3.0));
-      gl_Position = vec4(corners[gl_VertexID], 0.0, 1.0);
-    }`
-  )
-  const fragment = new FragmentShader(
-    gl,
-    `#version 300 es
-    precision highp float;
-    precision highp int;
-    int g_fetch_count = 0;
-    vec4 counted_texel_fetch(highp sampler2D s, ivec2 p, int lod) {
-      g_fetch_count++;
-      return texelFetch(s, p, lod);
-    }
-    #define texelFetch counted_texel_fetch
-    ${isMissingVelocity}
-    ${sampleVelocity}
-    #undef texelFetch
-    uniform sampler2D u_positions;
-    uniform highp sampler2D u_values;
-    uniform VelocityGrid u_grid;
-    out vec4 color;
-    void main() {
-      vec2 lonlat = radians(texelFetch(u_positions, ivec2(gl_FragCoord.x, 0), 0).xy);
-      g_fetch_count = 0;
-      vec2 velocity;
-      bool valid = sample_velocity(u_values, u_grid, lonlat, velocity);
-      int fetches = g_fetch_count;
-      bool has = has_velocity(u_values, u_grid, lonlat);
-      float flags = (valid ? 1.0 : 0.0) + (has ? 2.0 : 0.0);
-      color = vec4(velocity, flags, float(fetches));
-    }`
-  )
-  const program = new ShaderProgram(gl, vertex, fragment)
-  await program.link()
-  const framebuffer = gl.createFramebuffer()
-  if (!framebuffer) throw new Error('Failed to create framebuffer.')
-
-  const sample = (
-    source: RegularVelocityChunk | TextureSource,
-    positions: [number, number][]
-  ): GpuSampleResult[] => {
-    const count = positions.length
-    program.use()
-
-    const positionTexture = gl.createTexture()
-    gl.bindTexture(gl.TEXTURE_2D, positionTexture)
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST)
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST)
-    gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RG32F, count, 1)
-    gl.texSubImage2D(
-      gl.TEXTURE_2D,
-      0,
-      0,
-      0,
-      count,
-      1,
-      gl.RG,
-      gl.FLOAT,
-      Float32Array.from(positions.flat())
-    )
-
-    const valueTexture = source.createTexture(gl)
-
-    const target = gl.createTexture()
-    gl.bindTexture(gl.TEXTURE_2D, target)
-    gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RGBA32F, count, 1)
-    gl.bindFramebuffer(gl.FRAMEBUFFER, framebuffer)
-    gl.framebufferTexture2D(
-      gl.FRAMEBUFFER,
-      gl.COLOR_ATTACHMENT0,
-      gl.TEXTURE_2D,
-      target,
-      0
-    )
-    expect(gl.checkFramebufferStatus(gl.FRAMEBUFFER)).toBe(
-      gl.FRAMEBUFFER_COMPLETE
-    )
-
-    gl.activeTexture(gl.TEXTURE0)
-    gl.bindTexture(gl.TEXTURE_2D, positionTexture)
-    gl.uniform1i(program.getUniformLocation('u_positions'), 0)
-    gl.activeTexture(gl.TEXTURE1)
-    gl.bindTexture(gl.TEXTURE_2D, valueTexture)
-    gl.uniform1i(program.getUniformLocation('u_values'), 1)
-    if (source instanceof RegularVelocityChunk) {
-      source.setUniforms(program, 'u_grid')
-    } else {
-      setVelocityGridUniforms(
-        program,
-        'u_grid',
-        source.grid,
-        source.wraps,
-        source.encoding
-      )
-    }
-
-    gl.viewport(0, 0, count, 1)
-    gl.drawArrays(gl.TRIANGLES, 0, 3)
-
-    const pixels = new Float32Array(4 * count)
-    gl.readPixels(0, 0, count, 1, gl.RGBA, gl.FLOAT, pixels)
-    expect(gl.getError()).toBe(gl.NO_ERROR)
-
-    gl.bindFramebuffer(gl.FRAMEBUFFER, null)
-    gl.deleteTexture(positionTexture)
-    gl.deleteTexture(valueTexture)
-    gl.deleteTexture(target)
-
-    return positions.map((_, i) => {
-      const flags = Math.round(pixels[4 * i + 2] as number)
-      const valid = (flags & 1) !== 0
-      const hasVelocity = (flags & 2) !== 0
-      return {
-        velocity: valid
-          ? [pixels[4 * i] as number, pixels[4 * i + 1] as number]
-          : null,
-        hasVelocity,
-        fetchCount: Math.round(pixels[4 * i + 3] as number)
-      }
-    })
-  }
-
-  return {
-    sample,
-    destruct: () => {
-      program.destruct()
-      gl.deleteFramebuffer(framebuffer)
-    }
-  }
-}
-
-async function sampleOnGpuWithCounts(
-  source: RegularVelocityChunk | TextureSource,
-  positions: [number, number][]
-): Promise<GpuSampleResult[]> {
-  const sampler = await createGpuSampler()
-  try {
-    return sampler.sample(source, positions)
-  } finally {
-    sampler.destruct()
   }
 }
 
@@ -292,9 +94,10 @@ test('sample_velocity uses at most 4 texel fetches and matches CPU across all 4 
         result.fetchCount,
         `${name} (${fx}, ${fy}) fetch count`
       ).toBeLessThanOrEqual(4)
-      expect(result.fetchCount, `${name} (${fx}, ${fy}) exact fetch count`).toBe(
-        expectedFetches
-      )
+      expect(
+        result.fetchCount,
+        `${name} (${fx}, ${fy}) exact fetch count`
+      ).toBe(expectedFetches)
       expect(result.hasVelocity, `${name} (${fx}, ${fy}) has_velocity`).toBe(
         expected !== null
       )
@@ -445,15 +248,40 @@ test('sample_velocity wraps across the antimeridian in all quadrants, including 
   const cases: { label: string; lon: number; lat: number; fetches: number }[] =
     [
       // Across seam between col 35 (350°) and col 0 (0°), all 4 quadrants.
-      { label: 'seam q00 (col -0.75, row 6.25)', lon: -7.5, lat: 27.5, fetches: 4 },
-      { label: 'seam q10 (col -0.25, row 6.25)', lon: -2.5, lat: 27.5, fetches: 4 },
-      { label: 'seam q01 (col -0.75, row 6.75)', lon: -7.5, lat: 22.5, fetches: 4 },
-      { label: 'seam q11 (col -0.25, row 6.75)', lon: -2.5, lat: 22.5, fetches: 4 },
+      {
+        label: 'seam q00 (col -0.75, row 6.25)',
+        lon: -7.5,
+        lat: 27.5,
+        fetches: 4
+      },
+      {
+        label: 'seam q10 (col -0.25, row 6.25)',
+        lon: -2.5,
+        lat: 27.5,
+        fetches: 4
+      },
+      {
+        label: 'seam q01 (col -0.75, row 6.75)',
+        lon: -7.5,
+        lat: 22.5,
+        fetches: 4
+      },
+      {
+        label: 'seam q11 (col -0.25, row 6.75)',
+        lon: -2.5,
+        lat: 22.5,
+        fetches: 4
+      },
       // Same positions expressed near +360°.
       { label: 'seam +360 q00', lon: 352.5, lat: 27.5, fetches: 4 },
       { label: 'seam +360 q10', lon: 357.5, lat: 27.5, fetches: 4 },
       // Missing wrapped neighbour at (35, 5): nearest is (0, 5) -> valid with 4 fetches.
-      { label: 'missing wrapped neighbour (nearest valid)', lon: -2.5, lat: 37.5, fetches: 4 },
+      {
+        label: 'missing wrapped neighbour (nearest valid)',
+        lon: -2.5,
+        lat: 37.5,
+        fetches: 4
+      },
       // Nearest IS the missing wrapped cell (35, 5) -> invalid with 1 fetch.
       { label: 'missing wrapped nearest', lon: -7.5, lat: 37.5, fetches: 1 }
     ]
@@ -606,10 +434,7 @@ test('sample_velocity works across RG8, RG16F, and RG32F encodings (including EP
         mercGrid.x0 + 1.8 * mercGrid.dx,
         mercGrid.y0 + 1.2 * mercGrid.dy
       ), // nearest (2, 1) missing
-      toLonLat(
-        mercGrid.x0 + 1.3 * mercGrid.dx,
-        mercGrid.y0 + 1.2 * mercGrid.dy
-      ) // nearest (1, 1) valid, (2, 1) missing
+      toLonLat(mercGrid.x0 + 1.3 * mercGrid.dx, mercGrid.y0 + 1.2 * mercGrid.dy) // nearest (1, 1) valid, (2, 1) missing
     ]
     const mercResults = sampler.sample(mercChunk, mercPositions)
     expect(mercResults[0]!.fetchCount).toBe(4)
