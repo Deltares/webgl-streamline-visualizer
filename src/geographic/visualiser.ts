@@ -94,9 +94,14 @@ export class GeographicStreamlineVisualiser {
   private height: number
   private _numParticles: number
   private density: DensityGrid | null = null
+  private pendingDensity: DensityGrid | null = null
+  private densityInit: Promise<void> | null = null
   private _options: StreamlineVisualiserOptions
   private isRendering = false
+  private isDestroyed = false
+  private isCameraMoving = false
 
+  private readonly onProgramsReady?: () => void
   private readonly programs: GeographicProgramCache
   private fadeRenderer: FadeRenderer | null = null
   private compositeCachedProgram: ShaderProgram | null = null
@@ -163,7 +168,16 @@ export class GeographicStreamlineVisualiser {
     this.height = height
     this._numParticles = numParticles
     this._options = { ...options }
-    this.programs = new GeographicProgramCache(gl, onProgramsReady)
+    this.onProgramsReady = onProgramsReady
+    this.programs = new GeographicProgramCache(
+      gl,
+      () => this.isDensityEnabled,
+      onProgramsReady
+    )
+  }
+
+  private get isDensityEnabled(): boolean {
+    return Boolean(this._options.adaptiveDensity || this._options.densityHeatmap)
   }
 
   get options(): StreamlineVisualiserOptions {
@@ -203,11 +217,11 @@ export class GeographicStreamlineVisualiser {
       new VertexShader(gl, fullscreenVertexShaderSource),
       new FragmentShader(gl, compositeCachedFragmentShaderSource)
     )
-    const density = new DensityGrid(gl, true)
+    const density = this.isDensityEnabled ? new DensityGrid(gl, true) : null
     const spawnPyramid = new SpawnPyramid(gl)
     const perimeterTree = new PerimeterTree(gl, 2)
     const results = await Promise.allSettled([
-      density.initialise(),
+      density ? density.initialise() : Promise.resolve(),
       programFade.link(),
       compositeCachedProgram.link(),
       spawnPyramid.initialise(),
@@ -217,7 +231,7 @@ export class GeographicStreamlineVisualiser {
       (result): result is PromiseRejectedResult => result.status === 'rejected'
     )
     if (rejected) {
-      density.destruct()
+      density?.destruct()
       programFade.destruct()
       compositeCachedProgram.destruct()
       spawnPyramid.destruct()
@@ -268,9 +282,14 @@ export class GeographicStreamlineVisualiser {
   destruct(): void {
     const gl = this.gl
     this.isRendering = false
+    this.isDestroyed = true
+    this.isCameraMoving = false
     gl.useProgram(null)
+    this.pendingDensity?.destruct()
+    this.pendingDensity = null
     this.density?.destruct()
     this.density = null
+    this.densityInit = null
     this.programs.destruct()
     this.fadeRenderer?.destruct()
     this.fadeRenderer = null
@@ -475,6 +494,44 @@ export class GeographicStreamlineVisualiser {
       this.releaseMagnitudeCache()
     }
     if (this.colormap) this.updateSpeedCurve()
+
+    if (isDensityActive && this.isInitialised) {
+      await Promise.all([
+        this.ensureDensity(),
+        this.programs.ensureCount(this.view?.shaderData.variantName)
+      ])
+    }
+  }
+
+  private async ensureDensity(): Promise<void> {
+    if (this.density || this.isDestroyed) return
+    if (!this.densityInit) {
+      const density = new DensityGrid(this.gl, true)
+      this.pendingDensity = density
+      const pending = density
+        .initialise()
+        .then(() => {
+          if (this.pendingDensity === density) this.pendingDensity = null
+          if (this.isDestroyed) {
+            density.destruct()
+            return
+          }
+          this.density = density
+          this.onProgramsReady?.()
+        })
+        .catch(error => {
+          if (this.pendingDensity === density) this.pendingDensity = null
+          density.destruct()
+          if (this.isDestroyed) return
+          throw error
+        })
+        .finally(() => {
+          if (this.pendingDensity === density) this.pendingDensity = null
+          if (this.densityInit === pending) this.densityInit = null
+        })
+      this.densityInit = pending
+    }
+    await this.densityInit
   }
 
   /** Sets the per-frame input; call it before every {@link renderFrame}. */
@@ -499,6 +556,7 @@ export class GeographicStreamlineVisualiser {
       this.isViewportTreeStale = true
     }
     this.view = view
+    this.isCameraMoving = view.cameraChanged
     if (view.cameraChanged) {
       this.invalidateMagnitudeCache()
       this.density?.reset()
@@ -528,12 +586,15 @@ export class GeographicStreamlineVisualiser {
     const programs = this.programs.get(this.view.shaderData)
     if (!programs) return
 
+    const cameraMoving = this.isCameraMoving
+    this.isCameraMoving = false
+
     this.prepareRenderState()
     this.updateSpawnData(programs)
     this.prepareParticles(dt)
     this.renderTrails(programs, dt)
     this.renderComposite(programs)
-    this.updateDensity(programs, dt)
+    this.updateDensity(programs, dt, cameraMoving)
     this.restoreRenderState()
   }
 
@@ -611,7 +672,11 @@ export class GeographicStreamlineVisualiser {
     }
   }
 
-  private updateDensity(programs: NonNullable<ReturnType<typeof this.programs.get>>, dt: number): void {
+  private updateDensity(
+    programs: NonNullable<ReturnType<typeof this.programs.get>>,
+    dt: number,
+    cameraMoving: boolean
+  ): void {
     const {
       view,
       fieldMeta,
@@ -621,7 +686,8 @@ export class GeographicStreamlineVisualiser {
     } = this
 
     if (
-      !(this._options.adaptiveDensity || this._options.densityHeatmap) ||
+      !this.isDensityEnabled ||
+      cameraMoving ||
       !this.density ||
       !view ||
       !fieldMeta ||
@@ -632,6 +698,9 @@ export class GeographicStreamlineVisualiser {
       return
     }
 
+    const count = programs.getCount(this.onProgramsReady)
+    if (!count) return
+
     const gl = this.gl
 
     const densityUpdated = this.density.update(
@@ -640,7 +709,7 @@ export class GeographicStreamlineVisualiser {
       this.height,
       this._numParticles,
       outputBuffers.data,
-      programs.count,
+      count,
       p => {
         setSpawnProjection(p, view.projectionData)
         bindTexture(p, 'u_velocity_values', 0, velocityTexture)
@@ -654,13 +723,10 @@ export class GeographicStreamlineVisualiser {
         )
       },
       () => {
-        setProjectionUniforms(programs.count, view.projectionData)
+        setProjectionUniforms(count, view.projectionData)
 
         for (let i = view.worldCopies[0]; i <= view.worldCopies[1]; i++) {
-          gl.uniform1f(
-            programs.count.getUniformLocation('u_world_offset'),
-            i
-          )
+          gl.uniform1f(count.getUniformLocation('u_world_offset'), i)
 
           gl.drawArrays(gl.POINTS, 0, this._numParticles)
         }

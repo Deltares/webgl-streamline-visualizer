@@ -3083,3 +3083,316 @@ test('viewportBuffer perimeter tree row caches stationary frames and invalidates
   expect(gl.getError()).toBe(gl.NO_ERROR)
   v.destruct()
 })
+
+test('geographic visualiser compiles DensityGrid and count shader lazily when density features are disabled', async () => {
+  const gl = createContext()
+  const textures: WebGLTexture[] = []
+  const framebuffers: WebGLFramebuffer[] = []
+  const buffers: WebGLBuffer[] = []
+  const vaos: WebGLVertexArrayObject[] = []
+  const programs: WebGLProgram[] = []
+  const shaders: WebGLShader[] = []
+  const origTex = gl.createTexture.bind(gl)
+  const origFbo = gl.createFramebuffer.bind(gl)
+  const origBuf = gl.createBuffer.bind(gl)
+  const origVao = gl.createVertexArray.bind(gl)
+  const origProg = gl.createProgram.bind(gl)
+  const origShader = gl.createShader.bind(gl)
+  vi.spyOn(gl, 'createTexture').mockImplementation(() => {
+    const t = origTex()
+    if (t) textures.push(t)
+    return t
+  })
+  vi.spyOn(gl, 'createFramebuffer').mockImplementation(() => {
+    const f = origFbo()
+    if (f) framebuffers.push(f)
+    return f
+  })
+  vi.spyOn(gl, 'createBuffer').mockImplementation(() => {
+    const b = origBuf()
+    if (b) buffers.push(b)
+    return b
+  })
+  vi.spyOn(gl, 'createVertexArray').mockImplementation(() => {
+    const vao = origVao()
+    if (vao) vaos.push(vao)
+    return vao
+  })
+  vi.spyOn(gl, 'createProgram').mockImplementation(() => {
+    const p = origProg()
+    if (p) programs.push(p)
+    return p
+  })
+  vi.spyOn(gl, 'createShader').mockImplementation(type => {
+    const s = origShader(type)
+    if (s) shaders.push(s)
+    return s
+  })
+
+  const v = await createVisualiser(
+    gl,
+    64,
+    createOptions({ adaptiveDensity: false, densityHeatmap: false }),
+    createColormap()
+  )
+  const internals = v as unknown as {
+    density: unknown
+    programs: { peek(name: string): GeographicPrograms | null }
+  }
+  expect(internals.density).toBeNull()
+  expect(internals.programs.peek('mercator')?.count).toBeNull()
+  const programsBeforeDensity = programs.length
+
+  v.setVelocityField(
+    globalField(() => [10, 0]),
+    true
+  )
+  v.setView(worldView(5000))
+  v.start()
+  v.renderFrame(1 / 60)
+  expect(internals.density).toBeNull()
+  expect(internals.programs.peek('mercator')?.count).toBeNull()
+  expect(programs.length).toBe(programsBeforeDensity)
+
+  // Toggling density on compiles DensityGrid (4 programs) + count (1 program).
+  await Promise.all([
+    v.updateOptions({ adaptiveDensity: true }),
+    v.updateOptions({ densityHeatmap: true })
+  ])
+  expect(internals.density).not.toBeNull()
+  expect(internals.programs.peek('mercator')?.count).not.toBeNull()
+  expect(programs.length).toBe(programsBeforeDensity + 5)
+
+  v.renderFrame(1 / 60)
+  expect(gl.getError()).toBe(gl.NO_ERROR)
+  for (const s of shaders) expect(gl.isShader(s)).toBe(false)
+
+  v.destruct()
+  for (const t of textures) expect(gl.isTexture(t)).toBe(false)
+  for (const f of framebuffers) expect(gl.isFramebuffer(f)).toBe(false)
+  for (const b of buffers) expect(gl.isBuffer(b)).toBe(false)
+  for (const vao of vaos) expect(gl.isVertexArray(vao)).toBe(false)
+  for (const p of programs) expect(gl.isProgram(p)).toBe(false)
+  expect(gl.getError()).toBe(gl.NO_ERROR)
+
+  // Initializing with density enabled compiles DensityGrid and count eagerly.
+  const eager = await createVisualiser(
+    gl,
+    64,
+    createOptions({ adaptiveDensity: true }),
+    createColormap()
+  )
+  const eagerInternals = eager as unknown as {
+    density: unknown
+    programs: { peek(name: string): GeographicPrograms | null }
+  }
+  expect(eagerInternals.density).not.toBeNull()
+  expect(eagerInternals.programs.peek('mercator')?.count).not.toBeNull()
+  eager.destruct()
+  expect(gl.getError()).toBe(gl.NO_ERROR)
+})
+
+test('geographic visualiser defers density rebuilds during camera motion and rebuilds once settled', async () => {
+  const gl = createContext()
+  const v = await createVisualiser(
+    gl,
+    256,
+    createOptions({ adaptiveDensity: true, densityHeatmap: true }),
+    createColormap()
+  )
+  v.setVelocityField(
+    globalField(() => [10, 0]),
+    true
+  )
+  const baseView = worldView(5000)
+  v.setView(baseView)
+  v.start()
+
+  const density = (
+    v as unknown as {
+      density: {
+        texture: WebGLTexture | undefined
+        update: (...args: unknown[]) => boolean
+      }
+    }
+  ).density
+  const updateSpy = vi.spyOn(density, 'update')
+  const fenceSpy = vi.spyOn(gl, 'fenceSync')
+
+  // Settled initial frame builds the density grid immediately.
+  v.renderFrame(1 / 60)
+  expect(updateSpy).toHaveBeenCalledTimes(1)
+  expect(density.texture).toBeDefined()
+  const fencesAfterFirstBuild = fenceSpy.mock.calls.length
+  expect(fencesAfterFirstBuild).toBe(1)
+
+  // Continuous camera motion defers density rebuilds and avoids PBO fence churn.
+  for (let i = 0; i < 5; i++) {
+    v.setView({ ...baseView, cameraChanged: true })
+    v.renderFrame(1 / 60)
+    expect(density.texture).toBeUndefined()
+  }
+  expect(updateSpy).toHaveBeenCalledTimes(1)
+  expect(fenceSpy).toHaveBeenCalledTimes(fencesAfterFirstBuild)
+
+  // First settled frame immediately rebuilds the density grid.
+  v.setView({ ...baseView, cameraChanged: false })
+  v.renderFrame(1 / 60)
+  expect(updateSpy).toHaveBeenCalledTimes(2)
+  expect(density.texture).toBeDefined()
+  expect(fenceSpy).toHaveBeenCalledTimes(fencesAfterFirstBuild + 1)
+
+  // Calling setView({ cameraChanged: true }) once followed by repeated
+  // renderFrame calls only defers the moving frame and rebuilds on the next.
+  v.setView({ ...baseView, cameraChanged: true })
+  v.renderFrame(1 / 60)
+  expect(updateSpy).toHaveBeenCalledTimes(2)
+  expect(density.texture).toBeUndefined()
+  v.renderFrame(1 / 60)
+  expect(updateSpy).toHaveBeenCalledTimes(3)
+  expect(density.texture).toBeDefined()
+
+  expect(gl.getError()).toBe(gl.NO_ERROR)
+  v.destruct()
+})
+
+test('geographic visualiser compiles count shader across pre-cached and new projection variants when density is enabled', async () => {
+  const gl = createContext()
+  const v = await createVisualiser(
+    gl,
+    128,
+    createOptions({ adaptiveDensity: false }),
+    createColormap()
+  )
+  const globeVariant = (variantName: string): ProjectionShaderData => ({
+    ...mercatorShaderData,
+    variantName
+  })
+  const globePrepared = globeVariant('globe-prepared')
+  const globeLazy = globeVariant('globe-lazy')
+  const globeFresh = globeVariant('globe-fresh')
+
+  // Pre-cache two globe variants while density is disabled (count must remain null).
+  await v.prepare(globePrepared)
+  await v.prepare(globeLazy)
+  const internals = v as unknown as {
+    density: { texture: WebGLTexture | undefined } | null
+    programs: { peek(name: string): GeographicPrograms | null }
+  }
+  expect(internals.programs.peek('mercator')?.count).toBeNull()
+  expect(internals.programs.peek('globe-prepared')?.count).toBeNull()
+  expect(internals.programs.peek('globe-lazy')?.count).toBeNull()
+
+  v.setVelocityField(
+    globalField(() => [10, 0]),
+    true
+  )
+  const baseView = worldView(5000)
+  v.setView(baseView)
+  v.start()
+
+  // Enabling adaptiveDensity compiles count for the active variant ('mercator'),
+  // leaving inactive pre-cached variants uncompiled until needed.
+  await v.updateOptions({ adaptiveDensity: true })
+  expect(internals.density).not.toBeNull()
+  expect(internals.programs.peek('mercator')?.count).not.toBeNull()
+  expect(internals.programs.peek('globe-prepared')?.count).toBeNull()
+  expect(internals.programs.peek('globe-lazy')?.count).toBeNull()
+
+  // Calling prepare() on an already-cached variant while density is enabled must
+  // compile its missing count program so the first frame uses it immediately.
+  await v.prepare(globePrepared)
+  expect(internals.programs.peek('globe-prepared')?.count).not.toBeNull()
+  v.setView({ ...baseView, shaderData: globePrepared })
+  v.renderFrame(1 / 60)
+  expect(internals.density?.texture).toBeDefined()
+
+  // Switching directly to a pre-cached variant without prepare() lazily triggers
+  // count compilation via getCount() and works cleanly once linked.
+  v.setView({ ...baseView, shaderData: globeLazy })
+  v.renderFrame(1 / 60)
+  await internals.programs.peek('globe-lazy')?.ensureCount()
+  expect(internals.programs.peek('globe-lazy')?.count).not.toBeNull()
+  v.renderFrame(1 / 60)
+  expect(internals.density?.texture).toBeDefined()
+
+  // Switching to a brand-new variant while density is enabled compiles count
+  // eagerly alongside the other projection programs.
+  await v.prepare(globeFresh)
+  expect(internals.programs.peek('globe-fresh')?.count).not.toBeNull()
+  v.setView({ ...baseView, shaderData: globeFresh })
+  v.renderFrame(1 / 60)
+  expect(internals.density?.texture).toBeDefined()
+
+  expect(gl.getError()).toBe(gl.NO_ERROR)
+  v.destruct()
+})
+
+test('geographic visualiser destructs in-flight lazy DensityGrid and count shader immediately without unhandled rejection', async () => {
+  const gl = createContext()
+  const v = await createVisualiser(
+    gl,
+    64,
+    createOptions({ adaptiveDensity: false, densityHeatmap: false }),
+    createColormap()
+  )
+  v.setVelocityField(
+    globalField(() => [10, 0]),
+    true
+  )
+  v.setView(worldView(5000))
+  v.start()
+
+  const COMPLETION_STATUS_KHR = 0x91b1
+  const origGetExtension = gl.getExtension.bind(gl)
+  vi.spyOn(gl, 'getExtension').mockImplementation((name: string) => {
+    if (name === 'KHR_parallel_shader_compile') {
+      return { COMPLETION_STATUS_KHR }
+    }
+    return origGetExtension(name)
+  })
+  const origGetProgramParameter = gl.getProgramParameter.bind(gl)
+  vi.spyOn(gl, 'getProgramParameter').mockImplementation((prog, pname) => {
+    if (pname === COMPLETION_STATUS_KHR) return false
+    return origGetProgramParameter(prog, pname)
+  })
+
+  const pendingPrograms: WebGLProgram[] = []
+  const pendingShaders: WebGLShader[] = []
+  const pendingVaos: WebGLVertexArrayObject[] = []
+  const origProg = gl.createProgram.bind(gl)
+  const origShader = gl.createShader.bind(gl)
+  const origVao = gl.createVertexArray.bind(gl)
+  vi.spyOn(gl, 'createProgram').mockImplementation(() => {
+    const p = origProg()
+    if (p) pendingPrograms.push(p)
+    return p
+  })
+  vi.spyOn(gl, 'createShader').mockImplementation(type => {
+    const s = origShader(type)
+    if (s) pendingShaders.push(s)
+    return s
+  })
+  vi.spyOn(gl, 'createVertexArray').mockImplementation(() => {
+    const vao = origVao()
+    if (vao) pendingVaos.push(vao)
+    return vao
+  })
+  const errorSpy = vi.spyOn(console, 'error')
+
+  const pendingUpdate = v.updateOptions({ adaptiveDensity: true })
+  // 4 DensityGrid passes + 1 GeographicPrograms.count program.
+  expect(pendingPrograms).toHaveLength(5)
+  expect(pendingShaders.length).toBeGreaterThan(0)
+  expect(pendingVaos).toHaveLength(1)
+
+  // Destructing while linking is polling must immediately free all pending GPU resources.
+  v.destruct()
+  for (const p of pendingPrograms) expect(gl.isProgram(p)).toBe(false)
+  for (const s of pendingShaders) expect(gl.isShader(s)).toBe(false)
+  for (const vao of pendingVaos) expect(gl.isVertexArray(vao)).toBe(false)
+
+  await expect(pendingUpdate).resolves.toBeUndefined()
+  expect(errorSpy).not.toHaveBeenCalled()
+  expect(gl.getError()).toBe(gl.NO_ERROR)
+})
