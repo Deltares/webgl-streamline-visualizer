@@ -2667,3 +2667,122 @@ test('updateOptions works before initialise and zero viewport is guarded with de
   expect(gl.getError()).toBe(gl.NO_ERROR)
   v.destruct()
 })
+
+test('EPSG:3857 south-to-north grid supports inflow seeding and boundary overlay', async () => {
+  const gl = createContext()
+  const n = 128
+  const v = await createVisualiser(
+    gl,
+    n,
+    createOptions({ inflowSeeding: true, boundaryOverlay: true, maxAge: 5 }),
+    createColormap()
+  )
+  // Mercator box spanning [-half, +half] in x and y, rows running south to north (dy > 0).
+  const half = 5_000_000
+  const nx = 10
+  const ny = 10
+  const dx = (2 * half) / nx
+  const dy = (2 * half) / ny
+  const grid: RegularGrid = {
+    crs: 'EPSG:3857',
+    nx,
+    ny,
+    x0: -half + dx / 2,
+    y0: -half + dy / 2,
+    dx,
+    dy
+  }
+  // Pure northward flow -> south edge is inflow (green), north edge is outflow (red).
+  v.setVelocityField(
+    RegularVelocityChunk.fromComponents(
+      grid,
+      new Float32Array(nx * ny),
+      new Float32Array(nx * ny).fill(10)
+    ),
+    true
+  )
+  v.setView(worldView(5000))
+  v.start()
+  const northLat = Math.atan(Math.sinh(half / EARTH_RADIUS))
+  const southLat = -northLat
+  const data = new Float32Array(4 * n)
+  for (let i = 0; i < n; i++) data.set([0, northLat - 0.00001, 0, 1], 4 * i)
+  writeParticles(v, data, new Float32Array(n).fill(1))
+  propagate(v, 0.02, 1)
+  const after = readParticles(gl, v, n)
+  for (let i = 0; i < n; i++) {
+    expect(after.data[4 * i + 1]!).toBeGreaterThanOrEqual(southLat - 1e-4)
+    expect(after.data[4 * i + 1]!).toBeLessThan(southLat + 0.01)
+    expect(after.ages[i]).toBeCloseTo(1.02)
+  }
+  v.renderFrame(1 / 60)
+  const rgb = (x: number, y: number) => {
+    const pixel = new Uint8Array(4)
+    gl.readPixels(x, y, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, pixel)
+    return Array.from(pixel.slice(0, 3))
+  }
+  // In WebGL readPixels (y=0 bottom), half=5e6 m corresponds to ~31.9 px from centre (128).
+  expect(rgb(128, 97)).toEqual([0, 224, 89])
+  expect(rgb(128, 159)).toEqual([255, 31, 31])
+  expect(gl.getError()).toBe(gl.NO_ERROR)
+  v.destruct()
+})
+
+test('horizon buffer thins outgoing trajectories approaching the globe limb', async () => {
+  const gl = createContext()
+  const n = 512
+  const v = await createVisualiser(
+    gl,
+    n,
+    createOptions({ horizonBuffer: true, maxAge: 5 }),
+    createColormap()
+  )
+  const scale = Math.sqrt(8)
+  const matrix = [scale, 0, 0, 0, 0, scale, 0, 0, 0, 0, 0, -1, 0, 0, 0, 3]
+  const shaderData = {
+    variantName: 'test-globe-thin',
+    define: '#define GLOBE',
+    vertexShaderPrelude: `const float PI=3.141592653589793;
+    uniform mat4 u_projection_matrix;
+    vec4 projectTile(vec2 p){
+      float a=(p.x-0.5)*2.0*PI;
+      float b=atan(sinh((0.5-p.y)*2.0*PI));
+      return u_projection_matrix*vec4(sin(a)*cos(b),sin(b),cos(a)*cos(b),1.0);
+    }
+    vec4 projectTile(vec2 p,vec2 raw){return projectTile(p);}`
+  }
+  await v.prepare(shaderData)
+  v.setVelocityField(
+    globalField(() => [10, 0]),
+    true
+  )
+  v.setView({
+    ...worldView(5000),
+    shaderData,
+    projectionData: {
+      ...worldProjection,
+      mainMatrix: matrix,
+      projectionTransition: 1,
+      clippingPlane: [0, 0, 1, -1 / 3]
+    }
+  })
+  v.start()
+  // Place particles just inside the eastern outgoing limb moving eastward toward the horizon.
+  const eastLimb = Math.acos(1 / 3)
+  const data = new Float32Array(4 * n)
+  for (let i = 0; i < n; i++) {
+    data.set([eastLimb - 0.008, 0, 1, 0], 4 * i)
+  }
+  writeParticles(v, data, new Float32Array(n).fill(1))
+  propagate(v, 0.05, 1)
+  const after = readParticles(gl, v, n)
+  let thinned = 0
+  for (let i = 0; i < n; i++) {
+    if (after.ages[i] === 0) thinned++
+  }
+  // Outgoing trajectories approaching the limb should be partially thinned/respawned.
+  expect(thinned).toBeGreaterThan(20)
+  expect(thinned).toBeLessThan(n)
+  expect(gl.getError()).toBe(gl.NO_ERROR)
+  v.destruct()
+})
