@@ -1,3 +1,4 @@
+import { clampFrameDt } from '../utils/frame-time'
 import { DensityGrid, bindDensity } from '../render/density'
 import { PERIMETER_BINS, PerimeterTree } from '../render/perimeter-tree'
 import fadeVertexShaderSource from '../shaders/fade.vert.glsl'
@@ -592,9 +593,10 @@ export class GeographicStreamlineVisualiser {
     this.prepareRenderState()
     this.updateSpawnData(programs)
     this.prepareParticles(dt)
-    this.renderTrails(programs, dt)
+    const clampedDt = clampFrameDt(dt, this._options.maxDt)
+    this.renderTrails(programs, clampedDt)
     this.renderComposite(programs)
-    this.updateDensity(programs, dt, cameraMoving)
+    this.updateDensity(programs, clampedDt, cameraMoving)
     this.restoreRenderState()
   }
 
@@ -624,7 +626,7 @@ export class GeographicStreamlineVisualiser {
   private prepareParticles(dt: number): void {
     // Large time steps (e.g. when the window loses focus) would make all
     // particles die and be reborn together; spread their ages again.
-    if (dt > 0.1 * this._options.maxAge) {
+    if (Number.isFinite(dt) && dt > 0.1 * this._options.maxAge) {
       this.resetAges()
     }
 

@@ -119,7 +119,9 @@ test('fading decreases trail alpha in place and keeps its colour', async () => {
 
 test('renderFrame renders without errors with substeps', async () => {
   const gl = createWebGl2Context()
-  const { visualiser } = await createVisualiser(gl)
+  const { visualiser } = await createVisualiser(gl, {
+    options: { maxDt: Infinity }
+  })
 
   visualiser.start()
 
@@ -807,4 +809,190 @@ test('planar visualiser destructs in-flight lazy DensityGrid immediately without
   const { visualiser: v } = await createVisualiser(gl, { autoCleanup: false })
 
   await expectPendingDensityCleanup(gl, v)
+})
+
+test('clamps large tab-resume dt to default maxDt while still resetting ages from raw dt', async () => {
+  const gl = createWebGl2Context()
+  const size = 64
+  const numParticles = 64
+  const { visualiser, internals } = await createVisualiser(gl, {
+    width: size,
+    height: size,
+    numParticles: numParticles,
+    velocityImage: createConstantVelocityImage(size, size, 1, 0),
+    options: {
+      style: StreamlineStyle.LightParticlesOnMagnitude,
+      particleSize: 2,
+      speedFactor: 1,
+      fadeAmountPerSecond: 1,
+      maxDisplacement: 0.64, // dtMin = ((0.64 / 64) * 2) / 1 = 0.02 s
+      maxAge: 10,
+      adaptiveDensity: true
+    }
+  })
+  visualiser.start()
+
+  expect(internals.dtMin).toBeCloseTo(0.02, 6)
+
+  const initialData = new Float32Array(numParticles * 4)
+  for (let i = 0; i < numParticles; i++) {
+    initialData.set([0, 0, 1, 0], 4 * i)
+  }
+  internals.particlePropagator.buffers.initialise(
+    initialData,
+    new Float32Array(numParticles).fill(0.5)
+  )
+  fillTrailTexture(gl, internals, [1, 1, 1, 200 / 255])
+
+  const resetAgesSpy = vi.spyOn(internals.particlePropagator, 'resetAges')
+  const updateSpy = vi.spyOn(internals.particlePropagator, 'update')
+  const fadeSpy = vi.spyOn(internals.fadeRenderer, 'render')
+  const densitySpy = vi.spyOn(
+    (
+      visualiser as unknown as {
+        density: { update(...args: unknown[]): boolean }
+      }
+    ).density,
+    'update'
+  )
+
+  // Tab resume with raw dt = 5.0 s (> 0.1 * maxAge = 1.0 s), default maxDt = 0.1 s.
+  visualiser.renderFrame(5.0)
+
+  // Raw dt triggers age de-synchronisation.
+  expect(resetAgesSpy).toHaveBeenCalledTimes(1)
+  // Clamped dt (0.1 s) runs 5 substeps of 0.02 s instead of 32.
+  expect(updateSpy).toHaveBeenCalledTimes(5)
+  const totalDt = updateSpy.mock.calls.reduce((sum, [dtSub]) => sum + dtSub, 0)
+  expect(totalDt).toBeCloseTo(0.1, 6)
+  // Fade amount and density update receive clamped dt (0.1 s), preserving trails.
+  expect(fadeSpy).toHaveBeenCalledTimes(1)
+  expect(fadeSpy.mock.calls[0]![0]).toBeCloseTo(0.1, 6)
+  expect(densitySpy).toHaveBeenCalledTimes(1)
+  expect(densitySpy.mock.calls[0]![0]).toBeCloseTo(0.1, 6)
+
+  const trailPixels = readTexture(gl, internals.trailTexture, size, size)
+  // Corner pixel (0, 0) was not overwritten by particles near centre; alpha
+  // faded by ~0.1 (from 200 to ~175), not wiped to 0.
+  expect(trailPixels[3]).toBeGreaterThan(150)
+
+  const updated = new Float32Array(numParticles * 4)
+  gl.bindBuffer(gl.ARRAY_BUFFER, internals.particlePropagator.buffers.data)
+  gl.getBufferSubData(gl.ARRAY_BUFFER, 0, updated)
+  let movedByClampedDt = 0
+  for (let i = 0; i < numParticles; i++) {
+    expect(Number.isFinite(updated[4 * i])).toBe(true)
+    expect(Number.isFinite(updated[4 * i + 1])).toBe(true)
+    if (
+      Math.abs(updated[4 * i]! - 0.1) < 1e-4 &&
+      Math.abs(updated[4 * i + 1]!) < 1e-4
+    ) {
+      movedByClampedDt++
+    }
+  }
+  // Over 95% of particles have reset age <= 9.9 and advance by exactly 0.1 clip units.
+  expect(movedByClampedDt).toBeGreaterThanOrEqual(55)
+  expect(gl.getError()).toBe(gl.NO_ERROR)
+})
+
+test('respects custom maxDt and Infinity maxDt in StreamlineVisualiser', async () => {
+  const gl = createWebGl2Context()
+  const size = 64
+  const { visualiser, internals } = await createVisualiser(gl, {
+    width: size,
+    height: size,
+    numParticles: 32,
+    velocityImage: createConstantVelocityImage(size, size, 1, 0),
+    options: {
+      style: StreamlineStyle.LightParticlesOnMagnitude,
+      particleSize: 2,
+      speedFactor: 1,
+      fadeAmountPerSecond: 1,
+      maxDisplacement: 0.64, // dtMin = 0.02 s
+      maxAge: 10,
+      maxDt: 0.04
+    }
+  })
+  visualiser.start()
+
+  const updateSpy = vi.spyOn(internals.particlePropagator, 'update')
+  const fadeSpy = vi.spyOn(internals.fadeRenderer, 'render')
+
+  visualiser.renderFrame(5.0)
+  expect(updateSpy).toHaveBeenCalledTimes(2)
+  expect(
+    updateSpy.mock.calls.reduce((sum, [dtSub]) => sum + dtSub, 0)
+  ).toBeCloseTo(0.04, 6)
+  expect(fadeSpy.mock.calls[0]![0]).toBeCloseTo(0.04, 6)
+
+  await visualiser.updateOptions({ maxDt: Infinity })
+  updateSpy.mockClear()
+  fadeSpy.mockClear()
+
+  visualiser.renderFrame(0.5)
+  expect(updateSpy).toHaveBeenCalledTimes(25)
+  expect(
+    updateSpy.mock.calls.reduce((sum, [dtSub]) => sum + dtSub, 0)
+  ).toBeCloseTo(0.5, 6)
+  expect(fadeSpy.mock.calls[0]![0]).toBeCloseTo(0.5, 6)
+
+  expect(gl.getError()).toBe(gl.NO_ERROR)
+})
+
+test('handles zero, negative, and non-finite dt safely in StreamlineVisualiser', async () => {
+  const gl = createWebGl2Context()
+  const size = 32
+  const numParticles = 32
+  const { visualiser, internals } = await createVisualiser(gl, {
+    width: size,
+    height: size,
+    numParticles: numParticles,
+    velocityImage: createConstantVelocityImage(size, size, 1, 0),
+    options: {
+      style: StreamlineStyle.LightParticlesOnMagnitude,
+      particleSize: 2,
+      speedFactor: 1,
+      fadeAmountPerSecond: 1,
+      maxDisplacement: 1,
+      maxAge: 2
+    }
+  })
+  visualiser.start()
+
+  const initialData = new Float32Array(numParticles * 4)
+  for (let i = 0; i < numParticles; i++) {
+    initialData.set([0.25, -0.25, 1, 0], 4 * i)
+  }
+  internals.particlePropagator.buffers.initialise(
+    initialData,
+    new Float32Array(numParticles).fill(0.5)
+  )
+
+  const resetAgesSpy = vi.spyOn(internals.particlePropagator, 'resetAges')
+  const updateSpy = vi.spyOn(internals.particlePropagator, 'update')
+  const fadeSpy = vi.spyOn(internals.fadeRenderer, 'render')
+
+  for (const invalidDt of [0, -0.5, Number.NaN, Infinity, -Infinity]) {
+    updateSpy.mockClear()
+    fadeSpy.mockClear()
+    visualiser.renderFrame(invalidDt)
+    expect(resetAgesSpy).not.toHaveBeenCalled()
+    expect(fadeSpy).toHaveBeenCalledWith(0)
+    expect(updateSpy).toHaveBeenCalledTimes(1)
+    expect(updateSpy.mock.calls[0]![0]).toBe(0)
+  }
+
+  const data = new Float32Array(numParticles * 4)
+  const ages = new Float32Array(numParticles)
+  gl.bindBuffer(gl.ARRAY_BUFFER, internals.particlePropagator.buffers.data)
+  gl.getBufferSubData(gl.ARRAY_BUFFER, 0, data)
+  gl.bindBuffer(gl.ARRAY_BUFFER, internals.particlePropagator.buffers.age)
+  gl.getBufferSubData(gl.ARRAY_BUFFER, 0, ages)
+
+  for (let i = 0; i < numParticles; i++) {
+    expect(data[4 * i]).toBeCloseTo(0.25, 5)
+    expect(data[4 * i + 1]).toBeCloseTo(-0.25, 5)
+    expect(ages[i]).toBeCloseTo(0.5, 5)
+  }
+  expect(gl.getError()).toBe(gl.NO_ERROR)
 })

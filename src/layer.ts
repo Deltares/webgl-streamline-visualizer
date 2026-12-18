@@ -31,6 +31,12 @@ export interface WMSStreamlineLayerOptions {
   fadeAmountPerSecond: number
   downsampleFactorWMS?: number
   maxAge?: number
+  /**
+   * Maximum frame time step in seconds used for particle propagation, trail
+   * fading, and density updates; 0.1 by default. Set to `Infinity` to disable
+   * clamping.
+   */
+  maxDt?: number
   growthRate?: number
   speedExponent?: number
   particleColor?: string
@@ -583,6 +589,7 @@ export class WMSStreamlineLayer implements CustomLayerInterface {
       fadeAmountPerSecond: options.fadeAmountPerSecond,
       maxDisplacement: WMSStreamlineLayer.MAX_PARTICLE_DISPLACEMENT,
       maxAge: options.maxAge ?? 1.0,
+      maxDt: options.maxDt,
       growthRate: options.growthRate,
       speedExponent: options.speedExponent,
       particleColor: options.particleColor,
