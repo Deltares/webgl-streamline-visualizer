@@ -518,15 +518,28 @@ export class GeographicStreamlineVisualiser {
    */
   renderFrame(dt: number): void {
     if (!this.isRendering || !this.view || !this.fieldMeta) return
+
     if (!this.fadeRenderer || !this.trailTexture) {
       throw new Error(
         'Visualiser was not initialised before attempting to render frame.'
       )
     }
+
     const programs = this.programs.get(this.view.shaderData)
     if (!programs) return
 
+    this.prepareRenderState()
+    this.updateSpawnData(programs)
+    this.prepareParticles(dt)
+    this.renderTrails(programs, dt)
+    this.renderComposite(programs)
+    this.updateDensity(programs, dt)
+    this.restoreRenderState()
+  }
+
+  private prepareRenderState(): void {
     const gl = this.gl
+
     // MapLibre shares the context, so set everything the passes rely on.
     gl.disable(gl.DEPTH_TEST)
     gl.disable(gl.STENCIL_TEST)
@@ -534,40 +547,71 @@ export class GeographicStreamlineVisualiser {
     gl.disable(gl.SCISSOR_TEST)
     gl.depthMask(false)
     gl.colorMask(true, true, true, true)
+  }
 
+  private updateSpawnData(programs: NonNullable<ReturnType<typeof this.programs.get>>
+): void {
     // Rebuild the GPU wet-mask importance pyramid and active perimeter trees
     // whenever inputs changed, before fadeRenderer binds the trail FBO.
-    if (this.isSpawnPyramidStale) this.updateSpawnPyramid()
-    this.updatePerimeterTree(programs)
+    if (this.isSpawnPyramidStale) {
+      this.updateSpawnPyramid()
+    }
 
+    this.updatePerimeterTree(programs)
+  }
+
+  private prepareParticles(dt: number): void {
     // Large time steps (e.g. when the window loses focus) would make all
     // particles die and be reborn together; spread their ages again.
-    if (dt > 0.1 * this._options.maxAge) this.resetAges()
+    if (dt > 0.1 * this._options.maxAge) {
+      this.resetAges()
+    }
 
     // Trails are screen-space; they are in the wrong place once the camera
     // moves, so clear them. The particles themselves stay on the map.
-    if (this.view.cameraChanged) this.fadeRenderer.clear()
+    if (this.view?.cameraChanged) {
+      this.fadeRenderer?.clear()
+    }
+  }
 
-    // Restore the viewport before fading, since updateSpawnPyramid() ends at
-    // the 1×1 pyramid root.
+  private renderTrails(programs: NonNullable<ReturnType<typeof this.programs.get>>, dt: number): void {
+    const gl = this.gl
+
+    // Restore the viewport before fading, since updateSpawnPyramid()
+    // ends at the 1×1 pyramid root.
     gl.viewport(0, 0, this.width, this.height)
-    this.fadeRenderer.render(this.computeFadeAmount(dt))
+
+    this.fadeRenderer!.render(this.computeFadeAmount(dt))
 
     const needSubstepping = dt > this.dtMin
     const numSubSteps = needSubstepping
       ? Math.min(Math.floor(dt / this.dtMin), this.MAX_NUM_SUBSTEPS)
       : 1
+
     const dtSub = needSubstepping ? dt / numSubSteps : dt
+
     for (let i = 0; i < numSubSteps; i++) {
       this.propagate(programs, dtSub)
+
       // The fade renderer left the trail framebuffer bound.
       this.drawParticles(programs, false)
     }
+  }
+
+  private renderComposite(programs: NonNullable<ReturnType<typeof this.programs.get>>): void {
+    const gl = this.gl
 
     gl.bindFramebuffer(gl.FRAMEBUFFER, null)
     gl.viewport(0, 0, this.width, this.height)
+
     this.drawComposite(programs)
-    if (this.spriteTexture) this.drawParticles(programs, true)
+
+    if (this.spriteTexture) {
+      this.drawParticles(programs, true)
+    }
+  }
+
+  private updateDensity(programs: NonNullable<ReturnType<typeof this.programs.get>>, dt: number): void {
     const {
       view,
       fieldMeta,
@@ -575,49 +619,69 @@ export class GeographicStreamlineVisualiser {
       spawnTableTexture,
       outputBuffers
     } = this
+
     if (
-      (this._options.adaptiveDensity || this._options.densityHeatmap) &&
-      this.density &&
-      outputBuffers &&
-      velocityTexture &&
-      spawnTableTexture
+      !(this._options.adaptiveDensity || this._options.densityHeatmap) ||
+      !this.density ||
+      !view ||
+      !fieldMeta ||
+      !outputBuffers ||
+      !velocityTexture ||
+      !spawnTableTexture
     ) {
-      const densityUpdated = this.density.update(
-        dt,
-        this.width,
-        this.height,
-        this._numParticles,
-        outputBuffers.data,
-        programs.count,
-        p => {
-          setSpawnProjection(p, view.projectionData)
-          bindTexture(p, 'u_velocity_values', 0, velocityTexture)
-          bindTexture(p, 'u_spawn_table', 1, spawnTableTexture)
-          fieldMeta.setUniforms(p, 'u_velocity_grid')
-          gl.uniform2i(
-            p.getUniformLocation('u_spawn_table_size'),
-            view.spawnTable.width,
-            view.spawnTable.height
-          )
-        },
-        () => {
-          setProjectionUniforms(programs.count, view.projectionData)
-          for (let i = view.worldCopies[0]; i <= view.worldCopies[1]; i++) {
-            gl.uniform1f(programs.count.getUniformLocation('u_world_offset'), i)
-            gl.drawArrays(gl.POINTS, 0, this._numParticles)
-          }
-        }
-      )
-      if (
-        densityUpdated &&
-        this._options.adaptiveDensity &&
-        this._options.viewportBuffer
-      ) {
-        this.isViewportTreeStale = true
-      }
-      if (this._options.densityHeatmap)
-        this.density.overlay(this.width, this.height)
+      return
     }
+
+    const gl = this.gl
+
+    const densityUpdated = this.density.update(
+      dt,
+      this.width,
+      this.height,
+      this._numParticles,
+      outputBuffers.data,
+      programs.count,
+      p => {
+        setSpawnProjection(p, view.projectionData)
+        bindTexture(p, 'u_velocity_values', 0, velocityTexture)
+        bindTexture(p, 'u_spawn_table', 1, spawnTableTexture)
+        fieldMeta.setUniforms(p, 'u_velocity_grid')
+
+        gl.uniform2i(
+          p.getUniformLocation('u_spawn_table_size'),
+          view.spawnTable.width,
+          view.spawnTable.height
+        )
+      },
+      () => {
+        setProjectionUniforms(programs.count, view.projectionData)
+
+        for (let i = view.worldCopies[0]; i <= view.worldCopies[1]; i++) {
+          gl.uniform1f(
+            programs.count.getUniformLocation('u_world_offset'),
+            i
+          )
+
+          gl.drawArrays(gl.POINTS, 0, this._numParticles)
+        }
+      }
+    )
+
+    if (
+      densityUpdated &&
+      this._options.adaptiveDensity &&
+      this._options.viewportBuffer
+    ) {
+      this.isViewportTreeStale = true
+    }
+
+    if (this._options.densityHeatmap) {
+      this.density.overlay(this.width, this.height)
+    }
+  }
+
+  private restoreRenderState(): void {
+    const gl = this.gl
 
     gl.bindVertexArray(null)
     gl.disable(gl.BLEND)
