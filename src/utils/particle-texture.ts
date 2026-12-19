@@ -19,6 +19,55 @@ export interface ParticleAppearanceOptions {
   trailParticleOptions?: TrailParticleOptions
 }
 
+// Snapshot primitive values because callers can mutate nested options in place.
+export function particleTextureKey(options: ParticleAppearanceOptions): string {
+  const shape = options.trailParticleOptions?.shape ?? TrailParticleShape.Circle
+  const aspect = options.trailParticleOptions?.aspectRatio ?? 1
+  return [particleTextureSize(options), shape, aspect, options.particleColor ?? 'black'].join(':')
+}
+
+export class SpriteTextureLoader {
+  private key?: string | null
+  private pending?: Promise<void>
+
+  update(
+    gl: WebGL2RenderingContext,
+    options: ParticleAppearanceOptions,
+    apply: (texture: WebGLTexture | null) => void
+  ): Promise<void> | undefined {
+    const key = options.spriteUrl
+      ? particleTextureSize(options) + ':' + options.spriteUrl.href
+      : undefined
+    if (key === this.key) return this.pending
+    this.key = key
+    if (!key) {
+      this.pending = undefined
+      apply(null)
+      return
+    }
+
+    const pending = createSpriteTexture(gl, options)
+      .then(texture => {
+        if (this.pending === pending) apply(texture)
+        else gl.deleteTexture(texture)
+      })
+      .catch(error => {
+        if (this.pending === pending) this.key = null
+        throw error
+      })
+      .finally(() => {
+        if (this.pending === pending) this.pending = undefined
+      })
+    this.pending = pending
+    return pending
+  }
+
+  cancel(): void {
+    this.pending = undefined
+    this.key = undefined
+  }
+}
+
 export function determineDoRotateParticles(
   options: Partial<ParticleAppearanceOptions>
 ): boolean {
@@ -118,11 +167,10 @@ export async function createSpriteTexture(
     )
   }
 
+  const size = particleTextureSize(options)
   const sprite = new Image()
   sprite.src = options.spriteUrl.toString()
   await sprite.decode()
-
-  const size = particleTextureSize(options)
 
   // Note: sprite images will always be squeezed into a square.
   const bitmap = await createImageBitmap(sprite, {

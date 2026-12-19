@@ -17,6 +17,8 @@ import { createTexture } from './textures'
  * Use {@link VelocityImage.fromComponents} to build one from float components.
  */
 export class VelocityImage {
+  private readonly channels: 3 | 4 | undefined
+
   constructor(
     private readonly data: Uint8Array | Uint8ClampedArray,
     readonly width: number,
@@ -25,7 +27,11 @@ export class VelocityImage {
     readonly vOffset: number,
     readonly uScale: number,
     readonly vScale: number
-  ) {}
+  ) {
+    const pixels = width * height
+    if (data.length === 3 * pixels) this.channels = 3
+    else if (data.length === 4 * pixels) this.channels = 4
+  }
 
   /**
    * Quantises float components to an RGBA image.
@@ -111,9 +117,7 @@ export class VelocityImage {
 
   /** Number of channels per pixel: 3 (RGB) or 4 (RGBA). */
   get numChannels(): 3 | 4 {
-    const numPixels = this.width * this.height
-    if (this.data.length === 3 * numPixels) return 3
-    if (this.data.length === 4 * numPixels) return 4
+    if (this.channels) return this.channels
     throw new Error('Only RGB or RGBA velocity images are supported.')
   }
 

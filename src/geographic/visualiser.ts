@@ -12,7 +12,8 @@ import { ParticleBuffers } from '../render/propagator'
 import type { Colormap } from '../utils/colormap'
 import {
   createParticleTexture,
-  createSpriteTexture,
+  particleTextureKey,
+  SpriteTextureLoader,
   determineDoRotateParticles,
   TrailParticleShape,
   parseCssColor
@@ -101,6 +102,8 @@ export class GeographicStreamlineVisualiser {
   private densityInit: Promise<void> | null = null
   private _options: StreamlineVisualiserOptions
   private isRendering = false
+  private readonly sprites = new SpriteTextureLoader()
+  private particleKey?: string
   private isDestroyed = false
   private isCameraMoving = false
 
@@ -263,10 +266,9 @@ export class GeographicStreamlineVisualiser {
     this.resetTrailTexture()
     this.setColorMap(colormap)
     this.particleTexture = createParticleTexture(gl, this._options)
+    this.particleKey = particleTextureKey(this._options)
     this.particleColor = parseCssColor(this._options.particleColor ?? 'black')
-    if (this._options.spriteUrl) {
-      this.spriteTexture = await createSpriteTexture(gl, this._options)
-    }
+    await this.sprites.update(this.gl, this._options, this.applySprite)
   }
 
   /** Compiles the programs for a projection ahead of the first frame. */
@@ -289,6 +291,7 @@ export class GeographicStreamlineVisualiser {
     const gl = this.gl
     this.isRendering = false
     this.isDestroyed = true
+    this.sprites.cancel()
     this.isCameraMoving = false
     gl.useProgram(null)
     this.pendingDensity?.destruct()
@@ -477,32 +480,35 @@ export class GeographicStreamlineVisualiser {
       this.isViewportTreeStale = true
     }
 
-    if (this._options.spriteUrl === undefined) {
-      gl.deleteTexture(this.spriteTexture)
-      this.spriteTexture = null
-    } else if (
-      this.spriteTexture === null ||
-      this._options.spriteUrl !== previous.spriteUrl ||
-      this._options.particleSize !== previous.particleSize
-    ) {
-      const spriteTexture = await createSpriteTexture(gl, this._options)
-      gl.deleteTexture(this.spriteTexture)
-      this.spriteTexture = spriteTexture
-    }
-
     if (this._options.maxAge !== previous.maxAge) {
       // Spread the particle ages over the new range.
       this.resetParticleStorage()
     }
 
-    gl.deleteTexture(this.particleTexture)
-    this.particleTexture = createParticleTexture(gl, this._options)
-    this.particleColor = parseCssColor(this._options.particleColor ?? 'black')
+    if (this.isInitialised && this.particleKey !== particleTextureKey(this._options)) {
+      const texture = createParticleTexture(gl, this._options)
+      gl.deleteTexture(this.particleTexture)
+      this.particleTexture = texture
+      this.particleKey = particleTextureKey(this._options)
+    }
+    if (previous.particleColor !== this._options.particleColor) {
+      this.particleColor = parseCssColor(this._options.particleColor ?? 'black')
+    }
 
     if (!hasMagnitudeBackground(this._options.style)) {
       this.releaseMagnitudeCache()
     }
-    if (this.colormap) this.updateSpeedCurve()
+    if (previous.speedFactor !== this._options.speedFactor ||
+        previous.speedExponent !== this._options.speedExponent) {
+      this.updateSpeedCurve()
+    } else if (previous.maxDisplacement !== this._options.maxDisplacement) {
+      this.dtMin = this.computeMinimumTimeStep()
+    }
+
+    if (this.isInitialised) {
+      const pending = this.sprites.update(gl, this._options, this.applySprite)
+      if (pending) await pending
+    }
 
     if (isDensityActive && this.isInitialised) {
       await Promise.all([
@@ -510,6 +516,11 @@ export class GeographicStreamlineVisualiser {
         this.programs.ensureCount(this.view?.shaderData.variantName)
       ])
     }
+  }
+
+  private readonly applySprite = (texture: WebGLTexture | null): void => {
+    this.gl.deleteTexture(this.spriteTexture)
+    this.spriteTexture = texture
   }
 
   private async ensureDensity(): Promise<void> {

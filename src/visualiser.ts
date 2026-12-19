@@ -30,7 +30,8 @@ import { FragmentShader, VertexShader } from './utils/shader'
 import {
   type TrailParticleOptions,
   createParticleTexture,
-  createSpriteTexture,
+  particleTextureKey,
+  SpriteTextureLoader,
   determineDoRotateParticles,
   parseCssColor
 } from './utils/particle-texture'
@@ -87,6 +88,8 @@ export class StreamlineVisualiser {
   private density: DensityGrid | null = null
   private pendingDensity: DensityGrid | null = null
   private densityInit: Promise<void> | null = null
+  private readonly sprites = new SpriteTextureLoader()
+  private particleKey?: string
   private isDestroyed = false
   private perimeterTree: PerimeterTree | null = null
   private perimeterProgram: ShaderProgram | null = null
@@ -287,23 +290,7 @@ export class StreamlineVisualiser {
 
     // If we have a sprite URL, also create a sprite renderer to draw it over
     // the particle trail at the end of rendering every frame.
-    if (this.options.spriteUrl) {
-      const spriteTexture = await this.createSpriteTexture()
-      this.spriteRenderer = new ParticleRenderer(programRenderParticles, {
-        width: this.width,
-        height: this.height,
-        numParticles: this._numParticles,
-        particleSize: this._options.particleSize,
-        particleTexture: spriteTexture,
-        widthParticleDataTexture: this.widthParticleDataTexture,
-        heightParticleDataTexture: this.heightParticleDataTexture,
-        isSpriteRenderer: true,
-        maxAge: this._options.maxAge,
-        growthRate: this._options.growthRate ?? this.DEFAULT_GROWTH_RATE,
-        doRotateParticles: true
-      })
-      this.spriteRenderer.initialise()
-    }
+    await this.sprites.update(this.gl, this._options, this.applySprite)
 
     // Create a texture to render the particle trails into, and attach it to the
     // fade renderer's frame buffer.
@@ -323,6 +310,7 @@ export class StreamlineVisualiser {
 
   destruct(): void {
     this.isDestroyed = true
+    this.sprites.cancel()
     this.gl.useProgram(null)
     this.pendingDensity?.destruct()
     this.pendingDensity = null
@@ -411,13 +399,16 @@ export class StreamlineVisualiser {
     this.colorMap = colorMap
     this.finalRenderer.setColorMap(this.colorMap)
 
-    // Update the speed curve from the new colormap.
+    this.updateSpeedCurve(colorMap)
+  }
+
+  private updateSpeedCurve(colorMap: Colormap): void {
     const curve = StreamlineVisualiser.computeSpeedCurve(
       colorMap,
       this._options
     )
     this.speedCurve = curve
-    this.particlePropagator.setSpeedCurve(curve)
+    this.particlePropagator!.setSpeedCurve(curve)
     this.isPerimeterTreeStale = true
   }
 
@@ -453,39 +444,8 @@ export class StreamlineVisualiser {
       this.density?.reset()
     }
 
-    if (this.spriteRenderer === null && this._options.spriteUrl !== undefined) {
-      // Create new sprite renderer.
-      if (!this.programRenderParticles) {
-        throw new Error('Shaders were not compiled before changing options.')
-      }
-
-      const spriteTexture = await this.createSpriteTexture()
-      this.spriteRenderer = new ParticleRenderer(this.programRenderParticles, {
-        width: this.width,
-        height: this.height,
-        numParticles: this._numParticles,
-        particleSize: this._options.particleSize,
-        particleTexture: spriteTexture,
-        widthParticleDataTexture: this.widthParticleDataTexture,
-        heightParticleDataTexture: this.heightParticleDataTexture,
-        isSpriteRenderer: true,
-        maxAge: this._options.maxAge,
-        growthRate: this._options.growthRate ?? this.DEFAULT_GROWTH_RATE,
-        doRotateParticles: true
-      })
-      this.spriteRenderer.initialise()
-    } else if (
-      this.spriteRenderer !== null &&
-      this._options.spriteUrl === undefined
-    ) {
-      // Remove now-unused sprite renderer.
-      this.spriteRenderer.destruct(false)
-      this.spriteRenderer = null
-    }
-
-    if (this.velocityImage) {
-      // Use the old minimum time step to compute the new one based on the change
-      // in maximum displacement.
+    if (this.velocityImage && (previous.maxDisplacement !== this._options.maxDisplacement ||
+        previous.speedFactor !== this._options.speedFactor)) {
       this.dtMin = this.computeMinimumTimeStep()
     }
 
@@ -496,13 +456,10 @@ export class StreamlineVisualiser {
       this.spriteRenderer.setMaxAge(this._options.maxAge)
     }
 
-    const curve = StreamlineVisualiser.computeSpeedCurve(
-      this.colorMap,
-      this._options
-    )
-    this.speedCurve = curve
-    this.particlePropagator.setSpeedCurve(curve)
-    this.isPerimeterTreeStale = true
+    if (previous.speedFactor !== this._options.speedFactor ||
+        previous.speedExponent !== this._options.speedExponent) {
+      this.updateSpeedCurve(this.colorMap)
+    }
 
     const growthRate = this._options.growthRate ?? this.DEFAULT_GROWTH_RATE
     this.particleRenderer.particleSize = this._options.particleSize
@@ -517,18 +474,48 @@ export class StreamlineVisualiser {
     this.finalRenderer.particleOverlayOpacity =
       this._options.particleOverlayOpacity ?? 1.0
     this.finalRenderer.boundaryOverlay = !!this._options.boundaryOverlay
-    this.finalRenderer.particleColor = parseCssColor(
-      this._options.particleColor ?? 'black'
-    )
-
-    const particleTexture = this.createParticleTexture()
-    this.particleRenderer.setParticleTexture(particleTexture)
+    if (previous.particleColor !== this._options.particleColor) {
+      this.finalRenderer.particleColor = parseCssColor(this._options.particleColor ?? 'black')
+    }
+    if (this.particleKey !== particleTextureKey(this._options)) {
+      this.particleRenderer.setParticleTexture(this.createParticleTexture())
+    }
 
     const doRotateParticles = determineDoRotateParticles(this._options)
     this.particleRenderer.setDoRotateParticles(doRotateParticles)
 
+    const pending = this.sprites.update(this.gl, this._options, this.applySprite)
+    if (pending) await pending
     if (isDensityActive) {
       await this.ensureDensity()
+    }
+  }
+
+  private readonly applySprite = (spriteTexture: WebGLTexture | null): void => {
+    if (!spriteTexture) {
+      this.spriteRenderer?.destruct(false)
+      this.spriteRenderer = null
+    } else {
+      const programRenderParticles = this.programRenderParticles
+      if (!programRenderParticles) throw new Error('Particle shaders are not ready.')
+      if (this.spriteRenderer) {
+        this.spriteRenderer.setParticleTexture(spriteTexture)
+      } else {
+        this.spriteRenderer = new ParticleRenderer(programRenderParticles, {
+          width: this.width,
+          height: this.height,
+          numParticles: this._numParticles,
+          particleSize: this._options.particleSize,
+          particleTexture: spriteTexture,
+          widthParticleDataTexture: this.widthParticleDataTexture,
+          heightParticleDataTexture: this.heightParticleDataTexture,
+          isSpriteRenderer: true,
+          maxAge: this._options.maxAge,
+          growthRate: this._options.growthRate ?? this.DEFAULT_GROWTH_RATE,
+          doRotateParticles: true
+        })
+        this.spriteRenderer.initialise()
+      }
     }
   }
 
@@ -791,11 +778,9 @@ export class StreamlineVisualiser {
   }
 
   private createParticleTexture(): WebGLTexture {
-    return createParticleTexture(this.gl, this._options)
-  }
-
-  private async createSpriteTexture(): Promise<WebGLTexture> {
-    return createSpriteTexture(this.gl, this._options)
+    const texture = createParticleTexture(this.gl, this._options)
+    this.particleKey = particleTextureKey(this._options)
+    return texture
   }
 
   private computeFadeAmount(dt: number): number {

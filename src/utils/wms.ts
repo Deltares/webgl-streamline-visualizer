@@ -314,13 +314,15 @@ export async function fetchGeoTiffVelocityField(
     throw error
   }
 
-  for (let i = 0; i < data.length; i += samplesPerPixel) {
-    const masked = samplesPerPixel === 4 && data[i + 3] === 0
-    const missing =
-      noData !== null && (data[i] === noData || data[i + 1] === noData)
-    if (masked || missing) {
-      data[i] = 255
-      data[i + 1] = 255
+  if (samplesPerPixel === 4 || noData !== null) {
+    for (let i = 0; i < data.length; i += samplesPerPixel) {
+      const masked = samplesPerPixel === 4 && data[i + 3] === 0
+      const missing =
+        noData !== null && (data[i] === noData || data[i + 1] === noData)
+      if (masked || missing) {
+        data[i] = 255
+        data[i + 1] = 255
+      }
     }
   }
 

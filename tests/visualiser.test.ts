@@ -1,6 +1,7 @@
 import { expect, test, vi } from 'vite-plus/test'
 import { StreamlineStyle } from '@/render'
 import { Colormap } from '@/utils/colormap'
+import { TrailParticleShape } from '@/utils/particle-texture'
 import { VelocityImage } from '@/utils/velocity-image'
 import {
   assertMagnitudeColoredParticleBlending,
@@ -15,6 +16,7 @@ import {
 } from './utils/framebuffer'
 import {
   createParticleData,
+  createSpriteUrl,
   initialiseParticles,
   readParticles
 } from './utils/particles'
@@ -301,6 +303,40 @@ test('ParticlesOnly and MagnitudeColoredParticles early-out on empty trails and 
 
   expect(readPixel(gl, validX, y)).toEqual([0, 0, 0, 0])
   expect(gl.getError()).toBe(gl.NO_ERROR)
+})
+
+test('option updates preserve unrelated textures and refresh active sprites', async () => {
+  const gl = createWebGl2Context()
+  const { visualiser } = await createVisualiser(gl)
+  const spriteUrl = await createSpriteUrl()
+  const original = spriteUrl.href
+  const replacement = await createSpriteUrl()
+  try {
+    const trailParticleOptions = { shape: TrailParticleShape.Rectangle, aspectRatio: 2 }
+    await visualiser.updateOptions({ spriteUrl, trailParticleOptions })
+    const create = vi.spyOn(gl, 'createTexture')
+    await visualiser.updateOptions({ boundaryOverlay: true, speedFactor: 2 })
+    expect(create).not.toHaveBeenCalled()
+    trailParticleOptions.aspectRatio = 3
+    await visualiser.updateOptions({ trailParticleOptions })
+    expect(create).toHaveBeenCalledTimes(1)
+    spriteUrl.href = replacement.href
+    await Promise.all([
+      visualiser.updateOptions({ spriteUrl }),
+      visualiser.updateOptions({ boundaryOverlay: false })
+    ])
+    expect(create).toHaveBeenCalledTimes(2)
+    await visualiser.updateOptions({ particleSize: visualiser.options.particleSize + 1 })
+    expect(create).toHaveBeenCalledTimes(4)
+    vi.stubGlobal('devicePixelRatio', globalThis.devicePixelRatio * 2)
+    await visualiser.updateOptions({})
+    expect(create).toHaveBeenCalledTimes(6)
+    expect(gl.getError()).toBe(gl.NO_ERROR)
+  } finally {
+    vi.unstubAllGlobals()
+    URL.revokeObjectURL(original)
+    URL.revokeObjectURL(replacement.href)
+  }
 })
 
 test('planar density heatmap and correction can be toggled independently', async () => {
