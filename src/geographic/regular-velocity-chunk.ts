@@ -1,3 +1,4 @@
+import { uploadTexture } from '../utils/textures'
 import type { ShaderProgram } from '../utils/shader-program'
 import type { VelocityImage } from '../utils/velocity-image'
 
@@ -321,11 +322,15 @@ export class RegularVelocityChunk {
    * RG8 values become an RGB(A)8 texture; float values an RG32F texture with
    * {@link MISSING_FLOAT_SENTINEL} for missing cells. Both use nearest
    * filtering, since the shader interpolates itself. The caller owns the
-   * texture.
+   * texture. Compatible storage is reused, and the caller retains ownership
+   * of any replaced texture.
    */
-  createTexture(gl: WebGL2RenderingContext): WebGLTexture {
+  createTexture(
+    gl: WebGL2RenderingContext,
+    previous?: WebGLTexture | null
+  ): WebGLTexture {
     if (this.values.encoding === 'rg8') {
-      return this.values.image.toTexture(gl, false)
+      return this.values.image.toTexture(gl, false, previous)
     }
 
     const { nx, ny } = this.grid
@@ -339,23 +344,7 @@ export class RegularVelocityChunk {
       data[2 * i + 1] = isValid ? vi : MISSING_FLOAT_SENTINEL
     }
 
-    const texture = gl.createTexture()
-    if (texture === null) throw new Error('Failed to create texture.')
-    gl.bindTexture(gl.TEXTURE_2D, texture)
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE)
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE)
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST)
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST)
-    gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RG32F, nx, ny)
-    const unpackAlignment: number = gl.getParameter(gl.UNPACK_ALIGNMENT)
-    gl.pixelStorei(gl.UNPACK_ALIGNMENT, 4)
-    try {
-      gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, nx, ny, gl.RG, gl.FLOAT, data)
-    } finally {
-      gl.pixelStorei(gl.UNPACK_ALIGNMENT, unpackAlignment)
-      gl.bindTexture(gl.TEXTURE_2D, null)
-    }
-    return texture
+    return uploadTexture(gl, gl.NEAREST, data, nx, ny, previous)
   }
 
   /**

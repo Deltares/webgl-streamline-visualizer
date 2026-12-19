@@ -1,4 +1,4 @@
-import { createTexture } from './textures'
+import { uploadTexture } from './textures'
 
 /**
  * A velocity field quantised to 8 bits per component.
@@ -157,13 +157,19 @@ export class VelocityImage {
     ]
   }
 
-  toTexture(gl: WebGL2RenderingContext, interpolate: boolean): WebGLTexture {
-    return createTexture(
+  /** Reuses compatible storage. The caller retains ownership of any replaced texture. */
+  toTexture(
+    gl: WebGL2RenderingContext,
+    interpolate: boolean,
+    previous?: WebGLTexture | null
+  ): WebGLTexture {
+    return uploadTexture(
       gl,
       interpolate ? gl.LINEAR : gl.NEAREST,
       this.data,
       this.width,
-      this.height
+      this.height,
+      previous
     )
   }
 }

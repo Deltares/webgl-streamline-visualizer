@@ -417,18 +417,13 @@ export class GeographicStreamlineVisualiser {
       bounds.north !== this.meshBounds?.north ||
       bounds.south !== this.meshBounds?.south
 
-    const gl = this.gl
-    if (this.ownsVelocityTexture) {
-      gl.deleteTexture(this.velocityTexture)
-    }
-    if (field instanceof RegularVelocityChunk) {
-      this.velocityTexture = field.createTexture(gl)
-      this.ownsVelocityTexture = true
-    } else {
-      this.velocityTexture = field.texture
-      this.ownsVelocityTexture = false
-    }
-
+    const previous = this.ownsVelocityTexture ? this.velocityTexture : null
+    const texture = field instanceof RegularVelocityChunk
+      ? field.createTexture(this.gl, previous)
+      : field.texture
+    if (previous && previous !== texture) this.gl.deleteTexture(previous)
+    this.velocityTexture = texture
+    this.ownsVelocityTexture = field instanceof RegularVelocityChunk
     this.field = field
     this.fieldMeta = metadata
     this.density?.reset()
