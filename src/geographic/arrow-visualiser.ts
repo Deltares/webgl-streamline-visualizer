@@ -513,18 +513,13 @@ export class GeographicArrowVisualiser {
    */
   setVelocityField(field: GeographicVelocityField): void {
     const meta = resolveVelocityFieldMetadata(field)
-    if (this.ownsVelocityTexture && this.velocityTexture) {
-      this.gl.deleteTexture(this.velocityTexture)
-    }
-
-    if (field instanceof RegularVelocityChunk) {
-      this.velocityTexture = field.createTexture(this.gl)
-      this.ownsVelocityTexture = true
-    } else {
-      this.velocityTexture = field.texture
-      this.ownsVelocityTexture = false
-    }
-
+    const previous = this.ownsVelocityTexture ? this.velocityTexture : null
+    const texture = field instanceof RegularVelocityChunk
+      ? field.createTexture(this.gl, previous)
+      : field.texture
+    if (previous && previous !== texture) this.gl.deleteTexture(previous)
+    this.velocityTexture = texture
+    this.ownsVelocityTexture = field instanceof RegularVelocityChunk
     this.field = field
     this.fieldMeta = meta
     this.fieldBounds = mercatorBoundsOf(meta)

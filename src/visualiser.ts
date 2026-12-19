@@ -821,13 +821,13 @@ export class StreamlineVisualiser {
     if (!this.particlePropagator || !this.finalRenderer) {
       throw new Error('Cannot set velocity image for uninitialised visualiser.')
     }
-    this.density?.reset()
+    const previous = this.velocityTexture
+    const texture = velocityImage.toTexture(this.gl, false, previous)
+    if (previous && previous !== texture) this.gl.deleteTexture(previous)
+    this.velocityTexture = texture
     this.velocityImage = velocityImage
+    this.density?.reset()
     this.isPerimeterTreeStale = true
-    // Upload the velocity image once and share the texture between the
-    // particle propagator and the final renderer.
-    this.gl.deleteTexture(this.velocityTexture)
-    this.velocityTexture = velocityImage.toTexture(this.gl, false)
     this.particlePropagator.setVelocityImage(
       velocityImage,
       this.velocityTexture
