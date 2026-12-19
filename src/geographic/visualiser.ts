@@ -903,6 +903,27 @@ export class GeographicStreamlineVisualiser {
     gl.bindVertexArray(null)
   }
 
+  private setParticleBlending(isSprite: boolean): void {
+    const gl = this.gl
+    gl.enable(gl.BLEND)
+    if (isSprite) {
+      gl.blendEquation(gl.FUNC_ADD)
+      gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA)
+    } else {
+      // Add the particles to the trails; alpha keeps the maximum.
+      gl.blendEquationSeparate(gl.FUNC_ADD, gl.MAX)
+      gl.blendFunc(gl.ONE, gl.ONE)
+    }
+  }
+
+  private canDrawPoints(rotate: boolean, diameter: number): boolean {
+    return (
+      !rotate &&
+      diameter <= this.maxPointSize &&
+      this._options.trailParticleOptions?.shape !== TrailParticleShape.Rectangle
+    )
+  }
+
   private drawParticles(programs: GeographicPrograms, isSprite: boolean, firstStep = true, reuseTextures = false): void {
     const gl = this.gl
     const program = programs.render
@@ -919,20 +940,10 @@ export class GeographicStreamlineVisualiser {
     }
     program.use()
 
-    gl.enable(gl.BLEND)
-    if (isSprite) {
-      gl.blendEquation(gl.FUNC_ADD)
-      gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA)
-    } else {
-      // Add the particles to the trails; alpha keeps the maximum.
-      gl.blendEquationSeparate(gl.FUNC_ADD, gl.MAX)
-      gl.blendFunc(gl.ONE, gl.ONE)
-    }
-
+    this.setParticleBlending(isSprite)
     const diameter = 0.5 * this._options.particleSize * (globalThis.devicePixelRatio ?? 1)
     const rotate = isSprite || determineDoRotateParticles(this._options)
-    const points = !rotate && diameter <= this.maxPointSize &&
-      this._options.trailParticleOptions?.shape !== TrailParticleShape.Rectangle
+    const points = this.canDrawPoints(rotate, diameter)
     gl.bindVertexArray(this.quadVertexArray)
     if (firstStep) {
       bindParticleTextures(program, texture, this.particleDataTexture, this.particleAgeTexture)
