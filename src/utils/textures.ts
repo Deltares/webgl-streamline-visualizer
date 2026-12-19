@@ -96,8 +96,13 @@ export function uploadTexture(
 ): WebGLTexture {
   const { storage, format, type } = textureFormat(gl, data, width * height)
   const layout = previous && layouts.get(previous)
-  const reuse = layout && layout.gl === gl && layout.width === width && layout.height === height &&
-    layout.storage === storage && layout.filter === filter
+  const reuse =
+    previous &&
+    layout?.gl === gl &&
+    layout.width === width &&
+    layout.height === height &&
+    layout.storage === storage &&
+    layout.filter === filter
   const texture = reuse ? previous : allocateTexture(gl, filter)
   try {
     if (reuse) gl.bindTexture(gl.TEXTURE_2D, texture)
