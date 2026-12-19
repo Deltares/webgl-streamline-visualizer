@@ -11,14 +11,17 @@ in vec2 a_mercator;
 
 uniform float u_world_offset;
 
-// (longitude, latitude) in radians. The mesh's rows are evenly spaced in
-// latitude, so linear interpolation is accurate.
+// Flat Mercator interpolates projected y and inverts it per fragment.
+uniform bool u_flat_mercator;
 out vec2 v_lonlat;
 
 void main() {
     vec2 offset = vec2(u_world_offset, 0.0);
     float lon = (a_mercator.x - 0.5) * 2.0 * PI;
-    if (a_mercator.y < -0.5) {
+    if (u_flat_mercator) {
+        v_lonlat = vec2(lon, a_mercator.y);
+        gl_Position = projectTile(a_mercator + offset);
+    } else if (a_mercator.y < -0.5) {
         // MapLibre's projectTile puts raw y below -32767.5 at the north pole.
         v_lonlat = vec2(lon, 0.5 * PI);
         gl_Position = projectTile(vec2(a_mercator.x, 0.0) + offset, vec2(0.0, -32768.0));
