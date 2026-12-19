@@ -469,16 +469,7 @@ export class GeographicStreamlineVisualiser {
     ) {
       this.density?.reset()
     }
-    if (this._options.inflowSeeding && !previous.inflowSeeding) {
-      this.isInflowTreeStale = true
-    }
-    if (
-      (this._options.viewportBuffer && !previous.viewportBuffer) ||
-      this._options.adaptiveDensity !== previous.adaptiveDensity ||
-      this._options.maxAge !== previous.maxAge
-    ) {
-      this.isViewportTreeStale = true
-    }
+    this.invalidateSeedingTrees(previous)
 
     if (this._options.maxAge !== previous.maxAge) {
       // Spread the particle ages over the new range.
@@ -515,6 +506,19 @@ export class GeographicStreamlineVisualiser {
         this.ensureDensity(),
         this.programs.ensureCount(this.view?.shaderData.variantName)
       ])
+    }
+  }
+
+  private invalidateSeedingTrees(previous: StreamlineVisualiserOptions): void {
+    if (this._options.inflowSeeding && !previous.inflowSeeding) {
+      this.isInflowTreeStale = true
+    }
+    if (
+      (this._options.viewportBuffer && !previous.viewportBuffer) ||
+      this._options.adaptiveDensity !== previous.adaptiveDensity ||
+      this._options.maxAge !== previous.maxAge
+    ) {
+      this.isViewportTreeStale = true
     }
   }
 
