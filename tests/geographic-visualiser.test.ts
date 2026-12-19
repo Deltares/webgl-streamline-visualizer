@@ -1,5 +1,5 @@
 import { expectPendingDensityCleanup, trackResources } from './utils/resources'
-import { createParticleData } from './utils/particles'
+import { createParticleData, createSpriteUrl } from './utils/particles'
 import { expect, test, vi } from 'vite-plus/test'
 import type { CustomRenderMethodInput, Map as MapLibreMap } from 'maplibre-gl'
 import {
@@ -776,14 +776,6 @@ function drawnSize(gl: WebGL2RenderingContext): [number, number] {
     }
   }
   return [xMax - xMin + 1, yMax - yMin + 1]
-}
-
-async function createSpriteUrl(): Promise<URL> {
-  const canvas = new OffscreenCanvas(8, 8)
-  const context = canvas.getContext('2d')
-  if (!context) throw new Error('Failed to create 2D context.')
-  context.fillRect(0, 0, 8, 8)
-  return new URL(URL.createObjectURL(await canvas.convertToBlob()))
 }
 
 test.each([
