@@ -57,6 +57,10 @@ test('replaced velocity and colormap textures are deleted', async () => {
   ]
 
   visualiser.setVelocityImage(createVelocityImage(16, 16), true)
+  expect(internals.velocityTexture).toBe(oldTextures[0])
+  expect(gl.isTexture(internals.velocityTexture)).toBe(true)
+
+  visualiser.setVelocityImage(createVelocityImage(32, 16), true)
   visualiser.setColorMap(createColormap())
 
   for (const texture of oldTextures) {
