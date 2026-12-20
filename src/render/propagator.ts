@@ -3,6 +3,7 @@ import { SpeedCurve } from '../utils/speedcurve'
 import {
   ShaderProgram,
   bindAttribute,
+  createAndFillStaticBuffer,
   bindTexture
 } from '../utils/shader-program'
 import type { VelocityImage } from '../utils/velocity-image'
@@ -11,6 +12,8 @@ export class ParticleBuffers {
   private readonly gl: WebGL2RenderingContext
   readonly data: WebGLBuffer
   readonly age: WebGLBuffer
+  private readonly corners: WebGLBuffer
+  readonly renderVertexArray: WebGLVertexArrayObject
   readonly vertexArray: WebGLVertexArrayObject
 
   constructor(gl: WebGL2RenderingContext, numParticlesAllocate: number, dataLocation: number, ageLocation: number) {
@@ -21,11 +24,27 @@ export class ParticleBuffers {
     gl.bindVertexArray(this.vertexArray)
     bindAttribute(gl, this.data, dataLocation, 4)
     bindAttribute(gl, this.age, ageLocation, 1)
+
+    // Both render shaders share these locations. Only the quad corners
+    // advance per vertex; each instance reads one transform-feedback record.
+    this.renderVertexArray = gl.createVertexArray()
+    gl.bindVertexArray(this.renderVertexArray)
+    this.corners = createAndFillStaticBuffer(
+      gl,
+      new Float32Array([0.5, 0.5, -0.5, 0.5, 0.5, -0.5, -0.5, -0.5])
+    )
+    bindAttribute(gl, this.corners, 0, 2)
+    bindAttribute(gl, this.data, 1, 4)
+    gl.vertexAttribDivisor(1, 1)
+    bindAttribute(gl, this.age, 2, 1)
+    gl.vertexAttribDivisor(2, 1)
     gl.bindVertexArray(null)
   }
 
   destroy(): void {
     this.gl.deleteVertexArray(this.vertexArray)
+    this.gl.deleteVertexArray(this.renderVertexArray)
+    this.gl.deleteBuffer(this.corners)
     this.gl.deleteBuffer(this.data)
     this.gl.deleteBuffer(this.age)
   }
@@ -71,7 +90,6 @@ export class ParticlePropagator {
   private width: number
   private height: number
   private numParticles: number
-  private numParticlesAllocate: number
   private maxAge: number
   private speedCurve: SpeedCurve
   private inputBuffers: ParticleBuffers | null
@@ -85,7 +103,6 @@ export class ParticlePropagator {
     width: number,
     height: number,
     numParticles: number,
-    numParticlesAllocate: number,
     maxAge: number,
     speedCurve: SpeedCurve
   ) {
@@ -94,7 +111,6 @@ export class ParticlePropagator {
     this.height = height
 
     this.numParticles = numParticles
-    this.numParticlesAllocate = numParticlesAllocate
     this.maxAge = maxAge
 
     this.velocityImage = null
@@ -148,9 +164,8 @@ export class ParticlePropagator {
     this.velocityTexture = velocityTexture
   }
 
-  setNumParticles(numParticles: number, numParticlesAllocate: number): void {
+  setNumParticles(numParticles: number): void {
     this.numParticles = numParticles
-    this.numParticlesAllocate = numParticlesAllocate
 
     this.resetBuffers()
   }
@@ -173,8 +188,8 @@ export class ParticlePropagator {
     const gl = this.program.gl
     const data = this.program.getAttributeLocation('a_particle_data')
     const age = this.program.getAttributeLocation('a_particle_age')
-    this.inputBuffers = new ParticleBuffers(gl, this.numParticlesAllocate, data, age)
-    this.outputBuffers = new ParticleBuffers(gl, this.numParticlesAllocate, data, age)
+    this.inputBuffers = new ParticleBuffers(gl, this.numParticles, data, age)
+    this.outputBuffers = new ParticleBuffers(gl, this.numParticles, data, age)
 
     // Initialise input buffer with random particle positions and ages.
     const initialCoordinates = this.generateInitialParticleData()

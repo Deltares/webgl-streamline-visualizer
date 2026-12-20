@@ -7,7 +7,6 @@ import fullscreenVertexShaderSource from '../shaders/geo_fullscreen.vert.glsl'
 import compositeCachedFragmentShaderSource from '../shaders/geo_composite_cached.frag.glsl'
 
 import { FadeRenderer, StreamlineStyle } from '../render'
-import { bindParticleTextures, uploadParticleBuffers } from '../render/particles'
 import { ParticleBuffers } from '../render/propagator'
 import type { Colormap } from '../utils/colormap'
 import {
@@ -123,11 +122,7 @@ export class GeographicStreamlineVisualiser {
   private inputBuffers: ParticleBuffers | null = null
   private outputBuffers: ParticleBuffers | null = null
   private transformFeedback: WebGLTransformFeedback | null = null
-  private particleDataTexture: WebGLTexture | null = null
-  private particleAgeTexture: WebGLTexture | null = null
 
-  private quadBuffers: WebGLBuffer[] = []
-  private quadVertexArray: WebGLVertexArrayObject | null = null
   private meshBuffers: WebGLBuffer[] = []
   private meshVertexArray: WebGLVertexArrayObject | null = null
   private meshIndexCount = 0
@@ -206,14 +201,6 @@ export class GeographicStreamlineVisualiser {
     return this.field
   }
 
-  private get widthParticleDataTexture(): number {
-    return Math.ceil(Math.sqrt(this._numParticles))
-  }
-
-  private get numParticlesAllocate(): number {
-    return this.widthParticleDataTexture ** 2
-  }
-
   async initialise(colormap: Colormap): Promise<void> {
     const gl = this.gl
     const programFade = new ShaderProgram(
@@ -261,7 +248,6 @@ export class GeographicStreamlineVisualiser {
     this.fullscreenVertexArray = fullscreenVertexArray
 
     this.transformFeedback = gl.createTransformFeedback()
-    this.createQuad()
     this.resetParticleStorage()
     this.resetTrailTexture()
     this.setColorMap(colormap)
@@ -318,8 +304,6 @@ export class GeographicStreamlineVisualiser {
     gl.deleteTransformFeedback(this.transformFeedback)
     this.transformFeedback = null
     for (const texture of [
-      this.particleDataTexture,
-      this.particleAgeTexture,
       this.trailTexture,
       this.particleTexture,
       this.spriteTexture,
@@ -329,8 +313,6 @@ export class GeographicStreamlineVisualiser {
     ]) {
       gl.deleteTexture(texture)
     }
-    this.particleDataTexture = null
-    this.particleAgeTexture = null
     this.trailTexture = null
     this.particleTexture = null
     this.spriteTexture = null
@@ -346,7 +328,6 @@ export class GeographicStreamlineVisualiser {
     this.isInflowTreeStale = true
     this.isViewportTreeStale = true
     this.perimeterVariant = null
-    this.deleteQuad()
     this.deleteMesh()
   }
 
@@ -690,7 +671,7 @@ export class GeographicStreamlineVisualiser {
     this.drawComposite(programs)
 
     if (this.spriteTexture) {
-      this.drawParticles(programs, true, true, !!this.particleTexture)
+      this.drawParticles(programs, true)
     }
   }
 
@@ -934,18 +915,12 @@ export class GeographicStreamlineVisualiser {
     )
   }
 
-  private drawParticles(programs: GeographicPrograms, isSprite: boolean, firstStep = true, reuseTextures = false): void {
+  private drawParticles(programs: GeographicPrograms, isSprite: boolean, firstStep = true): void {
     const gl = this.gl
     const program = programs.render
     const view = this.view
     const texture = isSprite ? this.spriteTexture : this.particleTexture
-    if (
-      !view ||
-      !texture ||
-      !this.outputBuffers ||
-      !this.particleDataTexture ||
-      !this.particleAgeTexture
-    ) {
+    if (!view || !texture || !this.outputBuffers) {
       return
     }
     program.use()
@@ -954,16 +929,12 @@ export class GeographicStreamlineVisualiser {
     const diameter = 0.5 * this._options.particleSize * (globalThis.devicePixelRatio ?? 1)
     const rotate = isSprite || determineDoRotateParticles(this._options)
     const points = this.canDrawPoints(rotate, diameter)
-    gl.bindVertexArray(this.quadVertexArray)
+    gl.bindVertexArray(this.outputBuffers.renderVertexArray)
     if (firstStep) {
-      bindParticleTextures(program, texture, this.particleDataTexture, this.particleAgeTexture)
+      bindTexture(program, 'u_particle_texture', 5, texture)
       setProjectionUniforms(program, view.projectionData)
 
       gl.uniform1i(program.getUniformLocation('u_points'), points ? 1 : 0)
-      gl.uniform1i(
-        program.getUniformLocation('u_width'),
-        this.widthParticleDataTexture
-      )
       // The quad's side in pixels. As in screen mode, particleSize is its side in
       // clip units times the width, and clip space is 2 units wide: particles are
       // particleSize / 2 CSS pixels across.
@@ -988,11 +959,6 @@ export class GeographicStreamlineVisualiser {
         this._options.growthRate ?? this.DEFAULT_GROWTH_RATE
       )
     }
-    if (!reuseTextures) {
-      const size = this.widthParticleDataTexture
-      uploadParticleBuffers(gl, this.outputBuffers, size, size)
-    }
-
     const worldOffset = program.getUniformLocation('u_world_offset')
     for (let copy = view.worldCopies[0]; copy <= view.worldCopies[1]; copy++) {
       gl.uniform1f(worldOffset, copy)
@@ -1294,18 +1260,13 @@ export class GeographicStreamlineVisualiser {
     this.inputBuffers?.destroy()
     this.outputBuffers?.destroy()
     const { a_particle_data, a_particle_age } = ATTRIBUTE_LOCATIONS.propagate
-    this.inputBuffers = new ParticleBuffers(gl, this.numParticlesAllocate, a_particle_data, a_particle_age)
-    this.outputBuffers = new ParticleBuffers(gl, this.numParticlesAllocate, a_particle_data, a_particle_age)
+    this.inputBuffers = new ParticleBuffers(gl, this._numParticles, a_particle_data, a_particle_age)
+    this.outputBuffers = new ParticleBuffers(gl, this._numParticles, a_particle_data, a_particle_age)
 
     // All particles start dormant (zero velocity), so the first propagation
     // step spawns them on screen, with random ages.
     const data = new Float32Array(4 * this._numParticles)
     this.outputBuffers.initialise(data, this.randomAges())
-
-    gl.deleteTexture(this.particleDataTexture)
-    gl.deleteTexture(this.particleAgeTexture)
-    this.particleDataTexture = this.createDataTexture(gl.RGBA32F)
-    this.particleAgeTexture = this.createDataTexture(gl.R32F)
   }
 
   private resetAges(): void {
@@ -1325,19 +1286,6 @@ export class GeographicStreamlineVisualiser {
     const input = this.inputBuffers
     this.inputBuffers = this.outputBuffers
     this.outputBuffers = input
-  }
-
-  private createDataTexture(internalFormat: number): WebGLTexture {
-    const gl = this.gl
-    const texture = gl.createTexture()
-    if (texture === null) throw new Error('Failed to create texture.')
-    gl.bindTexture(gl.TEXTURE_2D, texture)
-    const size = this.widthParticleDataTexture
-    gl.texStorage2D(gl.TEXTURE_2D, 1, internalFormat, size, size)
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST)
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST)
-    gl.bindTexture(gl.TEXTURE_2D, null)
-    return texture
   }
 
   private resetTrailTexture(): void {
@@ -1388,36 +1336,6 @@ export class GeographicStreamlineVisualiser {
     )
     gl.bindTexture(gl.TEXTURE_2D, null)
     this.spawnTable = table
-  }
-
-  private createQuad(): void {
-    const gl = this.gl
-    const vertexArray = gl.createVertexArray()
-    gl.bindVertexArray(vertexArray)
-    // A unit quad as a triangle strip, with the texture's v flipped, as the
-    // particle renderer of screen mode.
-    const positions = new Float32Array([
-      0.5, 0.5, -0.5, 0.5, 0.5, -0.5, -0.5, -0.5
-    ])
-    const texCoords = new Float32Array([1, 0, 0, 0, 1, 1, 0, 1])
-    const buffers = [positions, texCoords].map((data, location) => {
-      const buffer = createAndFillStaticBuffer(gl, data)
-      gl.bindBuffer(gl.ARRAY_BUFFER, buffer)
-      gl.enableVertexAttribArray(location)
-      gl.vertexAttribPointer(location, 2, gl.FLOAT, false, 0, 0)
-      return buffer
-    })
-    gl.bindVertexArray(null)
-    gl.bindBuffer(gl.ARRAY_BUFFER, null)
-    this.quadBuffers = buffers
-    this.quadVertexArray = vertexArray
-  }
-
-  private deleteQuad(): void {
-    this.quadBuffers.forEach(buffer => this.gl.deleteBuffer(buffer))
-    this.gl.deleteVertexArray(this.quadVertexArray)
-    this.quadBuffers = []
-    this.quadVertexArray = null
   }
 
   private updateSpawnPyramid(): void {

@@ -139,21 +139,6 @@ export class StreamlineVisualiser {
     this.dtMin = Infinity
   }
 
-  // Compute optimal particle data texture width/height; there are limits to
-  // the size of each dimensions of a texture, so to support an acceptable
-  // number of particles, we need to store them in a 2D texture, instead of
-  // a simple 1D texture.
-  private get widthParticleDataTexture(): number {
-    return Math.ceil(Math.sqrt(this._numParticles))
-  }
-  private get heightParticleDataTexture(): number {
-    return this.widthParticleDataTexture
-  }
-
-  private get numParticlesAllocate(): number {
-    return this.widthParticleDataTexture * this.heightParticleDataTexture
-  }
-
   get isInitialised(): boolean {
     return (
       this.particlePropagator !== null &&
@@ -255,7 +240,6 @@ export class StreamlineVisualiser {
       this.width,
       this.height,
       this._numParticles,
-      this.numParticlesAllocate,
       this._options.maxAge,
       speedCurve
     )
@@ -266,8 +250,6 @@ export class StreamlineVisualiser {
       numParticles: this._numParticles,
       particleSize: this._options.particleSize,
       particleTexture,
-      widthParticleDataTexture: this.widthParticleDataTexture,
-      heightParticleDataTexture: this.heightParticleDataTexture,
       isSpriteRenderer: false,
       maxAge: this._options.maxAge,
       growthRate: this._options.growthRate ?? this.DEFAULT_GROWTH_RATE,
@@ -287,7 +269,6 @@ export class StreamlineVisualiser {
 
     this.fadeRenderer.initialise()
     this.particlePropagator.initialise()
-    this.particleRenderer.initialise()
     this.finalRenderer.initialise()
 
     // If we have a sprite URL, also create a sprite renderer to draw it over
@@ -376,22 +357,9 @@ export class StreamlineVisualiser {
 
     this._numParticles = numParticles
 
-    this.particlePropagator.setNumParticles(
-      this._numParticles,
-      this.numParticlesAllocate
-    )
-    this.particleRenderer.setNumParticles(
-      this._numParticles,
-      this.widthParticleDataTexture,
-      this.heightParticleDataTexture
-    )
-    if (this.spriteRenderer) {
-      this.spriteRenderer.setNumParticles(
-        this._numParticles,
-        this.widthParticleDataTexture,
-        this.heightParticleDataTexture
-      )
-    }
+    this.particlePropagator.setNumParticles(numParticles)
+    this.particleRenderer.setNumParticles(numParticles)
+    this.spriteRenderer?.setNumParticles(numParticles)
   }
 
   setColorMap(colorMap: Colormap): void {
@@ -509,14 +477,11 @@ export class StreamlineVisualiser {
           numParticles: this._numParticles,
           particleSize: this._options.particleSize,
           particleTexture: spriteTexture,
-          widthParticleDataTexture: this.widthParticleDataTexture,
-          heightParticleDataTexture: this.heightParticleDataTexture,
           isSpriteRenderer: true,
           maxAge: this._options.maxAge,
           growthRate: this._options.growthRate ?? this.DEFAULT_GROWTH_RATE,
           doRotateParticles: true
         })
-        this.spriteRenderer.initialise()
       }
     }
   }

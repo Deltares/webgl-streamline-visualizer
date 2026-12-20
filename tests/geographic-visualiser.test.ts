@@ -3054,13 +3054,10 @@ test('horizon buffer thins outgoing trajectories approaching the globe limb', as
   v.destruct()
 })
 
-test('non-square numParticles renders the last active particle and skips trailing slots', async () => {
+test('renders the final particle directly from a non-square particle count', async () => {
   const gl = createContext()
-  // numParticles = 6 allocates a 3x3 (9-slot) particle texture:
-  // row-major active slots are 0..5 (last active slot 5 at texel (2, 1)),
-  // trailing uninitialised slots are 6..8 at texels (0, 2), (1, 2), (2, 2).
   const numParticles = 6
-  const allocated = 9
+
   const visualiser = await createVisualiser(
     gl,
     numParticles,
@@ -3069,15 +3066,10 @@ test('non-square numParticles renders the last active particle and skips trailin
   )
   visualiser.setView(worldView(5000))
 
-  const data = new Float32Array(allocated * 4)
-  const ages = new Float32Array(allocated).fill(1)
-  // Leave active slots 0..4 dormant; place the last active particle (slot 5)
-  // at 90° W, 0° N (pixel x = 64, y = 128) and sentinel particles in trailing
-  // slots 6..8 at 90° E, 0° N (pixel x = 192, y = 128).
-  data.set([-Math.PI / 2, 0, 1, 0], 5 * 4)
-  for (let i = numParticles; i < allocated; i++) {
-    data.set([Math.PI / 2, 0, 1, 0], i * 4)
-  }
+  const data = createParticleData(numParticles, i =>
+    i === numParticles - 1 ? [-Math.PI / 2, 0, 1, 0] : [0, 0, 0, 0]
+  )
+  const ages = new Float32Array(numParticles).fill(1)
   writeParticles(visualiser, data, ages)
 
   const internals = visualiser as unknown as VisualiserInternals
@@ -3089,9 +3081,11 @@ test('non-square numParticles renders the last active particle and skips trailin
   gl.clearColor(0, 0, 0, 0)
   gl.clear(gl.COLOR_BUFFER_BIT)
   const draw = vi.spyOn(gl, 'drawArraysInstanced')
+  const upload = vi.spyOn(gl, 'texSubImage2D')
   internals.drawParticles(programs, false)
   expect(draw).toHaveBeenCalledWith(gl.POINTS, 0, 1, numParticles)
 
+  expect(upload).not.toHaveBeenCalled()
   const pixels = new Uint8Array(WIDTH * HEIGHT * 4)
   gl.readPixels(0, 0, WIDTH, HEIGHT, gl.RGBA, gl.UNSIGNED_BYTE, pixels)
   const alphaAt = (x: number, y: number) => pixels[(y * WIDTH + x) * 4 + 3]!

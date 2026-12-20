@@ -1,12 +1,9 @@
 #version 300 es
 precision highp float;
 
-in vec2 a_position;
-in vec2 a_tex_coord;
-
-uniform int u_width;
-uniform highp sampler2D u_particle_data_texture;
-uniform highp sampler2D u_particle_age_texture;
+layout(location = 0) in vec2 a_position;
+layout(location = 1) in vec4 particle_data;
+layout(location = 2) in float particle_age;
 
 uniform float u_particle_size;
 uniform float u_aspect_ratio;
@@ -38,12 +35,6 @@ float compute_particle_size(float age) {
 }
 
 void main() {
-    // Obtain particle position from texture.
-    ivec2 texture_indices = ivec2(gl_InstanceID % u_width, gl_InstanceID / u_width);
-    const int mipmap_level = 0;
-    vec4 particle_data = texelFetch(u_particle_data_texture, texture_indices, mipmap_level);
-    float particle_age = texelFetch(u_particle_age_texture, texture_indices, mipmap_level).r;
-
     vec2 particle_position = particle_data.xy;
     vec2 particle_velocity = particle_data.zw;
 
@@ -84,5 +75,5 @@ void main() {
     // Scale bounding box.
     gl_Position.xy = gl_Position.xy * u_bbox_scale + u_bbox_offset;
 
-    v_tex_coord = a_tex_coord;
+    v_tex_coord = vec2(0.5 + a_position.x, 0.5 - a_position.y);
 }
