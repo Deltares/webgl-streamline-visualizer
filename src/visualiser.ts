@@ -196,6 +196,7 @@ export class StreamlineVisualiser {
       this.compileShaderPrograms()
     ])
     if (
+      this.isDestroyed ||
       densityResult.status === 'rejected' ||
       perimeterTreeResult.status === 'rejected' ||
       perimeterProgramResult.status === 'rejected' ||
@@ -209,6 +210,7 @@ export class StreamlineVisualiser {
           program.destruct()
         }
       }
+      if (this.isDestroyed) return
       const firstRejected = [
         densityResult,
         perimeterTreeResult,

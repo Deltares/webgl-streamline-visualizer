@@ -7,6 +7,7 @@ import {
   MercatorCoordinate
 } from 'maplibre-gl'
 import {
+  type Colormap,
   type BoundingBoxScaling,
   type StreamlineVisualiserOptions,
   type TrailParticleOptions,
@@ -94,22 +95,49 @@ export class WMSStreamlineLayer implements CustomLayerInterface {
   private ensembleSelection: EnsembleSelection | null
   private colorScaleRange: [number, number] | null
 
-  private isInitialised: boolean
-  private readonly abortController: AbortController
+  private timestamps: number[] = []
+  private startup?: AbortController
+  private velocityRequest?: AbortController
+  private colorRequest?: AbortController
+  private gpuReady?: Promise<void>
+  private resolveReady!: (ready: boolean) => void
+  private ready = this.createReadyPromise()
+  private removed = false
+  private listening = false
+  private scalingDirty = true
+
+  private createReadyPromise(): Promise<boolean> {
+    return new Promise(resolve => {
+      this.resolveReady = resolve
+    })
+  }
 
   private onLayerAdd: (() => void) | null
   private onStartLoading: (() => void) | null
   private onEndLoading: (() => void) | null
   // Pause rendering during map resizes; rendering will be continued by the
   // newly fetched velocity field.
-  private readonly onResizeStart = () => this._visualiser?.stop()
+  private readonly invalidateScaling = () => {
+    this.scalingDirty = true
+  }
+  private readonly onResizeStart = () => {
+    this.invalidateScaling()
+    this._visualiser?.stop()
+  }
   // Map moveend events are fired during resize animations, so we debounce the
   // callback to prevent too many velocity field updates from happening.
   private readonly debouncedOnMapMoveEnd = debounce(
     () => this.onMapMoveEnd(),
     100
   )
-  private readonly onMapMoveStart = () => this.debouncedOnMapMoveEnd.cancel()
+  private readonly onMapMoveStart = () => {
+    this.debouncedOnMapMoveEnd.cancel()
+    if (this.velocityRequest) {
+      this.velocityRequest.abort()
+      this.velocityRequest = undefined
+      this.onEndLoading?.()
+    }
+  }
 
   constructor(id: string, options: WMSStreamlineLayerOptions) {
     this._id = id
@@ -131,9 +159,6 @@ export class WMSStreamlineLayer implements CustomLayerInterface {
     this.ensembleSelection = null
     this.colorScaleRange = null
 
-    this.isInitialised = false
-    this.abortController = new AbortController()
-
     this.onLayerAdd = null
     this.onStartLoading = null
     this.onEndLoading = null
@@ -145,10 +170,6 @@ export class WMSStreamlineLayer implements CustomLayerInterface {
 
   get visualiser(): StreamlineVisualiser | null {
     return this._visualiser
-  }
-
-  private get signal(): AbortSignal {
-    return this.abortController.signal
   }
 
   private get time(): string {
@@ -172,6 +193,9 @@ export class WMSStreamlineLayer implements CustomLayerInterface {
   }
 
   onAdd(map: Map, gl: WebGL2RenderingContext) {
+    if (this.removed) this.ready = this.createReadyPromise()
+    this.removed = false
+    this.startup = undefined
     this.map = map
     this.gl = gl
 
@@ -192,16 +216,27 @@ export class WMSStreamlineLayer implements CustomLayerInterface {
   }
 
   onRemove(): void {
-    // Abort any ongoing updates to the layer. This prevents map event listeners
-    // from being set after the layer has been removed from the map.
-    this.abortController.abort()
-    this.map
-      ?.off('resize', this.onResizeStart)
-      .off('movestart', this.onMapMoveStart)
-      .off('moveend', this.debouncedOnMapMoveEnd)
+    this.removed = true
+    this.cancelRequests()
+    this.resolveReady(false)
+    this.boundingBoxWMS = null
+    this.unlisten()
     this._visualiser?.destruct()
+    this.gpuReady = undefined
+    this.map = null
+    this.gl = null
     this._visualiser = null
     this.previousFrameTime = null
+  }
+
+  private unlisten(): void {
+    if (!this.listening) return
+    this.map
+      ?.off('move', this.invalidateScaling)
+      .off('resize', this.onResizeStart)
+      .off('movestart', this.onMapMoveStart)
+      .off('moveend', this.debouncedOnMapMoveEnd)
+    this.listening = false
   }
 
   render(): void {
@@ -209,9 +244,34 @@ export class WMSStreamlineLayer implements CustomLayerInterface {
       return
     }
 
+    if (this.scalingDirty) {
+      this._visualiser.setScaling(
+        this.computeScaling(this.map.getBounds(), this.boundingBoxWMS)
+      )
+      this.scalingDirty = false
+    }
+
+    // Determine time elapsed between this frame and the previous frame.
+    const now = performance.now()
+    const dt = this.previousFrameTime
+      ? (now - this.previousFrameTime) / 1000
+      : 1 / 60
+    this.previousFrameTime = now
+
+    // Render the streamline visualisation.
+    this._visualiser?.renderFrame(dt)
+
+    // Request a new frame from Maplibre, apparently (surprising API...).
+    this.map.triggerRepaint()
+  }
+
+  private computeScaling(
+    bounds: LngLatBounds,
+    box: [number, number, number, number]
+  ): BoundingBoxScaling {
     const [xSWCur, ySWCur, xNECur, yNECur] =
-      convertMapBoundsToEpsg3857BoundingBox(this.map.getBounds())
-    const [xSWWMS, ySWWMS, xNEWMS, yNEWMS] = this.boundingBoxWMS
+      convertMapBoundsToEpsg3857BoundingBox(bounds)
+    const [xSWWMS, ySWWMS, xNEWMS, yNEWMS] = box
 
     // Compute offset and scale of the new bounding box compared to the old one.
     // This is used to determine where to render the streamline visualisation in
@@ -233,20 +293,7 @@ export class WMSStreamlineLayer implements CustomLayerInterface {
       offsetX: (-2 * (xCentreCur - xCentreWMS)) / widthCur,
       offsetY: (-2 * (yCentreCur - yCentreWMS)) / heightCur
     }
-    this._visualiser?.setScaling(scaling)
-
-    // Determine time elapsed between this frame and the previous frame.
-    const now = performance.now()
-    const dt = this.previousFrameTime
-      ? (now - this.previousFrameTime) / 1000
-      : 1 / 60
-    this.previousFrameTime = now
-
-    // Render the streamline visualisation.
-    this._visualiser?.renderFrame(dt)
-
-    // Request a new frame from Maplibre, apparently (surprising API...).
-    this.map.triggerRepaint()
+    return scaling
   }
 
   once(_: 'add', callback: () => void): void {
@@ -262,22 +309,22 @@ export class WMSStreamlineLayer implements CustomLayerInterface {
   }
 
   async waitForInitialisation(signal?: AbortSignal): Promise<boolean> {
+    if (!signal) return this.ready
+    if (signal.aborted) return false
     return new Promise(resolve => {
-      const checkInitialisation = () => {
-        if (this.isInitialised) return resolve(true)
-        // The layer may have been removed; fetches have been aborted so we will
-        // never be initialised.
-        if (this.signal.aborted) return resolve(false)
-        // If we have an abort signal, waiting for initialisation may have been
-        // aborted.
-        if (signal?.aborted) return resolve(false)
-
-        // If the layer is not yet initialised or aborted, wait a bit and check
-        // again.
-        globalThis.setTimeout(checkInitialisation, 50)
-      }
-      checkInitialisation()
+      const cancel = () => resolve(false)
+      signal.addEventListener('abort', cancel, { once: true })
+      void this.ready.then(ready => {
+        signal.removeEventListener('abort', cancel)
+        resolve(ready)
+      })
     })
+  }
+
+  private cancelRequests(): void {
+    this.startup?.abort()
+    this.colorRequest?.abort()
+    this.onMapMoveStart()
   }
 
   async initialise(
@@ -288,49 +335,89 @@ export class WMSStreamlineLayer implements CustomLayerInterface {
   ): Promise<void> {
     if (!this._visualiser || !this.map) throw new Error('Not added to a map.')
 
-    // Fetch colormap and use it to initialise the visualiser.
-    const colormap = await fetchWMSColormap(
-      this.options.baseUrl,
-      this.options.layer,
-      this.options.style,
-      colorScaleRange,
-      this.signal,
-      this.options.transformRequest
-    )
-
-    // Fetch available WMS times and elevations.
-    const response = await fetchWMSAvailableTimesAndElevations(
-      this.options.baseUrl,
-      this.options.layer,
-      this.signal,
-      this.options.transformRequest
-    )
-
-    this.times = response.times
-    this.elevationBounds = response.elevationBounds
-
-    this.timeIndex = time ? this.findTimeIndex(time) : 0
-    this.elevation = elevation ?? null
-    this.ensembleSelection = ensembleSelection ?? null
+    if (this.startup) {
+      this.cancelRequests()
+      this.unlisten()
+      this.boundingBoxWMS = null
+      this.invalidateScaling()
+      this.map.triggerRepaint()
+      this.resolveReady(false)
+      this.ready = this.createReadyPromise()
+    }
     this.colorScaleRange = colorScaleRange ?? null
+    this.startup = new AbortController()
+    const { signal } = this.startup
+    const { baseUrl, layer, style, transformRequest } = this.options
+    try {
+      const [colormap, response] = await Promise.all([
+        fetchWMSColormap(
+          baseUrl,
+          layer,
+          style,
+          colorScaleRange,
+          signal,
+          transformRequest
+        ),
+        fetchWMSAvailableTimesAndElevations(
+          baseUrl,
+          layer,
+          signal,
+          transformRequest
+        )
+      ])
+      if (signal.aborted) return
+      this.times = response.times
+      this.timestamps = this.times.map(value => Date.parse(value))
+      this.elevationBounds = response.elevationBounds
+      this.timeIndex = time ? this.findTimeIndex(time) : 0
+      this.elevation = elevation ?? null
+      this.ensembleSelection = ensembleSelection ?? null
 
-    // Initialise and fetch first velocity field; this will also enable
-    // rendering.
-    await this._visualiser.initialise(colormap)
-    await this.updateVelocityField(true)
+      await this.prepareRenderer(this._visualiser, colormap, signal)
+      if (signal.aborted) return
+      this.listenForMoves()
+      await this.updateVelocityField(true)
+      if (signal.aborted) return
+      this.resolveReady(true)
+      this.map.triggerRepaint()
+    } catch (error) {
+      if (signal.aborted) return
+      this.startup.abort()
+      this.resolveReady(false)
+      throw error
+    }
+  }
 
-    // Register event listeners for map changes. This will also be called when
-    // the map is resized. Make sure we do not add the listener if we have
-    // already aborted any requests because the layer is being removed.
-    if (this.signal.aborted) return
+  private async prepareRenderer(
+    visualiser: StreamlineVisualiser,
+    colormap: Colormap,
+    signal: AbortSignal
+  ): Promise<void> {
+    if (this.gpuReady) {
+      await this.gpuReady
+      if (signal.aborted) return
+      visualiser.setColorMap(colormap)
+    } else {
+      this.gpuReady = visualiser.initialise(colormap).catch(error => {
+        if (visualiser === this._visualiser && this.gl) {
+          visualiser.destruct()
+          this._visualiser = this.createVisualiser(this.gl, this.options)
+          this.gpuReady = undefined
+        }
+        throw error
+      })
+      await this.gpuReady
+      if (signal.aborted) return
+    }
+  }
+
+  private listenForMoves(): void {
+    if (!this.map || this.listening) return
+    this.listening = true
+    this.map.on('move', this.invalidateScaling)
     this.map.on('resize', this.onResizeStart)
     this.map.on('movestart', this.onMapMoveStart)
     this.map.on('moveend', this.debouncedOnMapMoveEnd)
-
-    this.isInitialised = true
-
-    // Request a repaint to ensure we see the velocity field.
-    this.map.triggerRepaint()
   }
 
   async setWmsLayer(baseUrl: string, layer: string): Promise<void> {
@@ -468,30 +555,62 @@ export class WMSStreamlineLayer implements CustomLayerInterface {
   }
 
   private async updateColorMap() {
-    // Update colormap and velocity field for new color scale range.
-    const colormap = await fetchWMSColormap(
-      this.options.baseUrl,
-      this.options.layer,
-      this.options.style,
-      this.colorScaleRange ?? undefined,
-      this.signal,
-      this.options.transformRequest
-    )
-    this._visualiser?.setColorMap(colormap)
-
-    // Note that we do not need a velocity update, since the TIFF response from
-    // the WMS server does not depend on the color scale range.
+    this.colorRequest?.abort()
+    if (!this.startup || this.startup.signal.aborted) return
+    this.colorRequest = new AbortController()
+    const { signal } = this.colorRequest
+    try {
+      const colormap = await fetchWMSColormap(
+        this.options.baseUrl,
+        this.options.layer,
+        this.options.style,
+        this.colorScaleRange ?? undefined,
+        signal,
+        this.options.transformRequest
+      )
+      if (!signal.aborted && (await this.ready) && !signal.aborted)
+        this._visualiser?.setColorMap(colormap)
+    } catch (error) {
+      if (!signal.aborted) throw error
+    }
   }
 
   private async updateVelocityField(doResetParticles: boolean): Promise<void> {
     if (!this.map) throw new Error('Not added to a map')
+    if (!this.listening) return
+    this.velocityRequest?.abort()
     if (this.map.isMoving()) {
       // Will be called again when the map stops moving.
       return
     }
 
-    if (this.onStartLoading) this.onStartLoading()
+    const alreadyLoading = !!this.velocityRequest
+    this.velocityRequest = new AbortController()
+    const { signal } = this.velocityRequest
+    if (!alreadyLoading) this.onStartLoading?.()
+    try {
+      await this.loadVelocity(this.map, signal, doResetParticles)
+    } catch (error) {
+      if (signal.aborted) return
+      console.error(
+        'Failed to fetch WMS velocity field, or received empty image:',
+        error
+      )
+      this._visualiser?.stop()
+      this.boundingBoxWMS = null
+    } finally {
+      if (this.velocityRequest?.signal === signal) {
+        this.velocityRequest = undefined
+        this.onEndLoading?.()
+      }
+    }
+  }
 
+  private async loadVelocity(
+    map: Map,
+    signal: AbortSignal,
+    doResetParticles: boolean
+  ): Promise<void> {
     // Update the canvas size and dimensions for the visualiser. This is no-op
     // if the size has not changed.
     const [width, height] = this.size
@@ -510,7 +629,7 @@ export class WMSStreamlineLayer implements CustomLayerInterface {
     // amount, as this size is not respected by FEWS WMS if the aspect ratio is
     // not OK.
     let factorWidth = 1
-    let bounds = this.map.getBounds()
+    let bounds = map.getBounds()
     const range = bounds.getEast() - bounds.getWest()
     if (range > 360) {
       factorWidth = 360 / range
@@ -528,55 +647,43 @@ export class WMSStreamlineLayer implements CustomLayerInterface {
     const widthWMS = downsampleDimension(factorWidth * width)
     const heightWMS = downsampleDimension(height)
 
-    try {
-      const velocityImage = await fetchWMSVelocityField(
-        this.options.baseUrl,
-        this.options.layer,
-        {
-          time: this.time,
-          boundingBox,
-          width: widthWMS,
-          height: heightWMS,
-          style: this.options.style,
-          useDisplayUnits: this.options.useDisplayUnits,
-          useLastValue: this.options.useLastValue,
-          elevation: this.elevation ?? undefined,
-          ensembleSelection: this.ensembleSelection ?? undefined
-        },
-        this.signal,
-        this.options.transformRequest
-      )
-      this._visualiser?.setVelocityImage(velocityImage, doResetParticles)
-    } catch (error) {
-      // No error message is necessary if the promise gets rejected due to an
-      // abort.
-      if (!this.signal.aborted) {
-        const errorString = (error as Error).toString()
-        console.error(
-          `Failed to fetch WMS velocity field, or received empty image: ${errorString}.`
-        )
-      }
-      this._visualiser?.stop()
-      this.boundingBoxWMS = null
-      return
-    }
-
+    const velocityImage = await fetchWMSVelocityField(
+      this.options.baseUrl,
+      this.options.layer,
+      {
+        time: this.time,
+        boundingBox,
+        width: widthWMS,
+        height: heightWMS,
+        style: this.options.style,
+        useDisplayUnits: this.options.useDisplayUnits,
+        useLastValue: this.options.useLastValue,
+        elevation: this.elevation ?? undefined,
+        ensembleSelection: this.ensembleSelection ?? undefined
+      },
+      signal,
+      this.options.transformRequest
+    )
+    if (signal.aborted) return
+    this._visualiser?.setVelocityImage(velocityImage, doResetParticles)
     this._visualiser?.start()
     this.boundingBoxWMS = boundingBox
-
-    // Request a repaint from Maplibre so we (re)start the animation.
-    this.map.triggerRepaint()
-
-    if (this.onEndLoading) this.onEndLoading()
+    this.invalidateScaling()
+    map.triggerRepaint()
   }
 
   private findTimeIndex(time: Date): number {
-    // Find the closest date to the requested date.
-    const timestamps = this.times.map(cur => new Date(cur).getTime())
     const timestamp = time.getTime()
-    const diffs = timestamps.map(cur => Math.abs(timestamp - cur))
-    const minDiff = Math.min(...diffs)
-    return diffs.findIndex(diff => diff == minDiff) ?? 0
+    let closest = 0
+    let minDiff = Infinity
+    for (const [index, value] of this.timestamps.entries()) {
+      const diff = Math.abs(timestamp - value)
+      if (diff < minDiff) {
+        closest = index
+        minDiff = diff
+      }
+    }
+    return closest
   }
 
   private static getVisualiserOptionsFromLayerOptions(

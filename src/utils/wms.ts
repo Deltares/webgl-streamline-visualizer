@@ -50,6 +50,7 @@ export async function fetchWMSColormap(
   const request = new Request(url)
   const transformedRequest = (await transformRequest?.(request)) ?? request
   const response = await fetch(new Request(transformedRequest, { signal }))
+  if (!response.ok) throw new Error(`WMS GetLegendGraphic failed: ${response.status}`)
   const data = (await response.json()) as {
     legend: { lowerValue: number; color: string }[]
   }
@@ -75,6 +76,7 @@ export async function fetchWMSAvailableTimesAndElevations(
   const request = new Request(url)
   const transformedRequest = (await transformRequest?.(request)) ?? request
   const response = await fetch(new Request(transformedRequest, { signal }))
+  if (!response.ok) throw new Error(`WMS GetCapabilities failed: ${response.status}`)
   const capabilities = (await response.json()) as GetCapabilitiesResponse
 
   const layer = capabilities.layers?.[0]
@@ -164,7 +166,7 @@ export async function fetchWMSVelocityField(
       useDisplayUnits ? 'true' : 'false'
     )
   }
-  if (elevation) {
+  if (elevation !== undefined) {
     url.searchParams.append('elevation', `${elevation}`)
   }
   if (ensembleSelection !== undefined) {
@@ -305,6 +307,7 @@ export async function fetchGeoTiffVelocityField(
     }
     data = rasters
   } catch (error) {
+    if (signal?.aborted) throw error
     console.error('[GeoTIFF] readRasters failed', {
       error,
       width: image.getWidth(),
