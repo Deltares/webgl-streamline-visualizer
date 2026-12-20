@@ -1,5 +1,9 @@
 import { uploadTexture } from './textures'
 
+function isMissingPixel(r: number, g: number, alpha?: number): boolean {
+  return (r === 255 && g === 255) || alpha === 0
+}
+
 /**
  * A velocity field quantised to 8 bits per component.
  *
@@ -140,7 +144,7 @@ export class VelocityImage {
     const r = this.data[index] as number
     const g = this.data[index + 1] as number
     const a = channels === 4 ? (this.data[index + 3] as number) : 255
-    if ((r === 255 && g === 255) || a === 0) return null
+    if (isMissingPixel(r, g, a)) return null
     return [
       (r / 255) * this.uScale + this.uOffset,
       (g / 255) * this.vScale + this.vOffset
@@ -169,7 +173,7 @@ export class VelocityImage {
       const r = this.data[i]!
       const g = this.data[i + 1]!
       const alpha = channels === 4 ? this.data[i + 3] : undefined
-      const missing = (r === 255 && g === 255) || alpha === 0
+      const missing = isMissingPixel(r, g, alpha)
       if (alpha === 0 && r === 0 && g === 0) continue
       if (alpha === 255 && !missing) continue
       if (pixels === this.data) pixels = this.data.slice()
