@@ -1,3 +1,4 @@
+import { blendCanvas, blendTransparentCanvas } from './render/canvas-blend'
 import { trailSize, validateTrailScale } from './render/fade'
 import { clampFrameDt } from './utils/frame-time'
 import { DensityGrid } from './render/density'
@@ -114,13 +115,17 @@ export class StreamlineVisualiser {
   private colorMap: Colormap | null
   private dtMin: number
 
+  private readonly applyBlend: typeof blendCanvas
+
   constructor(
     gl: WebGL2RenderingContext,
     width: number,
     height: number,
     numParticles: number,
-    options: StreamlineVisualiserOptions
+    options: StreamlineVisualiserOptions,
+    transparentCanvas = false
   ) {
+    this.applyBlend = transparentCanvas ? blendTransparentCanvas : blendCanvas
     this.gl = gl
     this.width = width
     this.height = height
@@ -589,11 +594,11 @@ export class StreamlineVisualiser {
     // Finally, render the velocity magnitude with the particles (and trails)
     // blended with it.
     this.gl.viewport(0, 0, this.width, this.height)
-    this.finalRenderer.render(this.trailTexture, this.scaling)
+    this.finalRenderer.render(this.trailTexture, this.scaling, this.applyBlend)
 
     if (this.spriteRenderer) {
       // Render the sprite in the final position, on top of everything.
-      this.spriteRenderer.render(this.particlePropagator.buffers, this.scaling)
+      this.spriteRenderer.render(this.particlePropagator.buffers, this.scaling, true, this.applyBlend)
     }
     this.updateDensity(clampedDt, this.particlePropagator.buffers.data)
   }
@@ -641,10 +646,10 @@ export class StreamlineVisualiser {
     if (!this.isRendering) return
     if (!this.finalRenderer || !this.trailTexture) return
 
-    this.finalRenderer.render(this.trailTexture, this.scaling)
+    this.finalRenderer.render(this.trailTexture, this.scaling, this.applyBlend)
 
     if (this.spriteRenderer) {
-      this.spriteRenderer.render(this.particlePropagator!.buffers, this.scaling)
+      this.spriteRenderer.render(this.particlePropagator!.buffers, this.scaling, true, this.applyBlend)
     }
     if (this._options.densityHeatmap)
       this.density?.overlay(this.width, this.height, this.scaling)

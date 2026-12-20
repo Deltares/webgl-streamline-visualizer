@@ -1,3 +1,4 @@
+import { blendCanvas } from './canvas-blend'
 import type { Colormap } from '../utils/colormap'
 import { createRectangleVertexArray } from '../utils/geometry'
 import { ShaderProgram, bindTexture } from '../utils/shader-program'
@@ -93,7 +94,7 @@ export class FinalRenderer {
     this.program.destruct()
   }
 
-  render(particleTexture: WebGLTexture, scaling: BoundingBoxScaling): void {
+  render(particleTexture: WebGLTexture, scaling: BoundingBoxScaling, applyBlend = blendCanvas): void {
     const gl = this.program.gl
     this.program.use()
 
@@ -108,7 +109,7 @@ export class FinalRenderer {
     // Make sure that we blend with any previous renders on the frame buffer
     // appropriately.
     gl.enable(gl.BLEND)
-    gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA)
+    applyBlend(gl)
 
     gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4)
   }

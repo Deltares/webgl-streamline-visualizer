@@ -6,13 +6,19 @@ import { createWebGl2Context } from './utils'
 
 afterEach(() => vi.restoreAllMocks())
 
-function setup() {
+function setup(overlay = false, overlayMaxFps?: number) {
+  const canvas = document.createElement('canvas')
+  const container = document.createElement('div')
+  container.append(canvas)
   const map = Object.assign(new (class extends Evented {})(), {
-    getBounds: () => new LngLatBounds([0, 0, 1, 1]),
+    getCanvas: () => canvas,
+    getBounds: vi.fn(() => new LngLatBounds([0, 0, 1, 1])),
     isMoving: vi.fn(() => true),
     triggerRepaint: vi.fn()
   })
   const layer = new WMSStreamlineLayer('test', {
+    overlay,
+    overlayMaxFps,
     baseUrl: 'https://example.test/wms',
     layer: 'velocity',
     streamlineStyle: StreamlineStyle.ColoredParticles,
@@ -111,4 +117,57 @@ test('failed startup releases waiters and permits a retry', async () => {
   await layer.initialise()
   expect(await layer.waitForInitialisation()).toBe(true)
   layer.onRemove()
+})
+
+test('overlay follows map visibility and movement without repainting the map', async () => {
+  const { layer, map } = setup(true, 30)
+  const source = map.getCanvas()
+  const canvas = source.nextElementSibling as HTMLCanvasElement
+  expect(canvas.width).toBe(source.width)
+  expect(canvas.style.pointerEvents).toBe('none')
+  metadata()
+  await layer.initialise()
+  const renderer = layer.visualiser!
+  const draw = vi.spyOn(renderer, 'renderFrame').mockImplementation(() => {})
+  const state = layer as unknown as { boundingBoxWMS: number[] }
+  state.boundingBoxWMS = [0, 0, 100, 100]
+  map.triggerRepaint.mockClear()
+  let tick!: FrameRequestCallback
+  vi.spyOn(globalThis, 'requestAnimationFrame').mockImplementation(callback => {
+    tick = callback
+    return 42
+  })
+  const cancel = vi.spyOn(globalThis, 'cancelAnimationFrame')
+  layer.render()
+  map.fire('render')
+  expect(canvas.hidden).toBe(false)
+  tick(0)
+  tick(16)
+  expect(draw).toHaveBeenCalledOnce()
+  map.fire('move')
+  tick(34)
+  expect(map.getBounds).toHaveBeenCalledTimes(2)
+  expect(draw).toHaveBeenCalledTimes(2)
+  expect(map.triggerRepaint).not.toHaveBeenCalled()
+
+  source.width = 480
+  map.fire('resize')
+  expect(canvas.width).toBe(480)
+
+  // MapLibre omits the layer callback when hidden or outside its zoom range.
+  map.fire('render')
+  expect(canvas.hidden).toBe(true)
+  expect(cancel).toHaveBeenCalledWith(42)
+  layer.render()
+  map.fire('render')
+  expect(canvas.hidden).toBe(false)
+  layer.onRemove()
+  expect(canvas.parentNode).toBeNull()
+  expect(map.listens('render')).toBe(false)
+  expect(cancel).toHaveBeenCalledTimes(2)
+})
+
+test('overlay requires a positive finite frame rate', () => {
+  expect(() => setup(true, 0)).toThrow(RangeError)
+  expect(() => setup(true, Infinity)).toThrow(RangeError)
 })
