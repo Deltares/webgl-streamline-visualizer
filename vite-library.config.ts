@@ -25,9 +25,13 @@ export default defineConfig({
       fileName: 'webgl-streamline-visualizer'
     },
     rolldownOptions: {
-      // Do not bundle MapLibre; applications using this streamlines library as a
-      // map layer should already have it anyway.
-      external: ['maplibre-gl']
+      external: ['maplibre-gl', 'geotiff'],
+      output: {
+        preserveModules: true,
+        preserveModulesRoot: resolveRelativePath('src'),
+        entryFileNames: chunk =>
+          chunk.isEntry ? 'webgl-streamline-visualizer.js' : '[name].js'
+      }
     }
   },
   resolve: {
