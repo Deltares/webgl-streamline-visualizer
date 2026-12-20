@@ -434,12 +434,7 @@ export class GeographicStreamlineVisualiser {
     const previous = this._options
     validateTrailScale(options.trailResolutionScale)
     this._options = { ...previous, ...options }
-    if (this.trailTexture && (previous.trailResolutionScale ?? 1) !== (this._options.trailResolutionScale ?? 1)) {
-      this.resetTrailTexture()
-    }
-    if (previous.boundaryOverlay !== this._options.boundaryOverlay) {
-      this.invalidateMagnitudeCache()
-    }
+    this.invalidateRenderTargets(previous)
     const wasDensityActive = !!(
       previous.adaptiveDensity || previous.densityHeatmap
     )
@@ -489,6 +484,17 @@ export class GeographicStreamlineVisualiser {
         this.ensureDensity(),
         this.programs.ensureCount(this.view?.shaderData.variantName)
       ])
+    }
+  }
+
+  private invalidateRenderTargets(previous: StreamlineVisualiserOptions): void {
+    const scaleChanged =
+      (previous.trailResolutionScale ?? 1) !== (this._options.trailResolutionScale ?? 1)
+    if (this.trailTexture && scaleChanged) {
+      this.resetTrailTexture()
+    }
+    if (previous.boundaryOverlay !== this._options.boundaryOverlay) {
+      this.invalidateMagnitudeCache()
     }
   }
 
@@ -922,6 +928,25 @@ export class GeographicStreamlineVisualiser {
     )
   }
 
+  private setParticleSizeUniforms(
+    program: ShaderProgram,
+    points: boolean,
+    diameter: number,
+    pointDiameter: number
+  ): void {
+    const gl = this.gl
+    gl.uniform1i(program.getUniformLocation('u_points'), points ? 1 : 0)
+    gl.uniform1f(
+      program.getUniformLocation('u_particle_size'),
+      points ? pointDiameter : diameter
+    )
+    gl.uniform2f(
+      program.getUniformLocation('u_viewport_size'),
+      points ? this.trail.width : this.width,
+      points ? this.trail.height : this.height
+    )
+  }
+
   private drawParticles(programs: GeographicPrograms, isSprite: boolean, firstStep = true): void {
     const gl = this.gl
     const program = programs.render
@@ -943,19 +968,7 @@ export class GeographicStreamlineVisualiser {
       bindTexture(program, 'u_particle_texture', 5, texture)
       setProjectionUniforms(program, view.projectionData)
 
-      gl.uniform1i(program.getUniformLocation('u_points'), points ? 1 : 0)
-      // The quad's side in pixels. As in screen mode, particleSize is its side in
-      // clip units times the width, and clip space is 2 units wide: particles are
-      // particleSize / 2 CSS pixels across.
-      gl.uniform1f(
-        program.getUniformLocation('u_particle_size'),
-        points ? pointDiameter : diameter
-      )
-      gl.uniform2f(
-        program.getUniformLocation('u_viewport_size'),
-        points ? this.trail.width : this.width,
-        points ? this.trail.height : this.height
-      )
+      this.setParticleSizeUniforms(program, points, diameter, pointDiameter)
       const metresPerPixel = program.findUniformLocation('u_metres_per_pixel')
       if (metresPerPixel) gl.uniform1f(metresPerPixel, view.metresPerPixel)
       gl.uniform1i(
