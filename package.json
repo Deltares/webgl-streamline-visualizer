@@ -30,6 +30,7 @@
     "tag": "alpha"
   },
   "scripts": {
+    "check:bundle": "node scripts/check-bundle.js",
     "dev": "vp dev --config vite-examples.config.ts",
     "build": "vp build --config vite-library.config.ts && tsc -p tsconfig.build.json",
     "build-examples": "tsc && vp build --config vite-examples.config.ts",
@@ -48,6 +49,7 @@
     "@rollup/plugin-typescript": "^12.3.1",
     "@types/node": "^24.19.2",
     "@vitest/browser-playwright": "5.1.2",
+    "esbuild": "0.28.2",
     "patch-package": "^8.0.1",
     "playwright": "^1.64.1",
     "typescript": "^6.0.3",
