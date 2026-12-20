@@ -1,5 +1,5 @@
 import type { GetCapabilitiesResponse } from '@deltares/fews-wms-requests'
-import * as GeoTIFF from 'geotiff'
+import type { Pool } from 'geotiff'
 
 import { Color, Colormap } from './colormap'
 import { VelocityImage } from './velocity-image'
@@ -9,16 +9,7 @@ export type TransformRequestFunction = (request: Request) => Promise<Request>
 // Decoding a viewport-sized 8-bit image is cheap, so a couple of workers
 // suffices.
 const GEOTIFF_POOL_SIZE = 2
-let pool: GeoTIFF.Pool | null = null
-
-/**
- * Returns the GeoTIFF decoder worker pool, creating it on first use so that
- * importing this module does not start any workers.
- */
-function getGeoTiffPool(): GeoTIFF.Pool {
-  pool ??= new GeoTIFF.Pool(GEOTIFF_POOL_SIZE)
-  return pool
-}
+let pool: Pool | null = null
 
 /**
  * Fetches a colormap for a WMS layer from the FEWS web services.
@@ -195,9 +186,12 @@ export async function fetchGeoTiffVelocityField(
       `Fetching velocity GeoTIFF failed: ${response.status} ${response.statusText}`
     )
   }
-  const arrayBuffer = await response.arrayBuffer()
-
-  const tiff = await GeoTIFF.fromArrayBuffer(arrayBuffer, signal)
+  const [arrayBuffer, { fromArrayBuffer, Pool }] = await Promise.all([
+    response.arrayBuffer(),
+    import('geotiff')
+  ])
+  signal?.throwIfAborted()
+  const tiff = await fromArrayBuffer(arrayBuffer, signal)
   const image = await tiff.getImage()
 
   const bitsPerSample = image.fileDirectory.getValue('BitsPerSample')
@@ -294,9 +288,10 @@ export async function fetchGeoTiffVelocityField(
 
   let data: Uint8Array
   try {
+    pool ??= new Pool(GEOTIFF_POOL_SIZE)
     const rasters = await image.readRasters({
       interleave: true,
-      pool: getGeoTiffPool(),
+      pool,
       signal
     })
     if (
