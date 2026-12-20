@@ -156,6 +156,24 @@ export function createParticleTexture(
   return createTexture(gl, gl.LINEAR, data, size, size)
 }
 
+async function loadSprite(url: URL): Promise<HTMLImageElement | Blob> {
+  // Keep the browser's image decoder for SVG sprites on the main thread.
+  if (typeof Image !== 'undefined') {
+    const sprite = new Image()
+    sprite.src = url.href
+    await sprite.decode()
+    return sprite
+  }
+
+  // Worker formats depend on createImageBitmap's Blob support. Use a raster
+  // sprite (e.g. PNG) in browsers that cannot decode SVG blobs.
+  const response = await fetch(url)
+  if (!response.ok) {
+    throw new Error(`Failed to fetch sprite (HTTP ${response.status}).`)
+  }
+  return response.blob()
+}
+
 /** Loads the sprite image into a new texture. */
 export async function createSpriteTexture(
   gl: WebGL2RenderingContext,
@@ -168,9 +186,7 @@ export async function createSpriteTexture(
   }
 
   const size = particleTextureSize(options)
-  const sprite = new Image()
-  sprite.src = options.spriteUrl.toString()
-  await sprite.decode()
+  const sprite = await loadSprite(options.spriteUrl)
 
   // Note: sprite images will always be squeezed into a square.
   const bitmap = await createImageBitmap(sprite, {
@@ -179,5 +195,9 @@ export async function createSpriteTexture(
     resizeQuality: 'high'
   })
 
-  return createTexture(gl, gl.LINEAR, bitmap, size, size)
+  try {
+    return createTexture(gl, gl.LINEAR, bitmap, size, size)
+  } finally {
+    bitmap.close()
+  }
 }

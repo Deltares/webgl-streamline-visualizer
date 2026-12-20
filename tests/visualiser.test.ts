@@ -357,6 +357,24 @@ test('ParticlesOnly and MagnitudeColoredParticles early-out on empty trails and 
   expect(gl.getError()).toBe(gl.NO_ERROR)
 })
 
+test('loads a sprite into a WebGL texture in a worker', async () => {
+  const sprite = await createSpriteUrl()
+  const worker = new Worker(new URL('./utils/sprite-worker.ts', import.meta.url), {
+    type: 'module'
+  })
+  try {
+    const loaded = new Promise<boolean | string>((resolve, reject) => {
+      worker.onmessage = event => resolve(event.data)
+      worker.onerror = event => reject(new Error(event.message))
+    })
+    worker.postMessage(sprite.href)
+    expect(await loaded).toBe(true)
+  } finally {
+    worker.terminate()
+    URL.revokeObjectURL(sprite.href)
+  }
+})
+
 test('option updates preserve unrelated textures and refresh active sprites', async () => {
   const gl = createWebGl2Context()
   const { visualiser } = await createVisualiser(gl)
