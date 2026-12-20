@@ -1,3 +1,4 @@
+import { validateTrailScale } from '../render/fade'
 import type {
   CustomLayerInterface,
   CustomRenderMethodInput,
@@ -82,7 +83,9 @@ export class GeographicStreamlineLayer implements CustomLayerInterface {
   constructor(
     readonly id: string,
     private readonly options: GeographicStreamlineLayerOptions
-  ) {}
+  ) {
+    validateTrailScale(options.visualiserOptions.trailResolutionScale)
+  }
 
   get visualiser(): GeographicStreamlineVisualiser | null {
     return this._visualiser
@@ -169,6 +172,7 @@ export class GeographicStreamlineLayer implements CustomLayerInterface {
   async setVisualiserOptions(
     options: Partial<StreamlineVisualiserOptions>
   ): Promise<void> {
+    validateTrailScale(options.trailResolutionScale)
     this.options.visualiserOptions = {
       ...this.options.visualiserOptions,
       ...options

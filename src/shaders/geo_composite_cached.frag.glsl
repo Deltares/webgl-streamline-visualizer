@@ -7,6 +7,7 @@ uniform vec3 u_particle_color;
 
 uniform sampler2D u_magnitude_texture;
 uniform sampler2D u_particle_texture;
+uniform vec2 u_output_size;
 
 out vec4 color;
 
@@ -23,6 +24,6 @@ void main() {
         color = vec4(magnitude_color.rgb, 1.0);
         return;
     }
-    vec4 particle_color = texelFetch(u_particle_texture, pixel, 0);
+    vec4 particle_color = texture(u_particle_texture, gl_FragCoord.xy / u_output_size);
     color = composite_style(magnitude_color, particle_color);
 }

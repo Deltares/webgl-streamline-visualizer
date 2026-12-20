@@ -1462,6 +1462,8 @@ test('GeographicStreamlineLayer builds spawn table geometrically and skips rebui
     visualiserOptions: createOptions(),
     spawnTableSize: 8
   })
+  await expect(layer.setVisualiserOptions({ trailResolutionScale: 0 }))
+    .rejects.toThrow(RangeError)
   layer.onAdd(mockMap, gl)
   await layer.waitForInitialisation()
   await layer.visualiser!.prepare(mercatorShaderData)
@@ -1909,16 +1911,21 @@ test.each([
     name: 'DarkParticlesOnMagnitude',
     style: StreamlineStyle.DarkParticlesOnMagnitude
   },
+  {
+    name: 'half-resolution trails',
+    style: StreamlineStyle.LightParticlesOnMagnitude,
+    trailResolutionScale: 0.5
+  },
   { name: 'ColoredParticles', style: StreamlineStyle.ColoredParticles }
 ])(
   'caches the magnitude background when stationary for $name and matches uncached output pixel-for-pixel',
-  async ({ style }) => {
+  async ({ style, trailResolutionScale = 1 }) => {
     // Match the single-sample cache at the regional mesh edges.
     const gl = createContext(false)
     const visualiser = await createVisualiser(
       gl,
       16,
-      createOptions({ style, particleOverlayOpacity: 0.75 }),
+      createOptions({ style, particleOverlayOpacity: 0.75, trailResolutionScale }),
       createColormap(20)
     )
     // Eastern hemisphere with exact colormap endpoints and western missing mask.

@@ -1,3 +1,4 @@
+import { trailSize, validateTrailScale } from '../render/fade'
 import { clampFrameDt } from '../utils/frame-time'
 import { DensityGrid, bindDensity } from '../render/density'
 import { PERIMETER_BINS, PerimeterTree } from '../render/perimeter-tree'
@@ -128,6 +129,7 @@ export class GeographicStreamlineVisualiser {
   private meshIndexCount = 0
   private readonly maxPointSize: number
 
+  private trail = { width: 1, height: 1 }
   private trailTexture: WebGLTexture | null = null
   private particleTexture: WebGLTexture | null = null
   private spriteTexture: WebGLTexture | null = null
@@ -171,6 +173,7 @@ export class GeographicStreamlineVisualiser {
     this.width = width
     this.height = height
     this._numParticles = numParticles
+    validateTrailScale(options.trailResolutionScale)
     this._options = { ...options }
     this.onProgramsReady = onProgramsReady
     this.programs = new GeographicProgramCache(
@@ -429,10 +432,9 @@ export class GeographicStreamlineVisualiser {
   ): Promise<void> {
     const gl = this.gl
     const previous = this._options
-    this._options = { ...this._options, ...options }
-    if (previous.boundaryOverlay !== this._options.boundaryOverlay) {
-      this.invalidateMagnitudeCache()
-    }
+    validateTrailScale(options.trailResolutionScale)
+    this._options = { ...previous, ...options }
+    this.invalidateRenderTargets(previous)
     const wasDensityActive = !!(
       previous.adaptiveDensity || previous.densityHeatmap
     )
@@ -482,6 +484,17 @@ export class GeographicStreamlineVisualiser {
         this.ensureDensity(),
         this.programs.ensureCount(this.view?.shaderData.variantName)
       ])
+    }
+  }
+
+  private invalidateRenderTargets(previous: StreamlineVisualiserOptions): void {
+    const scaleChanged =
+      (previous.trailResolutionScale ?? 1) !== (this._options.trailResolutionScale ?? 1)
+    if (this.trailTexture && scaleChanged) {
+      this.resetTrailTexture()
+    }
+    if (previous.boundaryOverlay !== this._options.boundaryOverlay) {
+      this.invalidateMagnitudeCache()
     }
   }
 
@@ -643,7 +656,7 @@ export class GeographicStreamlineVisualiser {
 
     // Restore the viewport before fading, since updateSpawnPyramid()
     // ends at the 1×1 pyramid root.
-    gl.viewport(0, 0, this.width, this.height)
+    gl.viewport(0, 0, this.trail.width, this.trail.height)
 
     this.fadeRenderer!.render(this.computeFadeAmount(dt))
 
@@ -915,6 +928,25 @@ export class GeographicStreamlineVisualiser {
     )
   }
 
+  private setParticleSizeUniforms(
+    program: ShaderProgram,
+    points: boolean,
+    diameter: number,
+    pointDiameter: number
+  ): void {
+    const gl = this.gl
+    gl.uniform1i(program.getUniformLocation('u_points'), points ? 1 : 0)
+    gl.uniform1f(
+      program.getUniformLocation('u_particle_size'),
+      points ? pointDiameter : diameter
+    )
+    gl.uniform2f(
+      program.getUniformLocation('u_viewport_size'),
+      points ? this.trail.width : this.width,
+      points ? this.trail.height : this.height
+    )
+  }
+
   private drawParticles(programs: GeographicPrograms, isSprite: boolean, firstStep = true): void {
     const gl = this.gl
     const program = programs.render
@@ -928,25 +960,15 @@ export class GeographicStreamlineVisualiser {
     this.setParticleBlending(isSprite)
     const diameter = 0.5 * this._options.particleSize * (globalThis.devicePixelRatio ?? 1)
     const rotate = isSprite || determineDoRotateParticles(this._options)
-    const points = this.canDrawPoints(rotate, diameter)
+    // Quads already use clip-space offsets. Points use framebuffer pixels.
+    const pointDiameter = diameter * this.trail.width / this.width
+    const points = this.canDrawPoints(rotate, pointDiameter)
     gl.bindVertexArray(this.outputBuffers.renderVertexArray)
     if (firstStep) {
       bindTexture(program, 'u_particle_texture', 5, texture)
       setProjectionUniforms(program, view.projectionData)
 
-      gl.uniform1i(program.getUniformLocation('u_points'), points ? 1 : 0)
-      // The quad's side in pixels. As in screen mode, particleSize is its side in
-      // clip units times the width, and clip space is 2 units wide: particles are
-      // particleSize / 2 CSS pixels across.
-      gl.uniform1f(
-        program.getUniformLocation('u_particle_size'),
-        diameter
-      )
-      gl.uniform2f(
-        program.getUniformLocation('u_viewport_size'),
-        this.width,
-        this.height
-      )
+      this.setParticleSizeUniforms(program, points, diameter, pointDiameter)
       const metresPerPixel = program.findUniformLocation('u_metres_per_pixel')
       if (metresPerPixel) gl.uniform1f(metresPerPixel, view.metresPerPixel)
       gl.uniform1i(
@@ -1025,6 +1047,7 @@ export class GeographicStreamlineVisualiser {
 
     gl.bindVertexArray(this.meshVertexArray)
     bindTexture(program, 'u_particle_texture', 0, this.trailTexture)
+    gl.uniform2f(program.getUniformLocation('u_output_size'), this.width, this.height)
     bindTexture(program, 'u_colormap_texture', 1, this.colormapTexture)
     bindTexture(program, 'u_velocity_values', 2, this.velocityTexture)
     this.fieldMeta.setUniforms(program, 'u_velocity_grid')
@@ -1139,6 +1162,7 @@ export class GeographicStreamlineVisualiser {
     gl.bindVertexArray(this.fullscreenVertexArray)
     bindTexture(program, 'u_magnitude_texture', 0, this.magnitudeTexture)
     bindTexture(program, 'u_particle_texture', 1, this.trailTexture)
+    gl.uniform2f(program.getUniformLocation('u_output_size'), this.width, this.height)
 
     gl.uniform1i(program.getUniformLocation('u_style'), this._options.style)
     const opacity = program.findUniformLocation('u_particle_opacity')
@@ -1291,13 +1315,14 @@ export class GeographicStreamlineVisualiser {
   private resetTrailTexture(): void {
     // Only allocate storage; attaching it to the fade renderer's framebuffer
     // clears it.
+    this.trail = trailSize(this.width, this.height, this._options.trailResolutionScale)
     this.gl.deleteTexture(this.trailTexture)
     this.trailTexture = createTexture(
       this.gl,
       this.gl.LINEAR,
       null,
-      this.width,
-      this.height
+      this.trail.width,
+      this.trail.height
     )
     this.fadeRenderer?.setTrailTexture(this.trailTexture)
   }
