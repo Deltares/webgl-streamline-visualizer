@@ -4,6 +4,19 @@ import {
   createAndFillStaticBuffer
 } from '../utils/shader-program'
 
+export function validateTrailScale(scale = 1): void {
+  if (!(scale > 0 && scale <= 1) || !Number.isFinite(scale)) {
+    throw new RangeError('trailResolutionScale must be greater than 0 and at most 1.')
+  }
+}
+
+export function trailSize(width: number, height: number, scale = 1) {
+  return {
+    width: Math.max(1, Math.round(width * scale)),
+    height: Math.max(1, Math.round(height * scale))
+  }
+}
+
 /**
  * Fades the particle trail texture in place.
  *

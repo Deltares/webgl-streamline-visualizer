@@ -1,3 +1,4 @@
+import { trailSize, validateTrailScale } from './render/fade'
 import { clampFrameDt } from './utils/frame-time'
 import { DensityGrid } from './render/density'
 import { PerimeterTree } from './render/perimeter-tree'
@@ -59,6 +60,8 @@ export interface StreamlineVisualiserOptions {
   particleSize: number
   speedFactor: number
   fadeAmountPerSecond: number
+  /** Trail texture scale in (0, 1], default 1. Changing it clears existing trails. */
+  trailResolutionScale?: number
   maxDisplacement: number
   maxAge: number
   /**
@@ -104,6 +107,7 @@ export class StreamlineVisualiser {
   private spriteRenderer: ParticleRenderer | null
 
   private scaling: BoundingBoxScaling
+  private trail = { width: 1, height: 1 }
   private trailTexture: WebGLTexture | null
   private velocityImage: VelocityImage | null
   private velocityTexture: WebGLTexture | null
@@ -123,6 +127,7 @@ export class StreamlineVisualiser {
     this.isRendering = false
     this._numParticles = numParticles
     this.programRenderParticles = null
+    validateTrailScale(options.trailResolutionScale)
     this._options = { ...options }
 
     this.fadeRenderer = null
@@ -400,7 +405,11 @@ export class StreamlineVisualiser {
       throw new Error('Cannot update options for an uninitialised visualiser.')
     }
     const previous = this._options
-    this._options = { ...this._options, ...options }
+    validateTrailScale(options.trailResolutionScale)
+    this._options = { ...previous, ...options }
+    if (this.trailTexture && (previous.trailResolutionScale ?? 1) !== (this._options.trailResolutionScale ?? 1)) {
+      this.resetTrailTexture()
+    }
     const wasDensityActive = !!(
       previous.adaptiveDensity || previous.densityHeatmap
     )
@@ -547,13 +556,13 @@ export class StreamlineVisualiser {
 
     if (this._options.inflowSeeding && this.isPerimeterTreeStale) {
       this.updatePerimeterTree()
-      this.gl.viewport(0, 0, this.width, this.height)
     }
 
     // Fade the particle trails once by an amount proportional to the clamped
     // time step. The fade renderer leaves the trail texture bound, so the
     // particles of all substeps below are rendered on top of it to produce the
     // fading "comet trails".
+    this.gl.viewport(0, 0, this.trail.width, this.trail.height)
     this.fadeRenderer.render(this.computeFadeAmount(clampedDt))
 
     // Check whether we need to do any substepping.
@@ -579,6 +588,7 @@ export class StreamlineVisualiser {
 
     // Finally, render the velocity magnitude with the particles (and trails)
     // blended with it.
+    this.gl.viewport(0, 0, this.width, this.height)
     this.finalRenderer.render(this.trailTexture, this.scaling)
 
     if (this.spriteRenderer) {
@@ -773,13 +783,14 @@ export class StreamlineVisualiser {
     // Replace the particle trail texture with a new one of the current size.
     // Only allocate its storage; attaching it to the fade renderer's frame
     // buffer clears it, which avoids uploading a screen-sized array of zeros.
+    this.trail = trailSize(this.width, this.height, this._options.trailResolutionScale)
     this.gl.deleteTexture(this.trailTexture)
     this.trailTexture = createTexture(
       this.gl,
       this.gl.LINEAR,
       null,
-      this.width,
-      this.height
+      this.trail.width,
+      this.trail.height
     )
     this.fadeRenderer?.setTrailTexture(this.trailTexture)
   }

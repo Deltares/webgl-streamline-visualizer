@@ -47,6 +47,32 @@ test('setDimensions attaches the new trail texture to the framebuffer', async ()
   expect(gl.getError()).toBe(gl.NO_ERROR)
 })
 
+test('trail resolution scales independently of the final viewport', async () => {
+  const gl = createWebGl2Context()
+  const { visualiser, internals } = await createVisualiser(gl, {
+    options: { trailResolutionScale: 0.5 }
+  })
+  const viewport = vi.spyOn(gl, 'viewport')
+  visualiser.start()
+  visualiser.renderFrame(0.01)
+  expect(viewport).toHaveBeenCalledWith(0, 0, 8, 8)
+  expect(viewport).toHaveBeenLastCalledWith(0, 0, 16, 16)
+
+  const texture = internals.trailTexture
+  for (const scale of [0, -1, 1.1, Number.NaN]) {
+    await expect(visualiser.updateOptions({ trailResolutionScale: scale }))
+      .rejects.toThrow(RangeError)
+  }
+  expect(internals.trailTexture).toBe(texture)
+  const storage = vi.spyOn(gl, 'texStorage2D')
+  await visualiser.updateOptions({ trailResolutionScale: 0.25 })
+  expect(gl.isTexture(texture)).toBe(false)
+  expect(storage).toHaveBeenCalledWith(gl.TEXTURE_2D, 1, gl.RGBA8, 4, 4)
+  visualiser.setDimensions(31, 1)
+  expect(storage).toHaveBeenCalledWith(gl.TEXTURE_2D, 1, gl.RGBA8, 8, 1)
+  expect(gl.getError()).toBe(gl.NO_ERROR)
+})
+
 test('replaced velocity and colormap textures are deleted', async () => {
   const gl = createWebGl2Context()
   const { visualiser, internals } = await createVisualiser(gl)

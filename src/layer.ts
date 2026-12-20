@@ -1,3 +1,4 @@
+import { validateTrailScale } from './render/fade'
 import { debounce } from './utils/debounce'
 import {
   type CustomLayerInterface,
@@ -38,6 +39,7 @@ export interface WMSStreamlineLayerOptions {
    * clamping.
    */
   maxDt?: number
+  trailResolutionScale?: number
   growthRate?: number
   speedExponent?: number
   particleColor?: string
@@ -140,6 +142,7 @@ export class WMSStreamlineLayer implements CustomLayerInterface {
   }
 
   constructor(id: string, options: WMSStreamlineLayerOptions) {
+    validateTrailScale(options.trailResolutionScale)
     this._id = id
 
     this.map = null
@@ -508,6 +511,10 @@ export class WMSStreamlineLayer implements CustomLayerInterface {
   async setVisualiserOptions(
     options: Partial<StreamlineVisualiserOptions>
   ): Promise<void> {
+    validateTrailScale(options.trailResolutionScale)
+    if ('trailResolutionScale' in options) {
+      this.options.trailResolutionScale = options.trailResolutionScale
+    }
     await this._visualiser?.updateOptions(options)
   }
 
@@ -697,6 +704,7 @@ export class WMSStreamlineLayer implements CustomLayerInterface {
       maxDisplacement: WMSStreamlineLayer.MAX_PARTICLE_DISPLACEMENT,
       maxAge: options.maxAge ?? 1.0,
       maxDt: options.maxDt,
+      trailResolutionScale: options.trailResolutionScale,
       growthRate: options.growthRate,
       speedExponent: options.speedExponent,
       particleColor: options.particleColor,

@@ -10,6 +10,7 @@ uniform float u_particle_opacity;
 uniform vec3 u_particle_color;
 
 uniform sampler2D u_particle_texture;
+uniform vec2 u_output_size;
 uniform sampler2D u_colormap_texture;
 uniform highp sampler2D u_velocity_values;
 uniform VelocityGrid u_velocity_grid;
@@ -30,8 +31,7 @@ void main() {
     if (geographic_boundary(lonlat, color)) return;
     vec4 particle_color;
     if (u_style == 2 || u_style == 4) {
-        // The trail texture has the size of the drawing buffer.
-        particle_color = texelFetch(u_particle_texture, ivec2(gl_FragCoord.xy), 0);
+        particle_color = texture(u_particle_texture, gl_FragCoord.xy / u_output_size);
         if (particle_color.a == 0.0) {
             discard;
         }
@@ -57,8 +57,7 @@ void main() {
     vec4 magnitude_color = texture(u_colormap_texture, colormap_coords);
 
     if (u_style != 2) {
-        // The trail texture has the size of the drawing buffer.
-        particle_color = texelFetch(u_particle_texture, ivec2(gl_FragCoord.xy), 0);
+        particle_color = texture(u_particle_texture, gl_FragCoord.xy / u_output_size);
     }
 
     color = composite_style(magnitude_color, particle_color);
