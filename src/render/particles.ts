@@ -1,38 +1,6 @@
-import { createRectangleVertexArray } from '../utils/geometry'
 import { ShaderProgram, bindTexture } from '../utils/shader-program'
 import type { BoundingBoxScaling } from './final'
 import type { ParticleBuffers } from './propagator'
-
-// Keep units 0–4 available for propagation throughout the substep loop.
-const DATA_UNIT = 6
-const AGE_UNIT = 7
-
-export function bindParticleTextures(
-  program: ShaderProgram,
-  particle: WebGLTexture,
-  data: WebGLTexture,
-  age: WebGLTexture
-): void {
-  bindTexture(program, 'u_particle_texture', 5, particle)
-  bindTexture(program, 'u_particle_data_texture', DATA_UNIT, data)
-  bindTexture(program, 'u_particle_age_texture', AGE_UNIT, age)
-}
-
-/** Update the textures already bound by bindParticleTextures. */
-export function uploadParticleBuffers(
-  gl: WebGL2RenderingContext,
-  buffers: ParticleBuffers,
-  width: number,
-  height: number
-): void {
-  gl.activeTexture(gl.TEXTURE0 + DATA_UNIT)
-  gl.bindBuffer(gl.PIXEL_UNPACK_BUFFER, buffers.data)
-  gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, width, height, gl.RGBA, gl.FLOAT, 0)
-  gl.activeTexture(gl.TEXTURE0 + AGE_UNIT)
-  gl.bindBuffer(gl.PIXEL_UNPACK_BUFFER, buffers.age)
-  gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, width, height, gl.RED, gl.FLOAT, 0)
-  gl.bindBuffer(gl.PIXEL_UNPACK_BUFFER, null)
-}
 
 export interface ParticleRendererOptions {
   width: number
@@ -40,8 +8,6 @@ export interface ParticleRendererOptions {
   numParticles: number
   particleSize: number
   particleTexture: WebGLTexture
-  widthParticleDataTexture: number
-  heightParticleDataTexture: number
   isSpriteRenderer: boolean
   maxAge: number
   growthRate: number
@@ -58,13 +24,6 @@ export class ParticleRenderer {
   private height: number
   private numParticles: number
   private particleTexture: WebGLTexture
-  private particleDataTexture: WebGLTexture | null
-  private particleAgeTexture: WebGLTexture | null
-  private positionBuffer: WebGLBuffer | null
-  private texCoordBuffer: WebGLBuffer | null
-  private vertexArray: WebGLVertexArrayObject | null
-  private widthParticleDataTexture: number
-  private heightParticleDataTexture: number
   private readonly isSpriteRenderer: boolean
   private doRotateParticles: boolean
 
@@ -76,49 +35,17 @@ export class ParticleRenderer {
     this.numParticles = options.numParticles
     this.particleSize = options.particleSize
     this.particleTexture = options.particleTexture
-    this.particleDataTexture = null
-    this.particleAgeTexture = null
-    this.widthParticleDataTexture = options.widthParticleDataTexture
-    this.heightParticleDataTexture = options.heightParticleDataTexture
 
     this.maxAge = options.maxAge
     this.growthRate = options.growthRate
-
-    this.positionBuffer = null
-    this.texCoordBuffer = null
-    this.vertexArray = null
 
     this.isSpriteRenderer = options.isSpriteRenderer
     this.doRotateParticles = options.doRotateParticles
   }
 
-  initialise(): void {
-    // We need to flip the vertical texture coordinate since we are using a
-    // texture loaded from an image, which is vertically flipped w.r.t. clip
-    // space coordinates.
-    const doFlipV = true
-    const [positionBuffer, texCoordBuffer, vertexArray] =
-      createRectangleVertexArray(
-        this.program,
-        { xMin: -0.5, xMax: 0.5, yMin: -0.5, yMax: 0.5 },
-        doFlipV,
-        'a_position',
-        'a_tex_coord'
-      )
-    this.positionBuffer = positionBuffer
-    this.texCoordBuffer = texCoordBuffer
-    this.vertexArray = vertexArray
-    this.resetParticleDataTextures()
-  }
-
   destruct(doDeleteSharedResources: boolean = false): void {
     const gl = this.program.gl
-    gl.deleteBuffer(this.positionBuffer)
-    gl.deleteBuffer(this.texCoordBuffer)
-    gl.deleteVertexArray(this.vertexArray)
     gl.deleteTexture(this.particleTexture)
-    gl.deleteTexture(this.particleDataTexture)
-    gl.deleteTexture(this.particleAgeTexture)
     // The shader program is shared between the particle and sprite renderers.
     if (doDeleteSharedResources) {
       this.program.destruct()
@@ -130,15 +57,8 @@ export class ParticleRenderer {
     this.height = height
   }
 
-  setNumParticles(
-    numParticles: number,
-    widthParticlePositionTexture: number,
-    heightParticlePositionTexture: number
-  ): void {
+  setNumParticles(numParticles: number): void {
     this.numParticles = numParticles
-    this.widthParticleDataTexture = widthParticlePositionTexture
-    this.heightParticleDataTexture = heightParticlePositionTexture
-    this.resetParticleDataTextures()
   }
 
   setMaxAge(maxAge: number): void {
@@ -157,11 +77,6 @@ export class ParticleRenderer {
   }
 
   render(particleBuffers: ParticleBuffers, scaling?: BoundingBoxScaling, firstStep = true): void {
-    if (!this.particleDataTexture || !this.particleAgeTexture) {
-      throw new Error(
-        'No particle data textures defined, particle renderer was not initialised?'
-      )
-    }
     if (this.isSpriteRenderer && scaling === undefined) {
       throw new Error(
         'Must specify bounding box scaling when rendering sprites.'
@@ -184,66 +99,16 @@ export class ParticleRenderer {
       gl.blendFunc(gl.ONE, gl.ONE)
     }
 
-    gl.bindVertexArray(this.vertexArray)
+    gl.bindVertexArray(particleBuffers.renderVertexArray)
 
     if (firstStep) {
-      bindParticleTextures(
-        this.program,
-        this.particleTexture,
-        this.particleDataTexture,
-        this.particleAgeTexture
-      )
+      bindTexture(this.program, 'u_particle_texture', 5, this.particleTexture)
       this.bindUniforms(scaling)
     }
-    uploadParticleBuffers(
-      gl,
-      particleBuffers,
-      this.widthParticleDataTexture,
-      this.heightParticleDataTexture
-    )
-
     gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, this.numParticles)
 
     gl.bindVertexArray(null)
     gl.disable(gl.BLEND)
-  }
-
-  private resetParticleDataTextures(): void {
-    const gl = this.program.gl
-    if (this.particleDataTexture) gl.deleteTexture(this.particleDataTexture)
-    if (this.particleAgeTexture) gl.deleteTexture(this.particleAgeTexture)
-
-    this.particleDataTexture = this.createParticleDataTexture(4)
-    this.particleAgeTexture = this.createParticleDataTexture(1)
-  }
-
-  private createParticleDataTexture(numComponents: 1 | 4): WebGLTexture {
-    const gl = this.program.gl
-
-    const texture = gl.createTexture()
-    if (texture === null) {
-      throw new Error('Failed to create texture.')
-    }
-
-    gl.bindTexture(gl.TEXTURE_2D, texture)
-
-    // Allocate storage for the texture.
-    gl.texStorage2D(
-      gl.TEXTURE_2D,
-      1,
-      numComponents === 1 ? gl.R32F : gl.RGBA32F,
-      this.widthParticleDataTexture,
-      this.heightParticleDataTexture
-    )
-
-    // We use a 32-bit floating point texture for the particles that we do not
-    // want to (and cannot) interpolate, so use nearest neighbour filtering.
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST)
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST)
-
-    gl.bindTexture(gl.TEXTURE_2D, null)
-
-    return texture
   }
 
   private bindUniforms(scaling?: BoundingBoxScaling): void {
@@ -266,13 +131,6 @@ export class ParticleRenderer {
     gl.uniform1i(
       this.program.getUniformLocation('u_do_rotate_particles'),
       this.doRotateParticles ? 1 : 0
-    )
-
-    // Width of the data texture to retrieve the particle positions in the
-    // vertex shader.
-    gl.uniform1i(
-      this.program.getUniformLocation('u_width'),
-      this.widthParticleDataTexture
     )
 
     // Scaling parameters for the bounding box.

@@ -572,7 +572,7 @@ test('planar adaptive density favours the empty wet half, renders heatmap on ren
   expect(gl.getError()).toBe(gl.NO_ERROR)
 })
 
-test('non-square numParticles renders the last active particle and skips trailing slots', async () => {
+test('renders the final particle directly from a non-square particle count', async () => {
   const gl = createWebGl2Context()
   const width = 64
   const height = 64
@@ -580,11 +580,8 @@ test('non-square numParticles renders the last active particle and skips trailin
   gl.canvas.width = width
   gl.canvas.height = height
 
-  // numParticles = 6 allocates a 3x3 (9-slot) particle texture.
-  // Active slots: 0..5.
-  // Trailing slots: 6..8.
   const numParticles = 6
-  const allocated = 9
+
 
   const { internals } = await createVisualiser(gl, {
     width,
@@ -597,14 +594,9 @@ test('non-square numParticles renders the last active particle and skips trailin
     velocityImage: null
   })
 
-  // Active slots 0..4 remain dormant.
-  // Slot 5 is on the left; trailing slots are on the right.
-  const data = createParticleData(allocated, i => {
-    if (i === 5) return [-0.5, 0, 1, 0]
-    if (i >= numParticles) return [0.5, 0, 1, 0]
-    return [0, 0, 0, 0]
-  })
-
+  const data = createParticleData(numParticles, i =>
+    i === numParticles - 1 ? [-0.5, 0, 1, 0] : [0, 0, 0, 0]
+  )
   initialiseParticles(internals, data, 1)
 
   gl.bindFramebuffer(gl.FRAMEBUFFER, null)
@@ -612,6 +604,7 @@ test('non-square numParticles renders the last active particle and skips trailin
   gl.clearColor(0, 0, 0, 0)
   gl.clear(gl.COLOR_BUFFER_BIT)
 
+  const upload = vi.spyOn(gl, 'texSubImage2D')
   internals.particleRenderer.render(internals.particlePropagator.buffers, {
     scaleX: 1,
     scaleY: 1,
@@ -619,6 +612,7 @@ test('non-square numParticles renders the last active particle and skips trailin
     offsetY: 0
   })
 
+  expect(upload).not.toHaveBeenCalled()
   const pixels = new Uint8Array(width * height * 4)
 
   gl.readPixels(0, 0, width, height, gl.RGBA, gl.UNSIGNED_BYTE, pixels)

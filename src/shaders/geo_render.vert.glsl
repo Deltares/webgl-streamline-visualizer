@@ -8,12 +8,9 @@ precision highp int;
 
 #include sphere;
 
-in vec2 a_position;
-in vec2 a_tex_coord;
-
-uniform int u_width;
-uniform highp sampler2D u_particle_data_texture;
-uniform highp sampler2D u_particle_age_texture;
+layout(location = 0) in vec2 a_position;
+layout(location = 1) in vec4 particle_data;
+layout(location = 2) in float particle_age;
 
 // Side of the particle's quad and size of the viewport, in device pixels.
 uniform float u_particle_size;
@@ -47,14 +44,10 @@ float compute_particle_size(float age) {
 }
 
 void main() {
-    ivec2 texture_indices = ivec2(gl_InstanceID % u_width, gl_InstanceID / u_width);
-    vec4 particle_data = texelFetch(u_particle_data_texture, texture_indices, 0);
-    float particle_age = texelFetch(u_particle_age_texture, texture_indices, 0).r;
-
     vec2 particle_position = particle_data.xy;
     vec2 particle_velocity = particle_data.zw;
 
-    v_tex_coord = a_tex_coord;
+    v_tex_coord = vec2(0.5 + a_position.x, 0.5 - a_position.y);
     v_point = vec3(0.0);
     gl_PointSize = 1.0;
 

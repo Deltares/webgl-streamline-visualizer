@@ -43,7 +43,7 @@ export interface ProjectionUniformData {
  */
 export const ATTRIBUTE_LOCATIONS = {
   propagate: { a_particle_data: 0, a_particle_age: 1 },
-  render: { a_position: 0, a_tex_coord: 1 },
+  render: { a_position: 0, particle_data: 1, particle_age: 2 },
   final: { a_mercator: 0 },
   arrow: { a_corner: 0 }
 } as const
