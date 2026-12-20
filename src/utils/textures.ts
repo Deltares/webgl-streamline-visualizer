@@ -23,55 +23,13 @@ export function createTexture(
   width: number,
   height: number
 ): WebGLTexture {
-  const texture = gl.createTexture()
-  if (texture === null) {
-    throw new Error('Failed to create texture.')
+  if (data && ArrayBuffer.isView(data)) {
+    return uploadTexture(gl, filter, data, width, height)
   }
-
-  // Set texture properties and initialise data.
-  gl.bindTexture(gl.TEXTURE_2D, texture)
-
-  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE)
-  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE)
-  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, filter)
-  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, filter)
-
+  const texture = allocateTexture(gl, filter)
   if (data === null) {
     // Only allocate storage, without uploading any data.
     gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RGBA8, width, height)
-  } else if (ArrayBuffer.isView(data)) {
-    const numPixels = width * height
-    let format: number
-    let internalFormat: number
-    if (3 * numPixels === data.length) {
-      format = gl.RGB
-      internalFormat = gl.RGB8
-    } else if (4 * numPixels === data.length) {
-      format = gl.RGBA
-      internalFormat = gl.RGBA8
-    } else {
-      throw new Error('Only RGB or RGBA textures are supported.')
-    }
-
-    // Our data are specified as a typed array.
-    gl.texStorage2D(gl.TEXTURE_2D, 1, internalFormat, width, height)
-    const unpackAlignment: number = gl.getParameter(gl.UNPACK_ALIGNMENT)
-    gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1)
-    try {
-      gl.texSubImage2D(
-        gl.TEXTURE_2D,
-        0, // level
-        0, // x-offset
-        0, // y-offset
-        width,
-        height,
-        format,
-        gl.UNSIGNED_BYTE,
-        data
-      )
-    } finally {
-      gl.pixelStorei(gl.UNPACK_ALIGNMENT, unpackAlignment)
-    }
   } else {
     // Our data are specified as an ImageBitmap.
     gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RGBA8, width, height)
@@ -89,4 +47,95 @@ export function createTexture(
   gl.bindTexture(gl.TEXTURE_2D, null)
 
   return texture
+}
+
+function allocateTexture(gl: WebGL2RenderingContext, filter: number): WebGLTexture {
+  const texture = gl.createTexture()
+  if (texture === null) {
+    throw new Error('Failed to create texture.')
+  }
+
+  // Set texture properties and initialise data.
+  gl.bindTexture(gl.TEXTURE_2D, texture)
+
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE)
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE)
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, filter)
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, filter)
+
+  return texture
+}
+
+type TextureData = Uint8Array | Uint8ClampedArray | Float32Array
+
+function textureFormat(gl: WebGL2RenderingContext, data: TextureData, pixels: number) {
+  if (data instanceof Float32Array) return { storage: gl.RG32F, format: gl.RG, type: gl.FLOAT }
+  if (data.length === 3 * pixels) return { storage: gl.RGB8, format: gl.RGB, type: gl.UNSIGNED_BYTE }
+  if (data.length === 4 * pixels) return { storage: gl.RGBA8, format: gl.RGBA, type: gl.UNSIGNED_BYTE }
+  throw new Error('Only RGB or RGBA textures are supported.')
+}
+
+// Track only storage allocated here. External field textures are never passed in.
+interface TextureLayout {
+  gl: WebGL2RenderingContext
+  width: number
+  height: number
+  storage: number
+  filter: number
+}
+
+const layouts = new WeakMap<WebGLTexture, TextureLayout>()
+
+export function uploadTexture(
+  gl: WebGL2RenderingContext,
+  filter: number,
+  data: TextureData,
+  width: number,
+  height: number,
+  previous?: WebGLTexture | null
+): WebGLTexture {
+  const { storage, format, type } = textureFormat(gl, data, width * height)
+  const layout = previous && layouts.get(previous)
+  const reuse =
+    previous &&
+    layout?.gl === gl &&
+    layout.width === width &&
+    layout.height === height &&
+    layout.storage === storage &&
+    layout.filter === filter
+  const texture = reuse ? previous : allocateTexture(gl, filter)
+  try {
+    if (reuse) gl.bindTexture(gl.TEXTURE_2D, texture)
+    else {
+      gl.texStorage2D(gl.TEXTURE_2D, 1, storage, width, height)
+      layouts.set(texture, { gl, width, height, storage, filter })
+    }
+    uploadRows(gl, data, width, height, format, type)
+  } catch (error) {
+    if (!reuse) gl.deleteTexture(texture)
+    throw error
+  } finally {
+    gl.bindTexture(gl.TEXTURE_2D, null)
+  }
+  return texture
+}
+
+function uploadRows(
+  gl: WebGL2RenderingContext,
+  data: TextureData,
+  width: number,
+  height: number,
+  format: number,
+  type: number
+): void {
+  // Eight-byte rows satisfy every legal unpack alignment, including 8.
+  const stride = data.byteLength / height
+  const alignment = stride % 8 === 0 || height === 1 ? 1 : gl.getParameter(gl.UNPACK_ALIGNMENT)
+  const adjust = stride % alignment !== 0
+  if (adjust) gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1)
+  try {
+    gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, width, height, format, type, data)
+  } finally {
+    if (adjust) gl.pixelStorei(gl.UNPACK_ALIGNMENT, alignment)
+  }
 }

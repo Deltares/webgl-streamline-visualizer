@@ -1194,6 +1194,14 @@ test('preserves caller-owned textures on replacement and destruct while deleting
   const chunkTex1 = internals.velocityTexture!
   expect(gl.isTexture(chunkTex1)).toBe(true)
 
+  const upload = vi.spyOn(gl, 'texSubImage2D')
+  visualiser.setVelocityField(globalField(() => [2, 0], 10), false)
+  expect(internals.velocityTexture).toBe(chunkTex1)
+  expect(upload).toHaveBeenCalledWith(
+    gl.TEXTURE_2D, 0, 0, 0, grid.nx, grid.ny, gl.RG, gl.FLOAT, expect.any(Float32Array)
+  )
+  upload.mockRestore()
+
   // 2. Replace with caller-owned texture 1: chunkTex1 must be deleted.
   const extTex1 = createFloatVelocityTexture(gl, grid, () => [2, 0])
   visualiser.setVelocityField({ grid, texture: extTex1, maxVelocity: 2 }, false)

@@ -57,6 +57,10 @@ test('replaced velocity and colormap textures are deleted', async () => {
   ]
 
   visualiser.setVelocityImage(createVelocityImage(16, 16), true)
+  expect(internals.velocityTexture).toBe(oldTextures[0])
+  expect(gl.isTexture(internals.velocityTexture)).toBe(true)
+
+  visualiser.setVelocityImage(createVelocityImage(32, 16), true)
   visualiser.setColorMap(createColormap())
 
   for (const texture of oldTextures) {
@@ -145,6 +149,28 @@ test('the velocity texture is uploaded once and shared', async () => {
   expect(internals.finalRenderer.velocityTexture).toBe(
     internals.velocityTexture
   )
+})
+
+test('reuses compatible velocity storage and respects eight-byte unpack alignment', async () => {
+  const gl = createWebGl2Context()
+  const { visualiser, internals } = await createVisualiser(gl, { width: 3, height: 2 })
+  const original = internals.velocityTexture
+  gl.pixelStorei(gl.UNPACK_ALIGNMENT, 8)
+  const data = new Uint8Array(24).fill(42)
+  visualiser.setVelocityImage(new VelocityImage(data, 3, 2, 0, 0, 1, 1), false)
+  expect(internals.velocityTexture).toBe(original)
+  expect(readTexture(gl, original, 3, 2)).toEqual(data)
+  expect(gl.getParameter(gl.UNPACK_ALIGNMENT)).toBe(8)
+
+  const rgb = new VelocityImage(data.subarray(0, 18), 3, 2, 0, 0, 1, 1)
+  visualiser.setVelocityImage(rgb, false)
+  const replacement = internals.velocityTexture
+  expect(gl.isTexture(original)).toBe(false)
+  visualiser.setVelocityImage(rgb, false)
+  expect(internals.velocityTexture).toBe(replacement)
+  visualiser.setVelocityImage(createVelocityImage(4, 2), false)
+  expect(gl.isTexture(replacement)).toBe(false)
+  expect(gl.getError()).toBe(gl.NO_ERROR)
 })
 
 test('destruct deletes all textures and framebuffers', async () => {
