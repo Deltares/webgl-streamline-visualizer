@@ -77,7 +77,7 @@ export class ParticleRenderer {
     this.doRotateParticles = doRotateParticles
   }
 
-  render(particleBuffers: ParticleBuffers, scaling?: BoundingBoxScaling, firstStep = true, transparentCanvas = false): void {
+  render(particleBuffers: ParticleBuffers, scaling?: BoundingBoxScaling, firstStep = true, applyBlend = blendCanvas): void {
     if (this.isSpriteRenderer && scaling === undefined) {
       throw new Error(
         'Must specify bounding box scaling when rendering sprites.'
@@ -90,7 +90,7 @@ export class ParticleRenderer {
     gl.enable(gl.BLEND)
     if (this.isSpriteRenderer) {
       gl.blendEquation(gl.FUNC_ADD)
-      blendCanvas(gl, transparentCanvas)
+      applyBlend(gl)
 
     } else {
       // We keep the current state of the frame buffer and render the particles on

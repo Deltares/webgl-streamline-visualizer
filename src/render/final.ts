@@ -94,7 +94,7 @@ export class FinalRenderer {
     this.program.destruct()
   }
 
-  render(particleTexture: WebGLTexture, scaling: BoundingBoxScaling, transparentCanvas = false): void {
+  render(particleTexture: WebGLTexture, scaling: BoundingBoxScaling, applyBlend = blendCanvas): void {
     const gl = this.program.gl
     this.program.use()
 
@@ -109,7 +109,7 @@ export class FinalRenderer {
     // Make sure that we blend with any previous renders on the frame buffer
     // appropriately.
     gl.enable(gl.BLEND)
-    blendCanvas(gl, transparentCanvas)
+    applyBlend(gl)
 
     gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4)
   }
