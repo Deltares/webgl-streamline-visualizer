@@ -2,14 +2,14 @@
 precision highp float;
 precision highp int;
 
-uniform sampler2D u_velocity_texture;
+uniform highp sampler2D u_velocity_texture;
 uniform float u_speed_factor;
 uniform float u_speed_exponent;
 uniform float u_aspect_ratio;
 uniform vec2 u_scale_in;
 uniform vec2 u_offset_in;
 
-#include is_missing_velocity;
+#include planar_velocity;
 #include boundary;
 
 const int PERIMETER_BINS_PER_SIDE = 128;
@@ -18,8 +18,8 @@ out uvec4 out_weight;
 
 vec2 get_clip_space_velocity(vec2 pos) {
     vec2 pos_texture = vec2(0.5 + 0.5 * pos.x, 0.5 - 0.5 * pos.y);
-    vec4 velocity_raw = texture(u_velocity_texture, pos_texture);
-    if (is_missing_velocity(velocity_raw)) return vec2(0.0);
+    vec4 velocity_raw = planar_velocity(u_velocity_texture, pos_texture);
+    if (velocity_raw.a == 0.0) return vec2(0.0);
     vec2 velocity = velocity_raw.rg * u_scale_in + u_offset_in;
     float speed = length(velocity);
     if (speed == 0.0) return vec2(0.0);

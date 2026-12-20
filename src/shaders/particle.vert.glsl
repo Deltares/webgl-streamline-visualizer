@@ -2,7 +2,7 @@
 precision highp float;
 precision highp int;
 
-uniform sampler2D u_velocity_texture;
+uniform highp sampler2D u_velocity_texture;
 
 uniform float u_speed_factor;
 uniform float u_speed_exponent;
@@ -21,7 +21,7 @@ in float a_particle_age;
 out vec4 v_new_particle_data;
 out float v_new_particle_age;
 
-#include is_missing_velocity;
+#include planar_velocity;
 #include density;
 #include particle_random;
 
@@ -33,10 +33,10 @@ vec2 get_clip_space_velocity(vec2 pos) {
         0.5 + 0.5 * pos.x,
         0.5 - 0.5 * pos.y
     );
-    vec4 velocity_raw = texture(u_velocity_texture, pos_texture);
+    vec4 velocity_raw = planar_velocity(u_velocity_texture, pos_texture);
 
     // Set missing velocities to zero.
-    if (is_missing_velocity(velocity_raw)) {
+    if (velocity_raw.a == 0.0) {
         return vec2(0.0, 0.0);
     }
 

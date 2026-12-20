@@ -185,13 +185,15 @@ test('reuses compatible velocity storage and respects eight-byte unpack alignmen
   const data = new Uint8Array(24).fill(42)
   visualiser.setVelocityImage(new VelocityImage(data, 3, 2, 0, 0, 1, 1), false)
   expect(internals.velocityTexture).toBe(original)
-  expect(readTexture(gl, original, 3, 2)).toEqual(data)
+  expect(readTexture(gl, original, 3, 2)).toEqual(
+    new Uint8Array(Array(6).fill([42, 42, 42, 255]).flat())
+  )
   expect(gl.getParameter(gl.UNPACK_ALIGNMENT)).toBe(8)
 
   const rgb = new VelocityImage(data.subarray(0, 18), 3, 2, 0, 0, 1, 1)
   visualiser.setVelocityImage(rgb, false)
   const replacement = internals.velocityTexture
-  expect(gl.isTexture(original)).toBe(false)
+  expect(replacement).toBe(original)
   visualiser.setVelocityImage(rgb, false)
   expect(internals.velocityTexture).toBe(replacement)
   visualiser.setVelocityImage(createVelocityImage(4, 2), false)
@@ -427,6 +429,26 @@ test('planar density heatmap and correction can be toggled independently', async
 
     expect(gl.getError()).toBe(gl.NO_ERROR)
   }
+})
+
+test.each([3, 4])('planar sampling interpolates and masks %i-channel velocities', async channels => {
+  const gl = createWebGl2Context()
+  const pixels = [[0, 0, 0, 255], [200, 0, 0, 1], [255, 255, 0, 255], [99, 99, 0, 0]]
+  const raw = new Uint8Array(pixels.flatMap(pixel => pixel.slice(0, channels)))
+  const { visualiser, internals } = await createVisualiser(gl, {
+    velocityImage: new VelocityImage(raw, 4, 1, 0, 0, 1, 1),
+    options: { speedFactor: 1, speedExponent: 1 }
+  })
+  visualiser.start()
+  const positions = [-0.5, -0.125, 0.25, 0.75]
+  initialiseParticles(internals, createParticleData(64, i => [positions[i % 4]!, 0, 1, 0]), 1)
+  visualiser.renderFrame(0)
+  const { data } = readParticles(gl, internals, 64)
+  expect(data[2]).toBeCloseTo(100 / 255, 2)
+  expect(data[6]).toBeCloseTo(200 / 255, 2)
+  expect(data[10]).toBe(0)
+  expect(data[14]).toBeCloseTo(channels === 4 ? 0 : 99 / 255, 2)
+  expect(gl.getError()).toBe(gl.NO_ERROR)
 })
 
 test('planar inflow recycles exiting particles on the opposite edge without resetting ages', async () => {

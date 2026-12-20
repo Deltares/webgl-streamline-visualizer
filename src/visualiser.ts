@@ -805,7 +805,7 @@ export class StreamlineVisualiser {
       throw new Error('Cannot set velocity image for uninitialised visualiser.')
     }
     const previous = this.velocityTexture
-    const texture = velocityImage.toTexture(this.gl, false, previous)
+    const texture = velocityImage.toPlanarTexture(this.gl, previous)
     if (previous && previous !== texture) this.gl.deleteTexture(previous)
     this.velocityTexture = texture
     this.velocityImage = velocityImage

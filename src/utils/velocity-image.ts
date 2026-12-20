@@ -157,6 +157,33 @@ export class VelocityImage {
     ]
   }
 
+  /** Prepare a binary coverage mask for hardware-filtered planar sampling. */
+  toPlanarTexture(gl: WebGL2RenderingContext, previous?: WebGLTexture | null): WebGLTexture {
+    const channels = this.numChannels
+    // Canonical RGBA inputs can be uploaded directly. Copy only if the
+    // mask or a missing pixel needs correction, leaving caller data intact.
+    let pixels = channels === 4
+      ? this.data
+      : new Uint8Array(this.width * this.height * 4)
+    for (let i = 0, j = 0; i < this.data.length; i += channels, j += 4) {
+      const r = this.data[i]!
+      const g = this.data[i + 1]!
+      const alpha = channels === 4 ? this.data[i + 3] : undefined
+      const missing = (r === 255 && g === 255) || alpha === 0
+      if (alpha === 0 && r === 0 && g === 0) continue
+      if (alpha === 255 && !missing) continue
+      if (pixels === this.data) pixels = this.data.slice()
+      if (missing) {
+        pixels.fill(0, j, j + 4)
+      } else {
+        pixels[j] = r
+        pixels[j + 1] = g
+        pixels[j + 3] = 255
+      }
+    }
+    return uploadTexture(gl, gl.LINEAR, pixels, this.width, this.height, previous)
+  }
+
   /** Reuses compatible storage. The caller retains ownership of any replaced texture. */
   toTexture(
     gl: WebGL2RenderingContext,
