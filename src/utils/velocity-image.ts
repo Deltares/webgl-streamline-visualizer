@@ -4,6 +4,20 @@ function isMissingPixel(r: number, g: number, alpha?: number): boolean {
   return (r === 255 && g === 255) || alpha === 0
 }
 
+/** Decode normalized R and G as component * scale + offset. */
+export type PlanarVelocityEncoding = Pick<
+  VelocityImage,
+  'uScale' | 'vScale' | 'uOffset' | 'vOffset'
+>
+
+export function maxVelocity(encoding: PlanarVelocityEncoding): [number, number] {
+  const { uOffset, vOffset, uScale, vScale } = encoding
+  return [
+    Math.max(Math.abs(uOffset), Math.abs(uOffset + uScale)),
+    Math.max(Math.abs(vOffset), Math.abs(vOffset + vScale))
+  ]
+}
+
 /**
  * A velocity field quantised to 8 bits per component.
  *
@@ -152,13 +166,7 @@ export class VelocityImage {
   }
 
   maxVelocity(): [number, number] {
-    const computeU = (r: number) => r * this.uScale + this.uOffset
-    const computeV = (g: number) => g * this.vScale + this.vOffset
-
-    return [
-      Math.max(Math.abs(computeU(0)), Math.abs(computeU(1))),
-      Math.max(Math.abs(computeV(0)), Math.abs(computeV(1)))
-    ]
+    return maxVelocity(this)
   }
 
   /** Prepare a binary coverage mask for hardware-filtered planar sampling. */

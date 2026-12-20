@@ -177,6 +177,44 @@ test('the velocity texture is uploaded once and shared', async () => {
   )
 })
 
+test('planar external velocity textures stay caller-owned across updates and teardown', async () => {
+  const gl = createWebGl2Context()
+  const { visualiser, internals } = await createVisualiser(gl, { autoCleanup: false })
+  const original = internals.velocityTexture
+  const image = createVelocityImage(16, 16)
+  const texture = image.toPlanarTexture(gl)
+  const upload = vi.spyOn(gl, 'texSubImage2D')
+  visualiser.setVelocityTexture(texture, image, false)
+  expect(gl.isTexture(original)).toBe(false)
+  expect(internals.particlePropagator.velocityTexture).toBe(texture)
+  expect(internals.finalRenderer.velocityTexture).toBe(texture)
+  visualiser.setVelocityTexture(texture, image, true)
+  expect(upload).not.toHaveBeenCalled()
+  visualiser.start()
+  visualiser.renderFrame(1 / 60)
+  expect(gl.getError()).toBe(gl.NO_ERROR)
+
+  visualiser.setVelocityImage(image, false)
+  expect(internals.velocityTexture).not.toBe(texture)
+  expect(gl.isTexture(texture)).toBe(true)
+  visualiser.setVelocityTexture(texture, image, false)
+  visualiser.destruct()
+  expect(gl.isTexture(texture)).toBe(true)
+  gl.deleteTexture(texture)
+})
+
+test('rejects a foreign velocity texture before replacing the current field', async () => {
+  const gl = createWebGl2Context()
+  const { visualiser, internals } = await createVisualiser(gl)
+  const original = internals.velocityTexture
+  const other = createWebGl2Context()
+  const image = createVelocityImage(16, 16)
+  const texture = image.toPlanarTexture(other)
+  expect(() => visualiser.setVelocityTexture(texture, image, true)).toThrow(/context/)
+  expect(internals.velocityTexture).toBe(original)
+  other.deleteTexture(texture)
+})
+
 test('reuses compatible velocity storage and respects eight-byte unpack alignment', async () => {
   const gl = createWebGl2Context()
   const { visualiser, internals } = await createVisualiser(gl, { width: 3, height: 2 })
