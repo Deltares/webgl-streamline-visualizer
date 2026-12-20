@@ -119,7 +119,8 @@ export class StreamlineVisualiser {
     width: number,
     height: number,
     numParticles: number,
-    options: StreamlineVisualiserOptions
+    options: StreamlineVisualiserOptions,
+    private readonly transparentCanvas = false
   ) {
     this.gl = gl
     this.width = width
@@ -589,11 +590,11 @@ export class StreamlineVisualiser {
     // Finally, render the velocity magnitude with the particles (and trails)
     // blended with it.
     this.gl.viewport(0, 0, this.width, this.height)
-    this.finalRenderer.render(this.trailTexture, this.scaling)
+    this.finalRenderer.render(this.trailTexture, this.scaling, this.transparentCanvas)
 
     if (this.spriteRenderer) {
       // Render the sprite in the final position, on top of everything.
-      this.spriteRenderer.render(this.particlePropagator.buffers, this.scaling)
+      this.spriteRenderer.render(this.particlePropagator.buffers, this.scaling, true, this.transparentCanvas)
     }
     this.updateDensity(clampedDt, this.particlePropagator.buffers.data)
   }
@@ -641,10 +642,10 @@ export class StreamlineVisualiser {
     if (!this.isRendering) return
     if (!this.finalRenderer || !this.trailTexture) return
 
-    this.finalRenderer.render(this.trailTexture, this.scaling)
+    this.finalRenderer.render(this.trailTexture, this.scaling, this.transparentCanvas)
 
     if (this.spriteRenderer) {
-      this.spriteRenderer.render(this.particlePropagator!.buffers, this.scaling)
+      this.spriteRenderer.render(this.particlePropagator!.buffers, this.scaling, true, this.transparentCanvas)
     }
     if (this._options.densityHeatmap)
       this.density?.overlay(this.width, this.height, this.scaling)

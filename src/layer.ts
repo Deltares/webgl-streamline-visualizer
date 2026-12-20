@@ -1,3 +1,4 @@
+import { WMSOverlay } from './render/wms-overlay'
 import { validateTrailScale } from './render/fade'
 import { debounce } from './utils/debounce'
 import {
@@ -21,6 +22,10 @@ import {
 import type { EnsembleSelection, TransformRequestFunction } from '@/utils/wms'
 
 export interface WMSStreamlineLayerOptions {
+  /** Animate above all map layers on a dedicated canvas. Defaults to false. */
+  overlay?: boolean
+  /** Optional positive frame-rate limit for overlay mode. */
+  overlayMaxFps?: number
   baseUrl: string
   layer: string
   style?: string
@@ -78,6 +83,7 @@ export class WMSStreamlineLayer implements CustomLayerInterface {
   public readonly renderingMode = '2d'
   public readonly type = 'custom'
 
+  private overlay?: WMSOverlay
   private readonly _id: string
 
   private map: Map | null
@@ -123,6 +129,7 @@ export class WMSStreamlineLayer implements CustomLayerInterface {
     this.scalingDirty = true
   }
   private readonly onResizeStart = () => {
+    this.overlay?.resize()
     this.invalidateScaling()
     this._visualiser?.stop()
   }
@@ -143,6 +150,10 @@ export class WMSStreamlineLayer implements CustomLayerInterface {
 
   constructor(id: string, options: WMSStreamlineLayerOptions) {
     validateTrailScale(options.trailResolutionScale)
+    const fps = options.overlayMaxFps
+    if (fps !== undefined && (!Number.isFinite(fps) || fps <= 0)) {
+      throw new RangeError('overlayMaxFps must be positive and finite.')
+    }
     this._id = id
 
     this.map = null
@@ -190,6 +201,7 @@ export class WMSStreamlineLayer implements CustomLayerInterface {
 
   private get size(): [number, number] {
     if (!this.gl) throw new Error('Not initialised.')
+    this.overlay?.resize()
     const width = this.gl.drawingBufferWidth
     const height = this.gl.drawingBufferHeight
     return [width, height]
@@ -200,9 +212,11 @@ export class WMSStreamlineLayer implements CustomLayerInterface {
     this.removed = false
     this.startup = undefined
     this.map = map
-    this.gl = gl
-
-    this._visualiser = this.createVisualiser(gl, this.options)
+    if (this.options.overlay) {
+      this.overlay = new WMSOverlay(map, () => this.drawFrame(), this.options.overlayMaxFps)
+    }
+    this.gl = this.overlay?.gl ?? gl
+    this._visualiser = this.createVisualiser(this.gl, this.options)
 
     this.times = []
     this.elevationBounds = null
@@ -225,6 +239,8 @@ export class WMSStreamlineLayer implements CustomLayerInterface {
     this.boundingBoxWMS = null
     this.unlisten()
     this._visualiser?.destruct()
+    this.overlay?.destruct()
+    this.overlay = undefined
     this.gpuReady = undefined
     this.map = null
     this.gl = null
@@ -243,6 +259,14 @@ export class WMSStreamlineLayer implements CustomLayerInterface {
   }
 
   render(): void {
+    if (this.overlay) {
+      if (this.boundingBoxWMS) this.overlay.markVisible()
+      return
+    }
+    this.drawFrame()
+  }
+
+  private drawFrame(): void {
     if (!this.map || !this.boundingBoxWMS || !this._visualiser) {
       return
     }
@@ -264,8 +288,7 @@ export class WMSStreamlineLayer implements CustomLayerInterface {
     // Render the streamline visualisation.
     this._visualiser?.renderFrame(dt)
 
-    // Request a new frame from Maplibre, apparently (surprising API...).
-    this.map.triggerRepaint()
+    if (!this.overlay) this.map.triggerRepaint()
   }
 
   private computeScaling(
@@ -342,6 +365,7 @@ export class WMSStreamlineLayer implements CustomLayerInterface {
       this.cancelRequests()
       this.unlisten()
       this.boundingBoxWMS = null
+      this.overlay?.hide()
       this.invalidateScaling()
       this.map.triggerRepaint()
       this.resolveReady(false)
@@ -550,7 +574,8 @@ export class WMSStreamlineLayer implements CustomLayerInterface {
       width,
       height,
       this.options.numParticles,
-      visualiserOptions
+      visualiserOptions,
+      !!this.overlay
     )
   }
 
@@ -605,6 +630,7 @@ export class WMSStreamlineLayer implements CustomLayerInterface {
       )
       this._visualiser?.stop()
       this.boundingBoxWMS = null
+      this.overlay?.hide()
     } finally {
       if (this.velocityRequest?.signal === signal) {
         this.velocityRequest = undefined
