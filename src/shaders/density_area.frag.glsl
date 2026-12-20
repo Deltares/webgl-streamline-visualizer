@@ -10,6 +10,7 @@ uniform VelocityGrid u_velocity_grid;
 uniform highp sampler2D u_spawn_table;
 uniform ivec2 u_spawn_table_size;
 #else
+#include planar_velocity;
 uniform vec4 u_decode;
 #endif
 uniform vec2 u_size;
@@ -26,8 +27,8 @@ void main() {
             || abs(p.y)>VELOCITY_MERCATOR_MAX_LATITUDE
             || !sample_velocity(u_velocity_values,u_velocity_grid,p,v)) continue;
 #else
-        vec4 raw = textureLod(u_velocity_values,uv,0.0);
-        if (is_missing_velocity(raw)) continue;
+        vec4 raw = planar_velocity(u_velocity_values,uv);
+        if (raw.a == 0.0) continue;
         vec2 v = raw.rg*u_decode.xy+u_decode.zw;
 #endif
         // Count all displayed copies, but divide the budget over unique area.

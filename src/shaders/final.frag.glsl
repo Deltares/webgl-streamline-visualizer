@@ -7,7 +7,7 @@ uniform vec3 u_particle_color;
 
 uniform sampler2D u_particle_texture;
 uniform sampler2D u_colormap_texture;
-uniform sampler2D u_velocity_texture;
+uniform highp sampler2D u_velocity_texture;
 
 uniform float u_colormap_start;
 uniform float u_colormap_end;
@@ -20,14 +20,14 @@ in vec2 v_flipped_tex_coord;
 
 out vec4 color;
 
-#include is_missing_velocity;
+#include planar_velocity;
 #include composite_style;
 
 float get_speed(vec2 pos) {
-    vec4 velocity_raw = texture(u_velocity_texture, pos);
+    vec4 velocity_raw = planar_velocity(u_velocity_texture, pos);
 
     // Set missing velocities to zero.
-    if (is_missing_velocity(velocity_raw)) {
+    if (velocity_raw.a == 0.0) {
         return 0.0;
     }
 
@@ -44,8 +44,8 @@ void main() {
         int side = boundary_side(uv,false);
         if (side >= 0) {
             vec2 edge = edge_point(side,side < 2 ? uv.y : uv.x);
-            vec4 raw = texture(u_velocity_texture,vec2(edge.x,1.0-edge.y));
-            color = boundary_color(side,is_missing_velocity(raw) ? vec2(0.0) : raw.rg*u_scale+u_offset);
+            vec4 raw = planar_velocity(u_velocity_texture,vec2(edge.x,1.0-edge.y));
+            color = boundary_color(side,raw.a == 0.0 ? vec2(0.0) : raw.rg*u_scale+u_offset);
             return;
         }
     }

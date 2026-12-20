@@ -1,5 +1,9 @@
 import { uploadTexture } from './textures'
 
+function isMissingPixel(r: number, g: number, alpha?: number): boolean {
+  return (r === 255 && g === 255) || alpha === 0
+}
+
 /**
  * A velocity field quantised to 8 bits per component.
  *
@@ -140,7 +144,7 @@ export class VelocityImage {
     const r = this.data[index] as number
     const g = this.data[index + 1] as number
     const a = channels === 4 ? (this.data[index + 3] as number) : 255
-    if ((r === 255 && g === 255) || a === 0) return null
+    if (isMissingPixel(r, g, a)) return null
     return [
       (r / 255) * this.uScale + this.uOffset,
       (g / 255) * this.vScale + this.vOffset
@@ -155,6 +159,33 @@ export class VelocityImage {
       Math.max(Math.abs(computeU(0)), Math.abs(computeU(1))),
       Math.max(Math.abs(computeV(0)), Math.abs(computeV(1)))
     ]
+  }
+
+  /** Prepare a binary coverage mask for hardware-filtered planar sampling. */
+  toPlanarTexture(gl: WebGL2RenderingContext, previous?: WebGLTexture | null): WebGLTexture {
+    const channels = this.numChannels
+    // Canonical RGBA inputs can be uploaded directly. Copy only if the
+    // mask or a missing pixel needs correction, leaving caller data intact.
+    let pixels = channels === 4
+      ? this.data
+      : new Uint8Array(this.width * this.height * 4)
+    for (let i = 0, j = 0; i < this.data.length; i += channels, j += 4) {
+      const r = this.data[i]!
+      const g = this.data[i + 1]!
+      const alpha = channels === 4 ? this.data[i + 3] : undefined
+      const missing = isMissingPixel(r, g, alpha)
+      if (alpha === 0 && r === 0 && g === 0) continue
+      if (alpha === 255 && !missing) continue
+      if (pixels === this.data) pixels = this.data.slice()
+      if (missing) {
+        pixels.fill(0, j, j + 4)
+      } else {
+        pixels[j] = r
+        pixels[j + 1] = g
+        pixels[j + 3] = 255
+      }
+    }
+    return uploadTexture(gl, gl.LINEAR, pixels, this.width, this.height, previous)
   }
 
   /** Reuses compatible storage. The caller retains ownership of any replaced texture. */
