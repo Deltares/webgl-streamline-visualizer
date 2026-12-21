@@ -6,7 +6,7 @@ import {
   createAndFillStaticBuffer,
   bindTexture
 } from '../utils/shader-program'
-import type { VelocityImage } from '../utils/velocity-image'
+import type { PlanarVelocityEncoding } from '../utils/velocity-image'
 
 export class ParticleBuffers {
   private readonly gl: WebGL2RenderingContext
@@ -95,7 +95,7 @@ export class ParticlePropagator {
   private inputBuffers: ParticleBuffers | null
   private outputBuffers: ParticleBuffers | null
   private transformFeedback: WebGLTransformFeedback | null
-  private velocityImage: VelocityImage | null
+  private velocityImage: PlanarVelocityEncoding | null
   private velocityTexture: WebGLTexture | null
 
   constructor(
@@ -157,7 +157,7 @@ export class ParticlePropagator {
    * caller, which is responsible for deleting it.
    */
   setVelocityImage(
-    velocityImage: VelocityImage,
+    velocityImage: PlanarVelocityEncoding,
     velocityTexture: WebGLTexture
   ): void {
     this.velocityImage = velocityImage

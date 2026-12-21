@@ -2,7 +2,7 @@ import { blendCanvas } from './canvas-blend'
 import type { Colormap } from '../utils/colormap'
 import { createRectangleVertexArray } from '../utils/geometry'
 import { ShaderProgram, bindTexture } from '../utils/shader-program'
-import type { VelocityImage } from '../utils/velocity-image'
+import type { PlanarVelocityEncoding } from '../utils/velocity-image'
 
 export interface BoundingBoxScaling {
   scaleX: number
@@ -36,7 +36,7 @@ export class FinalRenderer {
   private positionBuffer: WebGLBuffer | null
   private texCoordBuffer: WebGLBuffer | null
   private vertexArray: WebGLVertexArrayObject | null
-  private velocityImage: VelocityImage | null
+  private velocityImage: PlanarVelocityEncoding | null
   private colormap: Colormap
   private colormapTexture: WebGLTexture | null
   private velocityTexture: WebGLTexture | null
@@ -119,7 +119,7 @@ export class FinalRenderer {
    * caller, which is responsible for deleting it.
    */
   setVelocityImage(
-    velocityImage: VelocityImage,
+    velocityImage: PlanarVelocityEncoding,
     velocityTexture: WebGLTexture
   ) {
     this.velocityImage = velocityImage

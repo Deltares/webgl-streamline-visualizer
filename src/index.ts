@@ -14,7 +14,7 @@ export {
 } from './utils/wms'
 export { type BoundingBoxScaling } from './render/final'
 export { Color, Colormap } from './utils/colormap'
-export { VelocityImage } from './utils/velocity-image'
+export { VelocityImage, type PlanarVelocityEncoding } from './utils/velocity-image'
 export {
   RegularVelocityChunk,
   MISSING_FLOAT_SENTINEL,

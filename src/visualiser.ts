@@ -25,7 +25,7 @@ import {
   ParticlePropagator,
   ParticleRenderer
 } from './render'
-import type { VelocityImage } from './utils/velocity-image'
+import { maxVelocity, type PlanarVelocityEncoding, type VelocityImage } from './utils/velocity-image'
 import type { Colormap } from './utils/colormap'
 import type { BoundingBoxScaling } from './render/final'
 import { FragmentShader, VertexShader } from './utils/shader'
@@ -110,7 +110,8 @@ export class StreamlineVisualiser {
   private scaling: BoundingBoxScaling
   private trail = { width: 1, height: 1 }
   private trailTexture: WebGLTexture | null
-  private velocityImage: VelocityImage | null
+  private velocityImage: PlanarVelocityEncoding | null
+  private ownsVelocityTexture = false
   private velocityTexture: WebGLTexture | null
   private colorMap: Colormap | null
   private dtMin: number
@@ -323,7 +324,7 @@ export class StreamlineVisualiser {
     if (this.particleRenderer) this.particleRenderer.destruct(true)
     if (this.finalRenderer) this.finalRenderer.destruct()
     this.gl.deleteTexture(this.trailTexture)
-    this.gl.deleteTexture(this.velocityTexture)
+    if (this.ownsVelocityTexture) this.gl.deleteTexture(this.velocityTexture)
   }
 
   setScaling(scaling: BoundingBoxScaling): void {
@@ -396,8 +397,26 @@ export class StreamlineVisualiser {
     velocityImage: VelocityImage,
     doResetParticles: boolean
   ): void {
-    if (doResetParticles) this.resetParticles()
-    this.updateVelocityImage(velocityImage)
+    this.updateVelocityImage(velocityImage, doResetParticles)
+  }
+
+  /**
+   * Use a caller-owned TEXTURE_2D from this context, with the same row order
+   * as VelocityImage. Use LINEAR filtering and CLAMP_TO_EDGE on both axes.
+   * Store normalized U/V in R/G, with alpha 1 for valid pixels and transparent
+   * black for missing pixels. RGB textures must contain only valid pixels.
+   * Keep the texture alive while in use. Call again after updating its contents
+   * to refresh density and inflow, passing false to preserve particle state.
+   */
+  setVelocityTexture(
+    texture: WebGLTexture,
+    encoding: PlanarVelocityEncoding,
+    doResetParticles: boolean
+  ): void {
+    if (!this.gl.isTexture(texture)) {
+      throw new Error('Expected a live texture from this WebGL context.')
+    }
+    this.updateVelocityImage({ texture, encoding }, doResetParticles)
   }
 
   async updateOptions(options: Partial<StreamlineVisualiserOptions>) {
@@ -747,7 +766,7 @@ export class StreamlineVisualiser {
 
     // Convert the maximum velocity from physical units to clip coordinates,
     // similar to how it is done in the particle propagator shader.
-    let [maxU, maxV] = this.velocityImage.maxVelocity()
+    let [maxU, maxV] = maxVelocity(this.velocityImage)
     maxU *= (this.height / this.width) * this._options.speedFactor
     maxV *= this._options.speedFactor
 
@@ -800,12 +819,19 @@ export class StreamlineVisualiser {
     this.fadeRenderer?.setTrailTexture(this.trailTexture)
   }
 
-  private updateVelocityImage(velocityImage: VelocityImage): void {
+  private updateVelocityImage(
+    source: VelocityImage | { texture: WebGLTexture; encoding: PlanarVelocityEncoding },
+    doResetParticles: boolean
+  ): void {
     if (!this.particlePropagator || !this.finalRenderer) {
       throw new Error('Cannot set velocity image for uninitialised visualiser.')
     }
-    const previous = this.velocityTexture
-    const texture = velocityImage.toPlanarTexture(this.gl, previous)
+    const previous = this.ownsVelocityTexture ? this.velocityTexture : null
+    const external = 'texture' in source
+    const velocityImage = external ? source.encoding : source
+    const texture = external ? source.texture : source.toPlanarTexture(this.gl, previous)
+    if (doResetParticles) this.resetParticles()
+    this.ownsVelocityTexture = !external
     if (previous && previous !== texture) this.gl.deleteTexture(previous)
     this.velocityTexture = texture
     this.velocityImage = velocityImage
