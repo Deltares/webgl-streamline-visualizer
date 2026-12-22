@@ -69,6 +69,8 @@ const worldProjection: ProjectionUniformData = {
 
 interface VisualiserInternals {
   outputBuffers: ParticleBuffers
+  trail: { width: number; height: number }
+  trailTexture: WebGLTexture
   velocityTexture: WebGLTexture | null
   meshVertexArray: WebGLVertexArrayObject | null
   fadeRenderer: { framebuffer: WebGLFramebuffer } | null
@@ -3547,5 +3549,83 @@ test('takes the same number of substeps at DPR 1 and 2 for the same CSS size', a
   } finally {
     vi.unstubAllGlobals()
     visualiser.destruct()
+  }
+})
+
+test("trailResolutionScale 'auto' follows the device pixel ratio and particle size", async () => {
+  const gl = createContext()
+  try {
+    vi.stubGlobal('devicePixelRatio', 1)
+    const visualiser = await createFrameTimingVisualiser(gl, 16, {
+      particleSize: 4,
+      trailResolutionScale: 'auto'
+    })
+    const internals = visualiser as unknown as VisualiserInternals
+    expect(internals.trail).toEqual({ width: WIDTH, height: HEIGHT })
+
+    vi.stubGlobal('devicePixelRatio', 2)
+    visualiser.setDimensions(WIDTH, HEIGHT)
+    expect(internals.trail).toEqual({ width: WIDTH / 2, height: HEIGHT / 2 })
+
+    // The same texture size keeps the trails.
+    const texture = internals.trailTexture
+    visualiser.setDimensions(WIDTH, HEIGHT)
+    await visualiser.updateOptions({ trailResolutionScale: 0.5 })
+    await visualiser.updateOptions({ trailResolutionScale: 'auto' })
+    await visualiser.updateOptions({ particleSize: 8 })
+    expect(internals.trailTexture).toBe(texture)
+    expect(gl.isTexture(texture)).toBe(true)
+
+    await visualiser.updateOptions({ particleSize: 2 })
+    expect(internals.trail).toEqual({ width: WIDTH, height: HEIGHT })
+    expect(gl.isTexture(texture)).toBe(false)
+    visualiser.renderFrame(1 / 60)
+    expect(gl.getError()).toBe(gl.NO_ERROR)
+    visualiser.destruct()
+  } finally {
+    vi.unstubAllGlobals()
+  }
+})
+
+test("the geographic layer applies trailResolutionScale 'auto' when only the device pixel ratio changes", async () => {
+  const gl = createContext()
+  const map = {
+    getCanvas: () => ({ clientWidth: WIDTH, clientHeight: HEIGHT }),
+    on: vi.fn(),
+    off: vi.fn(),
+    unproject: ([x, y]: [number, number]) => ({
+      lng: (x / WIDTH - 0.5) * 360,
+      lat: (0.5 - y / HEIGHT) * 170,
+      distanceTo: () => 1000
+    }),
+    project: () => ({ x: 0, y: 0 }),
+    triggerRepaint: vi.fn()
+  } as unknown as MapLibreMap
+  const args = {
+    shaderData: mercatorShaderData,
+    defaultProjectionData: worldProjection
+  } as unknown as CustomRenderMethodInput
+  const layer = new GeographicStreamlineLayer('test-auto', {
+    numParticles: 16,
+    colormap: createColormap(),
+    visualiserOptions: createOptions({ particleSize: 4 }),
+    spawnTableSize: 8
+  })
+  try {
+    vi.stubGlobal('devicePixelRatio', 1)
+    layer.setVelocityField(globalField(() => [5, 0], 10))
+    layer.onAdd(map, gl)
+    await layer.waitForInitialisation()
+    await layer.setVisualiserOptions({ trailResolutionScale: 'auto' })
+    const internals = layer.visualiser as unknown as VisualiserInternals
+    layer.render(gl, args)
+    expect(internals.trail).toEqual({ width: WIDTH, height: HEIGHT })
+    vi.stubGlobal('devicePixelRatio', 2)
+    layer.render(gl, args)
+    expect(internals.trail).toEqual({ width: WIDTH / 2, height: HEIGHT / 2 })
+    expect(gl.getError()).toBe(gl.NO_ERROR)
+  } finally {
+    vi.unstubAllGlobals()
+    layer.onRemove()
   }
 })

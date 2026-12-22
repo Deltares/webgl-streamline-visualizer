@@ -1,4 +1,4 @@
-import { trailSize, validateMaxDisplacement, validateTrailScale } from '../render/fade'
+import { resizeTrailTexture, trailSize, validateMaxDisplacement, validateTrailScale } from '../render/fade'
 import { clampFrameDt } from '../utils/frame-time'
 import { DensityGrid, bindDensity } from '../render/density'
 import { PERIMETER_BINS, PerimeterTree } from '../render/perimeter-tree'
@@ -250,7 +250,7 @@ export class GeographicStreamlineVisualiser {
 
     this.transformFeedback = gl.createTransformFeedback()
     this.resetParticleStorage()
-    this.resetTrailTexture()
+    this.updateTrailTexture()
     this.setColorMap(colormap)
     this.particleTexture = createParticleTexture(gl, this._options)
     this.particleKey = particleTextureKey(this._options)
@@ -335,13 +335,14 @@ export class GeographicStreamlineVisualiser {
   setDimensions(width: number, height: number): void {
     if (this.width === width && this.height === height) {
       // Browser zoom can change only the device pixel ratio.
+      if (this.isInitialised) this.updateTrailTexture()
       this.dtMin = this.computeMinimumTimeStep()
       return
     }
     this.width = width
     this.height = height
     if (this.isInitialised) {
-      this.resetTrailTexture()
+      this.updateTrailTexture()
       this.releaseMagnitudeCache()
     }
     this.isInflowTreeStale = true
@@ -491,11 +492,7 @@ export class GeographicStreamlineVisualiser {
   }
 
   private invalidateRenderTargets(previous: StreamlineVisualiserOptions): void {
-    const scaleChanged =
-      (previous.trailResolutionScale ?? 1) !== (this._options.trailResolutionScale ?? 1)
-    if (this.trailTexture && scaleChanged) {
-      this.resetTrailTexture()
-    }
+    if (this.trailTexture) this.updateTrailTexture()
     if (previous.boundaryOverlay !== this._options.boundaryOverlay) {
       this.invalidateMagnitudeCache()
     }
@@ -1287,19 +1284,13 @@ export class GeographicStreamlineVisualiser {
     this.outputBuffers = input
   }
 
-  private resetTrailTexture(): void {
-    // Only allocate storage; attaching it to the fade renderer's framebuffer
-    // clears it.
-    this.trail = trailSize(this.width, this.height, this._options.trailResolutionScale)
-    this.gl.deleteTexture(this.trailTexture)
-    this.trailTexture = createTexture(
-      this.gl,
-      this.gl.LINEAR,
-      null,
-      this.trail.width,
-      this.trail.height
-    )
-    this.fadeRenderer?.setTrailTexture(this.trailTexture)
+  private updateTrailTexture(): void {
+    const trail = trailSize(this.width, this.height, this._options)
+    const texture = resizeTrailTexture(this.gl, this.trailTexture, this.trail, trail)
+    if (texture === this.trailTexture) return
+    this.trail = trail
+    this.trailTexture = texture
+    this.fadeRenderer?.setTrailTexture(texture)
   }
 
   private uploadSpawnTable(table: SpawnTable): void {
