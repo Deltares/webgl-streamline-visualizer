@@ -1,5 +1,5 @@
 import { blendCanvas, blendTransparentCanvas } from './render/canvas-blend'
-import { trailSize, validateTrailScale } from './render/fade'
+import { trailSize, validateMaxDisplacement, validateTrailScale } from './render/fade'
 import { clampFrameDt } from './utils/frame-time'
 import { DensityGrid } from './render/density'
 import { PerimeterTree } from './render/perimeter-tree'
@@ -140,6 +140,7 @@ export class StreamlineVisualiser {
     this._numParticles = numParticles
     this.programRenderParticles = null
     validateTrailScale(options.trailResolutionScale)
+    validateMaxDisplacement(options.maxDisplacement)
     this._options = { ...options }
 
     this.fadeRenderer = null
@@ -400,6 +401,7 @@ export class StreamlineVisualiser {
     )
     this.speedCurve = curve
     this.particlePropagator!.setSpeedCurve(curve)
+    if (this.velocityImage) this.dtMin = this.computeMinimumTimeStep()
     this.isPerimeterTreeStale = true
   }
 
@@ -440,6 +442,7 @@ export class StreamlineVisualiser {
     }
     const previous = this._options
     validateTrailScale(options.trailResolutionScale)
+    validateMaxDisplacement(options.maxDisplacement)
     this._options = { ...previous, ...options }
     if (this.trailTexture && (previous.trailResolutionScale ?? 1) !== (this._options.trailResolutionScale ?? 1)) {
       this.resetTrailTexture()
@@ -764,7 +767,7 @@ export class StreamlineVisualiser {
   }
 
   private computeMinimumTimeStep(): number {
-    if (!this.velocityImage) {
+    if (!this.velocityImage || !this.speedCurve) {
       throw new Error(
         'Cannot compute minimum time step if velocity image was not set.'
       )
@@ -780,8 +783,24 @@ export class StreamlineVisualiser {
     // Convert the maximum velocity from physical units to clip coordinates,
     // similar to how it is done in the particle propagator shader.
     let [maxU, maxV] = maxVelocity(this.velocityImage)
-    maxU *= (this.height / this.width) * this._options.speedFactor
-    maxV *= this._options.speedFactor
+    const { exponent, factor, baseFactor } = this.speedCurve
+    if (exponent === 0) {
+      // Particles move at one speed, in any direction with a non-zero component.
+      if (maxU > 0) maxU = baseFactor
+      if (maxV > 0) maxV = baseFactor
+    } else {
+      // The curve turns a component c of speed s into factor * c * s^(e - 1).
+      // For e <= 1 this is largest at s = c, otherwise at the maximum speed.
+      const maxSpeed = Math.hypot(maxU, maxV)
+      const curve = (component: number) =>
+        component > 0
+          ? factor * component *
+            Math.pow(exponent <= 1 ? component : maxSpeed, exponent - 1)
+          : 0
+      maxU = curve(maxU)
+      maxV = curve(maxV)
+    }
+    maxU *= this.height / this.width
 
     // Compute time step such that the maximum velocity results in the maximum
     // acceptable displacement.

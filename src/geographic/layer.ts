@@ -1,4 +1,4 @@
-import { validateTrailScale } from '../render/fade'
+import { validateMaxDisplacement, validateTrailScale } from '../render/fade'
 import type {
   CustomLayerInterface,
   CustomRenderMethodInput,
@@ -85,6 +85,7 @@ export class GeographicStreamlineLayer implements CustomLayerInterface {
     private readonly options: GeographicStreamlineLayerOptions
   ) {
     validateTrailScale(options.visualiserOptions.trailResolutionScale)
+    validateMaxDisplacement(options.visualiserOptions.maxDisplacement)
   }
 
   get visualiser(): GeographicStreamlineVisualiser | null {
@@ -173,6 +174,7 @@ export class GeographicStreamlineLayer implements CustomLayerInterface {
     options: Partial<StreamlineVisualiserOptions>
   ): Promise<void> {
     validateTrailScale(options.trailResolutionScale)
+    validateMaxDisplacement(options.maxDisplacement)
     this.options.visualiserOptions = {
       ...this.options.visualiserOptions,
       ...options

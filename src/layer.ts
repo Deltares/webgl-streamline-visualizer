@@ -1,5 +1,5 @@
 import { WMSOverlay } from './render/wms-overlay'
-import { validateTrailScale } from './render/fade'
+import { validateMaxDisplacement, validateTrailScale } from './render/fade'
 import { debounce } from './utils/debounce'
 import {
   type CustomLayerInterface,
@@ -154,6 +154,7 @@ export class WMSStreamlineLayer implements CustomLayerInterface {
 
   constructor(id: string, options: WMSStreamlineLayerOptions) {
     validateTrailScale(options.trailResolutionScale)
+    validateMaxDisplacement(options.maxDisplacement)
     const fps = options.overlayMaxFps
     if (fps !== undefined && (!Number.isFinite(fps) || fps <= 0)) {
       throw new RangeError('overlayMaxFps must be positive and finite.')
@@ -540,6 +541,7 @@ export class WMSStreamlineLayer implements CustomLayerInterface {
     options: Partial<StreamlineVisualiserOptions>
   ): Promise<void> {
     validateTrailScale(options.trailResolutionScale)
+    validateMaxDisplacement(options.maxDisplacement)
     if ('trailResolutionScale' in options) {
       this.options.trailResolutionScale = options.trailResolutionScale
     }

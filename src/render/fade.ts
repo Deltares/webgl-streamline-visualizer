@@ -10,6 +10,12 @@ export function validateTrailScale(scale = 1): void {
   }
 }
 
+export function validateMaxDisplacement(maxDisplacement = 1): void {
+  if (!(maxDisplacement > 0)) {
+    throw new RangeError('maxDisplacement must be positive.')
+  }
+}
+
 export function trailSize(width: number, height: number, scale = 1) {
   return {
     width: Math.max(1, Math.round(width * scale)),
