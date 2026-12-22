@@ -2,7 +2,7 @@ import { gzipSync } from 'node:zlib'
 import { build } from 'esbuild'
 
 // The core consumer measured 17,717 bytes when this budget was introduced.
-const budget = 18 * 1024
+const budget = 19 * 1024
 const { outputFiles } = await build({
   stdin: {
     // Re-export the class so tree shaking retains the consumer's public API.

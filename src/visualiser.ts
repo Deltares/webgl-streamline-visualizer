@@ -3,6 +3,7 @@ import { trailSize, validateTrailScale } from './render/fade'
 import { clampFrameDt } from './utils/frame-time'
 import { DensityGrid } from './render/density'
 import { PerimeterTree } from './render/perimeter-tree'
+import { VelocityMask } from './render/velocity-mask'
 import fullscreenVertexShaderSource from './shaders/geo_fullscreen.vert.glsl'
 import planarPerimeterFragmentShaderSource from './shaders/planar_perimeter.frag.glsl'
 import particleVertexShaderSource from './shaders/particle.vert.glsl'
@@ -14,6 +15,7 @@ import placeholderFragmentShaderSource from './shaders/placeholder.frag.glsl'
 import renderFragmentShaderSource from './shaders/render.frag.glsl'
 import fadeFragmentShaderSource from './shaders/fade.frag.glsl'
 import finalFragmentShaderSource from './shaders/final.frag.glsl'
+import velocityMaskFragmentShaderSource from './shaders/velocity_mask.frag.glsl'
 
 import { ShaderProgram, bindTexture } from './utils/shader-program'
 import { SpeedCurve } from './utils/speedcurve'
@@ -111,7 +113,7 @@ export class StreamlineVisualiser {
   private trail = { width: 1, height: 1 }
   private trailTexture: WebGLTexture | null
   private velocityImage: PlanarVelocityEncoding | null
-  private ownsVelocityTexture = false
+  private velocityMask: VelocityMask | null = null
   private velocityTexture: WebGLTexture | null
   private colorMap: Colormap | null
   private dtMin: number
@@ -227,7 +229,8 @@ export class StreamlineVisualiser {
       programUpdateParticles,
       programRenderParticles,
       programFade,
-      programRenderFinal
+      programRenderFinal,
+      programVelocityMask
     ] = programs
 
     // Store the particle renderer program for when we want to create a sprite
@@ -245,6 +248,7 @@ export class StreamlineVisualiser {
     this.speedCurve = speedCurve
 
     // Create and the renderers for the different stages of the visualisation.
+    this.velocityMask = new VelocityMask(programVelocityMask)
     this.fadeRenderer = new FadeRenderer(programFade)
     this.particlePropagator = new ParticlePropagator(
       programUpdateParticles,
@@ -324,7 +328,7 @@ export class StreamlineVisualiser {
     if (this.particleRenderer) this.particleRenderer.destruct(true)
     if (this.finalRenderer) this.finalRenderer.destruct()
     this.gl.deleteTexture(this.trailTexture)
-    if (this.ownsVelocityTexture) this.gl.deleteTexture(this.velocityTexture)
+    this.velocityMask?.destruct()
   }
 
   setScaling(scaling: BoundingBoxScaling): void {
@@ -675,7 +679,7 @@ export class StreamlineVisualiser {
   }
 
   private async compileShaderPrograms(): Promise<
-    [ShaderProgram, ShaderProgram, ShaderProgram, ShaderProgram]
+    [ShaderProgram, ShaderProgram, ShaderProgram, ShaderProgram, ShaderProgram]
   > {
     // Create vertex shaders.
     const particleVertexShader = new VertexShader(
@@ -729,9 +733,15 @@ export class StreamlineVisualiser {
       finalVertexShader,
       finalFragmentShader
     )
+    const programVelocityMask = new ShaderProgram(
+      this.gl,
+      new VertexShader(this.gl, fullscreenVertexShaderSource),
+      new FragmentShader(this.gl, velocityMaskFragmentShaderSource)
+    )
 
     // Wait until all shader programs have been linked.
     const programs: [
+      ShaderProgram,
       ShaderProgram,
       ShaderProgram,
       ShaderProgram,
@@ -740,7 +750,8 @@ export class StreamlineVisualiser {
       programUpdateParticles,
       programRenderParticles,
       programFade,
-      programRenderFinal
+      programRenderFinal,
+      programVelocityMask
     ]
     try {
       await Promise.all(programs.map(program => program.link()))
@@ -823,16 +834,16 @@ export class StreamlineVisualiser {
     source: VelocityImage | { texture: WebGLTexture; encoding: PlanarVelocityEncoding },
     doResetParticles: boolean
   ): void {
-    if (!this.particlePropagator || !this.finalRenderer) {
+    // A late response must not touch a context that may still be in use.
+    if (this.isDestroyed) return
+    if (!this.particlePropagator || !this.finalRenderer || !this.velocityMask) {
       throw new Error('Cannot set velocity image for uninitialised visualiser.')
     }
-    const previous = this.ownsVelocityTexture ? this.velocityTexture : null
     const external = 'texture' in source
     const velocityImage = external ? source.encoding : source
-    const texture = external ? source.texture : source.toPlanarTexture(this.gl, previous)
+    const texture = external ? source.texture : this.velocityMask.update(source)
     if (doResetParticles) this.resetParticles()
-    this.ownsVelocityTexture = !external
-    if (previous && previous !== texture) this.gl.deleteTexture(previous)
+    if (external) this.velocityMask.release()
     this.velocityTexture = texture
     this.velocityImage = velocityImage
     this.density?.reset()
