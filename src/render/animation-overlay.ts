@@ -1,5 +1,7 @@
 import type { Map } from 'maplibre-gl'
 
+const ORPHAN_CHECK_INTERVAL_MS = 1000
+
 /** A separate canvas above the map, below DOM markers and controls. */
 export class AnimationOverlay {
   readonly gl: WebGL2RenderingContext
@@ -10,10 +12,17 @@ export class AnimationOverlay {
   private skipNextTick = false
   private lastDraw?: number
   private readonly style: Map['style']
+  private readonly orphanCheck: ReturnType<typeof setInterval>
 
+  /**
+   * @param remove removes the owning layer completely, including this overlay.
+   *   Called when the layer's map or style is gone, since MapLibre does not
+   *   call onRemove() of its custom layers then.
+   */
   constructor(
     private readonly map: Map,
     private readonly draw: () => void,
+    private readonly remove: () => void,
     private readonly maxFps?: number
   ) {
     const gl = this.canvas.getContext('webgl2', {
@@ -30,7 +39,12 @@ export class AnimationOverlay {
     this.resize()
     map.getCanvas().after(this.canvas)
     map.on('render', this.syncVisibility)
-    map.on('remove', this.onMapRemove)
+    map.on('remove', this.remove)
+    // MapLibre has no event for setStyle(null), and a hidden overlay has no
+    // animation loop that would notice.
+    this.orphanCheck = setInterval(() => {
+      if (this.isOrphaned) this.remove()
+    }, ORPHAN_CHECK_INTERVAL_MS)
   }
 
   /** Whether the overlay is shown and draws its own frames. */
@@ -65,9 +79,6 @@ export class AnimationOverlay {
     this.lastDraw = undefined
   }
 
-  // MapLibre does not call onRemove() of its custom layers in map.remove().
-  private readonly onMapRemove = () => this.destruct()
-
   /**
    * Whether the style that the layer was added to is gone. MapLibre replaces or
    * deletes a style without calling onRemove() of its custom layers, and does
@@ -79,7 +90,7 @@ export class AnimationOverlay {
 
   private readonly syncVisibility = () => {
     if (this.isOrphaned) {
-      this.destruct()
+      this.remove()
       return
     }
     if (!this.visibleThisFrame) {
@@ -102,7 +113,7 @@ export class AnimationOverlay {
 
   private readonly tick = (now: number) => {
     if (this.isOrphaned) {
-      this.destruct()
+      this.remove()
       return
     }
     const interval = this.maxFps ? 1000 / this.maxFps : 0
@@ -139,7 +150,8 @@ export class AnimationOverlay {
   destruct(): void {
     this.hide()
     this.map.off('render', this.syncVisibility)
-    this.map.off('remove', this.onMapRemove)
+    this.map.off('remove', this.remove)
+    clearInterval(this.orphanCheck)
     this.canvas.remove()
   }
 }

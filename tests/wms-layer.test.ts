@@ -167,23 +167,47 @@ test('overlay follows map visibility and movement without repainting the map', a
   expect(cancel).toHaveBeenCalledTimes(2)
 })
 
-test('overlay stops when MapLibre drops its style without removing the layer', async () => {
-  const { layer, map } = setup(true)
-  const canvas = map.getCanvas().nextElementSibling as HTMLCanvasElement
-  metadata()
-  await layer.initialise()
-  const draw = vi
-    .spyOn(layer.visualiser!, 'renderFrame')
-    .mockImplementation(() => {})
-  const state = layer as unknown as { boundingBoxWMS: number[] }
-  state.boundingBoxWMS = [0, 0, 100, 100]
-  layer.render()
-  map.fire('render')
-  await vi.waitFor(() => expect(draw).toHaveBeenCalled())
-  Object.assign(map, { style: {} })
-  await vi.waitFor(() => expect(canvas.parentNode).toBeNull())
-  expect(map.listens('render')).toBe(false)
-  layer.onRemove()
+test('overlay layer is removed when MapLibre drops its style, and can be added again', async () => {
+  for (const isVisible of [true, false]) {
+    const { layer, map, add } = setup(true)
+    const canvas = map.getCanvas().nextElementSibling as HTMLCanvasElement
+    metadata()
+    await layer.initialise()
+    if (isVisible) {
+      const draw = vi
+        .spyOn(layer.visualiser!, 'renderFrame')
+        .mockImplementation(() => {})
+      const state = layer as unknown as { boundingBoxWMS: number[] }
+      state.boundingBoxWMS = [0, 0, 100, 100]
+      layer.render()
+      map.fire('render')
+      await vi.waitFor(() => expect(draw).toHaveBeenCalled())
+    }
+    // MapLibre does not call onRemove() here.
+    Object.assign(map, { style: {} })
+    await vi.waitFor(() => expect(canvas.parentNode).toBeNull(), {
+      timeout: 3000
+    })
+    expect(layer.visualiser).toBeNull()
+    for (const event of ['render', 'remove', 'move', 'resize', 'movestart', 'moveend']) {
+      expect(map.listens(event), event).toBe(false)
+    }
+
+    add()
+    await layer.initialise()
+    expect(await layer.waitForInitialisation()).toBe(true)
+
+    // The style may also be replaced just before the layer is added again.
+    const second = map.getCanvas().nextElementSibling as HTMLCanvasElement
+    Object.assign(map, { style: {} })
+    add()
+    expect(second.parentNode).toBeNull()
+    await layer.initialise()
+    expect(await layer.waitForInitialisation()).toBe(true)
+    layer.onRemove()
+    layer.onRemove()
+    expect(map.listens('moveend')).toBe(false)
+  }
 })
 
 test('overlay requires a positive finite frame rate', () => {

@@ -208,12 +208,14 @@ export class WMSStreamlineLayer implements CustomLayerInterface {
   }
 
   onAdd(map: Map, gl: WebGL2RenderingContext) {
+    // MapLibre does not call onRemove() when it replaces the whole style.
+    if (this.overlay) this.onRemove()
     if (this.removed) this.ready = this.createReadyPromise()
     this.removed = false
     this.startup = undefined
     this.map = map
     if (this.options.overlay) {
-      this.overlay = new AnimationOverlay(map, () => this.drawFrame(), this.options.overlayMaxFps)
+      this.overlay = new AnimationOverlay(map, () => this.drawFrame(), () => this.onRemove(), this.options.overlayMaxFps)
     }
     this.gl = this.overlay?.gl ?? gl
     this._visualiser = this.createVisualiser(this.gl, this.options)

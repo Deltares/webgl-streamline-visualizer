@@ -1,5 +1,5 @@
 import { afterEach, expect, onTestFinished, test, vi } from 'vite-plus/test'
-import type { CustomRenderMethodInput } from 'maplibre-gl'
+import type { CustomRenderMethodInput, Map as MapLibreMap } from 'maplibre-gl'
 import { GeographicStreamlineVisualiser } from '@/geographic/visualiser'
 import { StreamlineStyle } from '@/render'
 import {
@@ -35,6 +35,13 @@ function stubDrawing(): void {
     GeographicStreamlineVisualiser.prototype,
     'renderFrame'
   ).mockImplementation(() => {})
+}
+
+function countResizeListeners(map: MapLibreMap): number {
+  const { _listeners } = map as unknown as {
+    _listeners: { resize?: unknown[] }
+  }
+  return _listeners.resize?.length ?? 0
 }
 
 test('rejects invalid frame rates', () => {
@@ -235,9 +242,12 @@ test('the overlay stops with its map, and survives a replaced style', async () =
 
   map.remove()
   expect(canvases[1]!.isConnected).toBe(false)
-  const frames = spyOnFrames(layer)
+  expect(layer.context).toBeNull()
+  expect(layer.visualiser).toBeNull()
+  const draw = vi.mocked(GeographicStreamlineVisualiser.prototype.renderFrame)
+  draw.mockClear()
   await wait(100)
-  expect(frames).not.toHaveBeenCalled()
+  expect(draw).not.toHaveBeenCalled()
   layer.onRemove()
 })
 
@@ -259,6 +269,12 @@ test('the overlay stops when its style is gone and the map draws no more frames'
     await settle(map)
 
     const canvas = overlayCanvas(map)
+    const gl = layer.context!
+    const { trailTexture } = layer.visualiser as unknown as {
+      trailTexture: WebGLTexture
+    }
+    expect(gl.isTexture(trailTexture)).toBe(true)
+    const numListeners = countResizeListeners(map)
     const onRender = vi.fn()
     map.on('render', onRender)
     map.setStyle(style, { diff: false })
@@ -267,10 +283,49 @@ test('the overlay stops when its style is gone and the map draws no more frames'
       { timeout: 2000 }
     )
     expect(onRender).not.toHaveBeenCalled()
-    const frames = spyOnFrames(layer)
-    await wait(100)
-    expect(frames).not.toHaveBeenCalled()
+    // The layer is removed completely, although nothing called onRemove().
+    expect(gl.isTexture(trailTexture)).toBe(false)
+    expect(layer.context).toBeNull()
+    expect(layer.visualiser).toBeNull()
+    expect(countResizeListeners(map)).toBe(numListeners - 1)
+    const repaint = vi.spyOn(map, 'triggerRepaint')
+    layer.setVelocityField(createField())
+    expect(repaint).not.toHaveBeenCalled()
+
+    // Neither a late onRemove() nor adding the layer again is a problem.
     layer.onRemove()
+    map.setStyle({ version: 8, sources: {}, layers: [] }, { diff: false })
+    await map.once('style.load')
+    map.addLayer(layer)
+    await layer.waitForInitialisation()
+    await waitForOverlay(map)
+  }
+})
+
+test('a hidden overlay is removed when its style is gone', async () => {
+  stubDrawing()
+  for (const hasDrawn of [true, false]) {
+    const map = await createMap()
+    const layer = createLayer('wind', { overlay: true })
+    map.addLayer(layer)
+    if (hasDrawn) {
+      await layer.waitForInitialisation()
+      await waitForOverlay(map)
+    }
+    map.setLayerZoomRange('wind', 10, 12)
+    await layer.waitForInitialisation()
+    const canvas = overlayCanvas(map)
+    await vi.waitFor(() => expect(canvas.hidden).toBe(true), LONG)
+    await settle(map)
+
+    const onRender = vi.fn()
+    map.on('render', onRender)
+    map.setStyle(null)
+    await vi.waitFor(() => expect(canvas.isConnected).toBe(false), {
+      timeout: 3000
+    })
+    expect(layer.context).toBeNull()
+    expect(onRender).not.toHaveBeenCalled()
   }
 })
 

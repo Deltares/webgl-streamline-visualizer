@@ -153,6 +153,7 @@ export class GeographicStreamlineLayer implements CustomLayerInterface {
         () => {
           if (this.camera) this.drawFrame(this.camera)
         },
+        () => this.onRemove(),
         this.options.overlayMaxFps ?? this.options.maxFps
       )
     }

@@ -117,17 +117,23 @@ export async function waitForOverlay(map: MapLibreMap): Promise<void> {
   }, LONG)
 }
 
-/** Resolves when the map has not been drawn for a while. */
+/**
+ * Resolves when the map has not been drawn for a while. This counts animation
+ * frames as well as time: on a busy machine, a frame that MapLibre has already
+ * requested may take longer than the time.
+ */
 export async function settle(map: MapLibreMap): Promise<void> {
   let lastRender = performance.now()
+  let numFrames = 0
   const onRender = () => {
     lastRender = performance.now()
+    numFrames = 0
   }
   map.on('render', onRender)
-  await vi.waitFor(
-    () => expect(performance.now() - lastRender).toBeGreaterThan(300),
-    LONG
-  )
+  while (numFrames < 10 || performance.now() - lastRender < 300) {
+    await new Promise(resolve => requestAnimationFrame(resolve))
+    numFrames++
+  }
   map.off('render', onRender)
 }
 
