@@ -3,10 +3,15 @@ import { Evented, LngLatBounds, type Map } from 'maplibre-gl'
 import { WMSStreamlineLayer } from '@/layer'
 import { StreamlineStyle } from '@/render/final'
 import { createWebGl2Context } from './utils'
+import { createConstantVelocityImage } from './utils/velocity'
 
 afterEach(() => vi.restoreAllMocks())
 
-function setup(overlay = false, overlayMaxFps?: number) {
+function setup(
+  overlay = false,
+  overlayMaxFps?: number,
+  maxDisplacement?: number
+) {
   const canvas = document.createElement('canvas')
   const container = document.createElement('div')
   container.append(canvas)
@@ -19,6 +24,7 @@ function setup(overlay = false, overlayMaxFps?: number) {
   const layer = new WMSStreamlineLayer('test', {
     overlay,
     overlayMaxFps,
+    maxDisplacement,
     baseUrl: 'https://example.test/wms',
     layer: 'velocity',
     streamlineStyle: StreamlineStyle.ColoredParticles,
@@ -170,4 +176,29 @@ test('overlay follows map visibility and movement without repainting the map', a
 test('overlay requires a positive finite frame rate', () => {
   expect(() => setup(true, 0)).toThrow(RangeError)
   expect(() => setup(true, Infinity)).toThrow(RangeError)
+})
+
+test('passes maxDisplacement to the visualiser, 1 CSS pixel by default', () => {
+  expect(setup().layer.visualiser!.options.maxDisplacement).toBe(1)
+  expect(setup(false, undefined, 2).layer.visualiser!.options.maxDisplacement).toBe(2)
+})
+
+test('follows a device pixel ratio change without loading a velocity field', async () => {
+  const { layer } = setup()
+  metadata()
+  await layer.initialise()
+  const visualiser = layer.visualiser!
+  visualiser.setVelocityImage(createConstantVelocityImage(4, 4, 1, 0), false)
+  const { width, height } = visualiser as unknown as { width: number; height: number }
+  Object.assign(layer, { boundingBoxWMS: [0, 0, 100, 100], dimensions: [width, height] })
+  const internals = visualiser as unknown as { dtMin: number }
+  const before = internals.dtMin
+  try {
+    vi.stubGlobal('devicePixelRatio', 2 * globalThis.devicePixelRatio)
+    layer.render()
+    expect(internals.dtMin).toBeCloseTo(2 * before, 6)
+  } finally {
+    vi.unstubAllGlobals()
+    layer.onRemove()
+  }
 })

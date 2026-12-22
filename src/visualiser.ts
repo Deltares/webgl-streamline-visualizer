@@ -1,5 +1,5 @@
 import { blendCanvas, blendTransparentCanvas } from './render/canvas-blend'
-import { trailSize, validateTrailScale } from './render/fade'
+import { trailSize, validateMaxDisplacement, validateTrailScale } from './render/fade'
 import { clampFrameDt } from './utils/frame-time'
 import { DensityGrid } from './render/density'
 import { PerimeterTree } from './render/perimeter-tree'
@@ -65,6 +65,12 @@ export interface StreamlineVisualiserOptions {
   fadeAmountPerSecond: number
   /** Trail texture scale in (0, 1], default 1. Changing it clears existing trails. */
   trailResolutionScale?: number
+  /**
+   * Maximum distance in CSS pixels that a particle moves between two stamps of
+   * its trail. Faster flow takes more substeps per frame, up to a limit of 32.
+   * Larger values render faster, but can leave gaps in the trails of small
+   * particles.
+   */
   maxDisplacement: number
   maxAge: number
   /**
@@ -136,6 +142,7 @@ export class StreamlineVisualiser {
     this._numParticles = numParticles
     this.programRenderParticles = null
     validateTrailScale(options.trailResolutionScale)
+    validateMaxDisplacement(options.maxDisplacement)
     this._options = { ...options }
 
     this.fadeRenderer = null
@@ -339,7 +346,11 @@ export class StreamlineVisualiser {
     if (!this.particlePropagator || !this.particleRenderer) {
       throw new Error('Cannot set dimensions for uninitialised visualiser.')
     }
-    if (this.width === width && this.height === height) return
+    if (this.width === width && this.height === height) {
+      // Browser zoom can change only the device pixel ratio.
+      if (this.velocityImage) this.dtMin = this.computeMinimumTimeStep()
+      return
+    }
 
     this.width = width
     this.height = height
@@ -394,6 +405,7 @@ export class StreamlineVisualiser {
     )
     this.speedCurve = curve
     this.particlePropagator!.setSpeedCurve(curve)
+    if (this.velocityImage) this.dtMin = this.computeMinimumTimeStep()
     this.isPerimeterTreeStale = true
   }
 
@@ -434,6 +446,7 @@ export class StreamlineVisualiser {
     }
     const previous = this._options
     validateTrailScale(options.trailResolutionScale)
+    validateMaxDisplacement(options.maxDisplacement)
     this._options = { ...previous, ...options }
     if (this.trailTexture && (previous.trailResolutionScale ?? 1) !== (this._options.trailResolutionScale ?? 1)) {
       this.resetTrailTexture()
@@ -595,9 +608,10 @@ export class StreamlineVisualiser {
 
     // Check whether we need to do any substepping.
     const needSubstepping = clampedDt > this.dtMin
-    // Never do more than a certain number of substeps.
+    // Never do more than a certain number of substeps. Round up, so that steps
+    // stay within the maximum displacement; the tolerance absorbs rounding errors.
     const numSubSteps = needSubstepping
-      ? Math.min(Math.floor(clampedDt / this.dtMin), this.MAX_NUM_SUBSTEPS)
+      ? Math.min(Math.ceil(clampedDt / this.dtMin - 1e-3), this.MAX_NUM_SUBSTEPS)
       : 1
     const dtSub = needSubstepping ? clampedDt / numSubSteps : clampedDt
     for (let i = 0; i < numSubSteps; i++) {
@@ -764,29 +778,19 @@ export class StreamlineVisualiser {
   }
 
   private computeMinimumTimeStep(): number {
-    if (!this.velocityImage) {
+    if (!this.velocityImage || !this.speedCurve) {
       throw new Error(
         'Cannot compute minimum time step if velocity image was not set.'
       )
     }
-    // Convert maximum displacement from pixels to clip coordinates in x- and
-    // y-direction. Note that clip coordinates run from -1 to 1, hence the
-    // factor 2.
-    const maxDisplacementX = (this._options.maxDisplacement / this.width) * 2
-    const maxDisplacementY = (this._options.maxDisplacement / this.height) * 2
-
-    // Convert the maximum velocity from physical units to clip coordinates,
-    // similar to how it is done in the particle propagator shader.
-    let [maxU, maxV] = maxVelocity(this.velocityImage)
-    maxU *= (this.height / this.width) * this._options.speedFactor
-    maxV *= this._options.speedFactor
-
-    // Compute time step such that the maximum velocity results in the maximum
-    // acceptable displacement.
-    const dtMinU = maxU > 0 ? maxDisplacementX / maxU : Infinity
-    const dtMinV = maxV > 0 ? maxDisplacementY / maxV : Infinity
-    const dtMin = Math.min(dtMinU, dtMinV)
-    return Number.isFinite(dtMin) && dtMin > 0 ? dtMin : Infinity
+    const maxSpeed = Math.hypot(...maxVelocity(this.velocityImage))
+    // Nothing moves, even if the speed curve ignores the magnitude.
+    if (maxSpeed === 0) return Infinity
+    return this.speedCurve.minimumTimeStep(
+      maxSpeed,
+      this.height,
+      this._options.maxDisplacement
+    )
   }
 
   private createParticleTexture(): WebGLTexture {
