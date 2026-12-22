@@ -1,11 +1,17 @@
 import { afterEach, expect, test, vi } from 'vite-plus/test'
 import { writeArrayBuffer } from 'geotiff'
 import type { Map as MapLibreMap, StyleSpecification } from 'maplibre-gl'
+import {
+  GeographicArrowLayer,
+  type GeographicArrowLayerOptions
+} from '@/geographic/arrow-layer'
 import type { GeographicStreamlineLayer } from '@/geographic/layer'
 import { WMSStreamlineLayer } from '@/layer'
 import { StreamlineStyle } from '@/render'
+import { Colormap } from '@/utils/colormap'
 import {
   LONG,
+  colormap,
   createField,
   createLayer,
   createMap,
@@ -20,7 +26,10 @@ vi.setConfig({ testTimeout: 60_000 })
 
 afterEach(() => vi.restoreAllMocks())
 
-type Layer = WMSStreamlineLayer | GeographicStreamlineLayer
+type Layer =
+  | WMSStreamlineLayer
+  | GeographicStreamlineLayer
+  | GeographicArrowLayer
 
 const blueStyle: StyleSpecification = {
   version: 8,
@@ -86,12 +95,25 @@ function createWmsLayer(spriteUrl?: URL, overlay = false): WMSStreamlineLayer {
   })
 }
 
+function createArrowLayer(
+  options: GeographicArrowLayerOptions = {}
+): GeographicArrowLayer {
+  const layer = new GeographicArrowLayer('test', {
+    colormap,
+    arrowOptions: { spacingPx: 16, minLengthPx: 14, strokeWidthPx: 4 },
+    ...options
+  })
+  layer.setVelocityField(createField())
+  return layer
+}
+
 const layerTypes = [
   { name: 'WMSStreamlineLayer', create: createWmsLayer as () => Layer },
   {
     name: 'GeographicStreamlineLayer',
     create: (): Layer => createLayer('test')
-  }
+  },
+  { name: 'GeographicArrowLayer', create: (): Layer => createArrowLayer() }
 ]
 
 async function initialise(layer: Layer): Promise<void> {
@@ -274,10 +296,10 @@ for (const { name, create } of layerTypes) {
     layer.onAdd(map, gl)
     await initialise(layer)
     const listeners = countListeners(map)
-    const [program] = resources.programs
-    expect(gl.isProgram(program!)).toBe(true)
+    const [buffer] = resources.buffers
+    expect(gl.isBuffer(buffer!)).toBe(true)
     layer.onAdd(map, gl)
-    expect(gl.isProgram(program!)).toBe(false)
+    expect(gl.isBuffer(buffer!)).toBe(false)
     await initialise(layer)
     expect(countListeners(map)).toEqual(listeners)
     expect(countIntervals()).toBe(1)
@@ -325,27 +347,99 @@ test('a style that is replaced while the sprite loads leaves no trail texture', 
   expect(gl.getError()).toBe(gl.NO_ERROR)
 })
 
-test('a caller-owned texture stays in use when the layer is added again after a replaced style', async () => {
-  const map = await createMap()
-  const gl = mapContext(map)
-  const chunk = createField()
-  const field = {
-    grid: chunk.grid,
-    texture: chunk.createTexture(gl),
-    maxVelocity: 20
-  }
-  const layer = createLayer('test')
-  layer.setVelocityField(field)
-  map.addLayer(layer)
-  await layer.waitForInitialisation()
-  await expectDrawn(map)
+for (const { name, create } of [
+  { name: 'GeographicStreamlineLayer', create: () => createLayer('test') },
+  { name: 'GeographicArrowLayer', create: createArrowLayer }
+]) {
+  test(`${name} still uses a caller-owned texture when it is added again after a replaced style`, async () => {
+    const map = await createMap()
+    const gl = mapContext(map)
+    const chunk = createField()
+    const field = {
+      grid: chunk.grid,
+      texture: chunk.createTexture(gl),
+      maxVelocity: 20
+    }
+    const layer = create()
+    layer.setVelocityField(field)
+    map.addLayer(layer)
+    await layer.waitForInitialisation()
+    await expectDrawn(map)
 
+    map.setStyle(blueStyle, { diff: false })
+    expect(layer.visualiser).toBeNull()
+    expect(gl.isTexture(field.texture)).toBe(true)
+    await map.once('style.load')
+    map.addLayer(layer)
+    await layer.waitForInitialisation()
+    expect(layer.visualiser!.velocityField).toBe(field)
+    await expectDrawn(map)
+  })
+}
+
+test('an arrow layer keeps the colour map and options that were set on a replaced style', async () => {
+  const map = await createMap()
+  const green = { r: 0, g: 255, b: 0 }
+  const layer = createArrowLayer({
+    colormap: new Colormap([0, 20], [green, green])
+  })
+  map.addLayer(layer)
+  layer.setColorMap(colormap)
+  layer.setOptions({ headScale: 0.5 })
   map.setStyle(blueStyle, { diff: false })
   expect(layer.visualiser).toBeNull()
-  expect(gl.isTexture(field.texture)).toBe(true)
   await map.once('style.load')
   map.addLayer(layer)
-  await layer.waitForInitialisation()
-  expect(layer.visualiser!.velocityField).toBe(field)
+  expect(layer.visualiser!.options).toMatchObject({
+    spacingPx: 16,
+    headScale: 0.5
+  })
   await expectDrawn(map)
+})
+
+test('an arrow layer releases a program that is still being compiled when its style is removed', async () => {
+  const map = await createMap()
+  await settle(map)
+  const gl = mapContext(map)
+  // Keep the program compiling until the layer is gone.
+  const COMPLETION_STATUS_KHR = 0x91b1
+  let isCompiled = false
+  const getExtension = gl.getExtension.bind(gl)
+  const getProgramParameter = gl.getProgramParameter.bind(gl)
+  vi.spyOn(gl, 'getExtension').mockImplementation((name: string) =>
+    name === 'KHR_parallel_shader_compile'
+      ? { COMPLETION_STATUS_KHR }
+      : getExtension(name)
+  )
+  vi.spyOn(gl, 'getProgramParameter').mockImplementation((program, name) =>
+    name === COMPLETION_STATUS_KHR
+      ? isCompiled
+      : getProgramParameter(program, name)
+  )
+  const logError = vi.spyOn(console, 'error')
+  const resources = trackResources(gl)
+  const layer = createArrowLayer()
+  map.addLayer(layer)
+  map.redraw()
+  expect(resources.programs).toHaveLength(1)
+
+  map.setStyle(null)
+  await vi.waitFor(() => expect(layer.visualiser).toBeNull(), { timeout: 3000 })
+  expect(gl.isProgram(resources.programs[0]!)).toBe(true)
+  const triggerRepaint = vi.spyOn(map, 'triggerRepaint')
+  isCompiled = true
+  await vi.waitFor(() => resources.expectDeleted(), LONG)
+  expect(triggerRepaint).not.toHaveBeenCalled()
+  expect(logError).not.toHaveBeenCalled()
+  expect(gl.getError()).toBe(gl.NO_ERROR)
+})
+
+test('an arrow layer with invalid options leaves nothing behind', async () => {
+  const map = await createMap()
+  const listeners = countListeners(map)
+  const countIntervals = trackIntervals()
+  const layer = createArrowLayer({ arrowOptions: { spacingPx: 0 } })
+  expect(() => layer.onAdd(map, mapContext(map))).toThrow('spacingPx')
+  expect(countListeners(map)).toEqual(listeners)
+  expect(countIntervals()).toBe(0)
 })
