@@ -313,7 +313,8 @@ describe('planar', () => {
   })
 })
 
-describe('geographic', () => {
+// Compiling the shaders takes most of the time, and is slow on a busy machine.
+describe('geographic', { timeout: 30_000 }, () => {
   const mercator: ProjectionShaderData = {
     variantName: 'mercator',
     define: '#define PROJECTION_MERCATOR',

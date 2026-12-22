@@ -96,18 +96,14 @@ export function determineDoDrawSegments(
 // Longest trail segment in CSS pixels, for accuracy in curved flow.
 const MAX_SEGMENT_LENGTH = 8
 
-/**
- * Returns the maximum distance in drawing buffer pixels that a particle moves
- * in one propagation step.
- */
-export function maxStepPixels(
-  options: ParticleAppearanceOptions & { maxDisplacement: number }
+/** Returns the longest propagation step in CSS pixels. */
+export function maxStepLength(
+  options: ParticleAppearanceOptions & { maxDisplacement?: number }
 ): number {
-  const { maxDisplacement } = options
-  const maxStep = determineDoDrawSegments(options)
+  const { maxDisplacement = 1 } = options
+  return determineDoDrawSegments(options)
     ? Math.max(maxDisplacement, Math.min(1, maxDisplacement) * MAX_SEGMENT_LENGTH)
     : maxDisplacement
-  return maxStep * (globalThis.devicePixelRatio ?? 1)
 }
 
 /**
