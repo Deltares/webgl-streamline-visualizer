@@ -1,5 +1,5 @@
 import { blendCanvas, blendTransparentCanvas } from './render/canvas-blend'
-import { trailSize, validateMaxDisplacement, validateTrailScale } from './render/fade'
+import { resizeTrailTexture, trailSize, validateMaxDisplacement, validateTrailScale } from './render/fade'
 import { clampFrameDt } from './utils/frame-time'
 import { DensityGrid } from './render/density'
 import { PerimeterTree } from './render/perimeter-tree'
@@ -17,7 +17,6 @@ import finalFragmentShaderSource from './shaders/final.frag.glsl'
 
 import { ShaderProgram, bindTexture } from './utils/shader-program'
 import { SpeedCurve } from './utils/speedcurve'
-import { createTexture } from './utils/textures'
 import {
   StreamlineStyle,
   FadeRenderer,
@@ -840,28 +839,12 @@ export class StreamlineVisualiser {
   }
 
   private updateTrailTexture(): void {
-    // Recreating the texture clears the trails, so keep it if the size still fits.
     const trail = trailSize(this.width, this.height, this._options)
-    if (
-      this.trailTexture &&
-      trail.width === this.trail.width &&
-      trail.height === this.trail.height
-    ) {
-      return
-    }
-    // Replace the particle trail texture with a new one of the current size.
-    // Only allocate its storage; attaching it to the fade renderer's frame
-    // buffer clears it, which avoids uploading a screen-sized array of zeros.
+    const texture = resizeTrailTexture(this.gl, this.trailTexture, this.trail, trail)
+    if (texture === this.trailTexture) return
     this.trail = trail
-    this.gl.deleteTexture(this.trailTexture)
-    this.trailTexture = createTexture(
-      this.gl,
-      this.gl.LINEAR,
-      null,
-      this.trail.width,
-      this.trail.height
-    )
-    this.fadeRenderer?.setTrailTexture(this.trailTexture)
+    this.trailTexture = texture
+    this.fadeRenderer?.setTrailTexture(texture)
   }
 
   private updateVelocityImage(

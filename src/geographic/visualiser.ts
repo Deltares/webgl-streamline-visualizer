@@ -1,4 +1,4 @@
-import { trailSize, validateMaxDisplacement, validateTrailScale } from '../render/fade'
+import { resizeTrailTexture, trailSize, validateMaxDisplacement, validateTrailScale } from '../render/fade'
 import { clampFrameDt } from '../utils/frame-time'
 import { DensityGrid, bindDensity } from '../render/density'
 import { PERIMETER_BINS, PerimeterTree } from '../render/perimeter-tree'
@@ -1294,27 +1294,12 @@ export class GeographicStreamlineVisualiser {
   }
 
   private updateTrailTexture(): void {
-    // Recreating the texture clears the trails, so keep it if the size still fits.
     const trail = trailSize(this.width, this.height, this._options)
-    if (
-      this.trailTexture &&
-      trail.width === this.trail.width &&
-      trail.height === this.trail.height
-    ) {
-      return
-    }
-    // Only allocate storage; attaching it to the fade renderer's framebuffer
-    // clears it.
+    const texture = resizeTrailTexture(this.gl, this.trailTexture, this.trail, trail)
+    if (texture === this.trailTexture) return
     this.trail = trail
-    this.gl.deleteTexture(this.trailTexture)
-    this.trailTexture = createTexture(
-      this.gl,
-      this.gl.LINEAR,
-      null,
-      this.trail.width,
-      this.trail.height
-    )
-    this.fadeRenderer?.setTrailTexture(this.trailTexture)
+    this.trailTexture = texture
+    this.fadeRenderer?.setTrailTexture(texture)
   }
 
   private uploadSpawnTable(table: SpawnTable): void {

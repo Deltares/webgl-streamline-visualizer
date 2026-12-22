@@ -3,6 +3,7 @@ import {
   bindAttribute,
   createAndFillStaticBuffer
 } from '../utils/shader-program'
+import { createTexture } from '../utils/textures'
 import {
   TrailParticleShape,
   type ParticleAppearanceOptions
@@ -48,6 +49,29 @@ export function trailSize(
     width: Math.max(1, Math.round(width * scale)),
     height: Math.max(1, Math.round(height * scale))
   }
+}
+
+interface TrailSize {
+  width: number
+  height: number
+}
+
+/**
+ * Returns the trail texture for a new size, replacing the current one only if
+ * it does not fit, because a new texture loses the trails. This only allocates
+ * storage; attaching the texture to a FadeRenderer clears it.
+ */
+export function resizeTrailTexture(
+  gl: WebGL2RenderingContext,
+  texture: WebGLTexture | null,
+  current: TrailSize,
+  next: TrailSize
+): WebGLTexture {
+  if (texture && current.width === next.width && current.height === next.height) {
+    return texture
+  }
+  gl.deleteTexture(texture)
+  return createTexture(gl, gl.LINEAR, null, next.width, next.height)
 }
 
 /**
