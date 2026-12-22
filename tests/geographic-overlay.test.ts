@@ -302,6 +302,21 @@ test('the overlay stops when its style is gone and the map draws no more frames'
   }
 })
 
+test('the overlay of a removed map does not remove a layer that was added again', async () => {
+  stubDrawing()
+  const [first, second] = [await createMap(), await createMap()]
+  const layer = createLayer('wind', { overlay: true })
+  // Runs before the overlay's own listener for the same event.
+  first.on('remove', () => second.addLayer(layer))
+  first.addLayer(layer)
+  await layer.waitForInitialisation()
+  first.remove()
+  expect(layer.context).not.toBeNull()
+  await layer.waitForInitialisation()
+  expect(layer.visualiser!.isInitialised).toBe(true)
+  await waitForOverlay(second)
+})
+
 test('a hidden overlay is removed when its style is gone', async () => {
   stubDrawing()
   for (const hasDrawn of [true, false]) {

@@ -11,18 +11,19 @@ export class AnimationOverlay {
   private drawWithMap = false
   private skipNextTick = false
   private lastDraw?: number
+  private isDestroyed = false
   private readonly style: Map['style']
   private readonly orphanCheck: ReturnType<typeof setInterval>
 
   /**
-   * @param remove removes the owning layer completely, including this overlay.
+   * @param removeOwner removes the owning layer completely, including this overlay.
    *   Called when the layer's map or style is gone, since MapLibre does not
    *   call onRemove() of its custom layers then.
    */
   constructor(
     private readonly map: Map,
     private readonly draw: () => void,
-    private readonly remove: () => void,
+    private readonly removeOwner: () => void,
     private readonly maxFps?: number
   ) {
     const gl = this.canvas.getContext('webgl2', {
@@ -88,6 +89,12 @@ export class AnimationOverlay {
     return this.map.style !== this.style
   }
 
+  // An event that is already being dispatched still reaches a destroyed
+  // overlay, whose owner may have been added again in the meantime.
+  private readonly remove = () => {
+    if (!this.isDestroyed) this.removeOwner()
+  }
+
   private readonly syncVisibility = () => {
     if (this.isOrphaned) {
       this.remove()
@@ -148,6 +155,7 @@ export class AnimationOverlay {
   }
 
   destruct(): void {
+    this.isDestroyed = true
     this.hide()
     this.map.off('render', this.syncVisibility)
     this.map.off('remove', this.remove)
