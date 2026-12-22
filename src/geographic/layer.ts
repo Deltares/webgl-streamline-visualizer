@@ -7,6 +7,7 @@ import type {
 } from 'maplibre-gl'
 
 import type { Colormap } from '../utils/colormap'
+import { StyleWatch } from '../utils/style-watch'
 import type { StreamlineVisualiserOptions } from '../visualiser'
 import {
   resolveVelocityFieldMetadata,
@@ -107,6 +108,7 @@ export class GeographicStreamlineLayer implements CustomLayerInterface {
 
   private gl: WebGL2RenderingContext | null = null
   private overlay: AnimationOverlay | null = null
+  private styleWatch: StyleWatch | null = null
   // The camera of the latest map frame, for drawing overlay frames in between.
   private camera: CameraInput | null = null
   private repaintTimer: ReturnType<typeof setTimeout> | undefined
@@ -143,20 +145,27 @@ export class GeographicStreamlineLayer implements CustomLayerInterface {
 
   onAdd(map: Map, gl: WebGL2RenderingContext): void {
     // MapLibre does not call onRemove() when it replaces the whole style.
-    if (this.overlay) this.onRemove()
+    if (this.map) this.onRemove()
     this.map = map
+    this.styleWatch = new StyleWatch(map, () => this.onRemove())
     this.cacheCanvasSize()
     map.on('resize', this.cacheCanvasSize)
     const { numParticles, colormap, visualiserOptions } = this.options
     if (this.options.overlay) {
-      this.overlay = new AnimationOverlay(
-        map,
-        () => {
-          if (this.camera) this.drawFrame(this.camera)
-        },
-        () => this.onRemove(),
-        this.options.overlayMaxFps ?? this.options.maxFps
-      )
+      try {
+        this.overlay = new AnimationOverlay(
+          map,
+          () => {
+            if (this.camera) this.drawFrame(this.camera)
+          },
+          this.styleWatch,
+          this.options.overlayMaxFps ?? this.options.maxFps
+        )
+      } catch (error) {
+        // There is no WebGL2 context for the overlay.
+        this.onRemove()
+        throw error
+      }
     }
     this.gl = this.overlay?.gl ?? gl
     const visualiser = new GeographicStreamlineVisualiser(
@@ -193,6 +202,8 @@ export class GeographicStreamlineLayer implements CustomLayerInterface {
   }
 
   onRemove(): void {
+    this.styleWatch?.stop()
+    this.styleWatch = null
     clearTimeout(this.repaintTimer)
     this.repaintTimer = undefined
     this.repaintDue = -Infinity

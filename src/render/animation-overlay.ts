@@ -1,6 +1,5 @@
 import type { Map } from 'maplibre-gl'
-
-const ORPHAN_CHECK_INTERVAL_MS = 1000
+import type { StyleWatch } from '../utils/style-watch'
 
 /** A separate canvas above the map, below DOM markers and controls. */
 export class AnimationOverlay {
@@ -11,19 +10,15 @@ export class AnimationOverlay {
   private drawWithMap = false
   private skipNextTick = false
   private lastDraw?: number
-  private isDestroyed = false
-  private readonly style: Map['style']
-  private readonly orphanCheck: ReturnType<typeof setInterval>
 
   /**
-   * @param removeOwner removes the owning layer completely, including this overlay.
-   *   Called when the layer's map or style is gone, since MapLibre does not
-   *   call onRemove() of its custom layers then.
+   * @param styleWatch the watch of the owning layer, which removes the layer
+   *   including this overlay when its style is gone.
    */
   constructor(
     private readonly map: Map,
     private readonly draw: () => void,
-    private readonly removeOwner: () => void,
+    private readonly styleWatch: StyleWatch,
     private readonly maxFps?: number
   ) {
     const gl = this.canvas.getContext('webgl2', {
@@ -33,19 +28,12 @@ export class AnimationOverlay {
     })
     if (!gl) throw new Error('WebGL2 is required for the overlay.')
     this.gl = gl
-    this.style = map.style
     this.canvas.style.cssText =
       'position:absolute;inset:0;width:100%;height:100%;pointer-events:none'
     this.canvas.hidden = true
     this.resize()
     map.getCanvas().after(this.canvas)
     map.on('render', this.syncVisibility)
-    map.on('remove', this.remove)
-    // MapLibre has no event for setStyle(null), and a hidden overlay has no
-    // animation loop that would notice.
-    this.orphanCheck = setInterval(() => {
-      if (this.isOrphaned) this.remove()
-    }, ORPHAN_CHECK_INTERVAL_MS)
   }
 
   /** Whether the overlay is shown and draws its own frames. */
@@ -80,26 +68,8 @@ export class AnimationOverlay {
     this.lastDraw = undefined
   }
 
-  /**
-   * Whether the style that the layer was added to is gone. MapLibre replaces or
-   * deletes a style without calling onRemove() of its custom layers, and does
-   * not necessarily draw another frame.
-   */
-  private get isOrphaned(): boolean {
-    return this.map.style !== this.style
-  }
-
-  // An event that is already being dispatched still reaches a destroyed
-  // overlay, whose owner may have been added again in the meantime.
-  private readonly remove = () => {
-    if (!this.isDestroyed) this.removeOwner()
-  }
-
   private readonly syncVisibility = () => {
-    if (this.isOrphaned) {
-      this.remove()
-      return
-    }
+    if (this.styleWatch.check()) return
     if (!this.visibleThisFrame) {
       this.hide()
       return
@@ -119,10 +89,7 @@ export class AnimationOverlay {
   }
 
   private readonly tick = (now: number) => {
-    if (this.isOrphaned) {
-      this.remove()
-      return
-    }
+    if (this.styleWatch.check()) return
     const interval = this.maxFps ? 1000 / this.maxFps : 0
     if (this.skipNextTick) {
       this.skipNextTick = false
@@ -155,11 +122,8 @@ export class AnimationOverlay {
   }
 
   destruct(): void {
-    this.isDestroyed = true
     this.hide()
     this.map.off('render', this.syncVisibility)
-    this.map.off('remove', this.remove)
-    clearInterval(this.orphanCheck)
     this.canvas.remove()
   }
 }

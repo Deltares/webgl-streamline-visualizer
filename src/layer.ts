@@ -1,6 +1,7 @@
 import { AnimationOverlay } from './render/animation-overlay'
 import { validateMaxDisplacement, validateTrailScale } from './render/fade'
 import { debounce } from './utils/debounce'
+import { StyleWatch } from './utils/style-watch'
 import {
   type CustomLayerInterface,
   LngLat,
@@ -94,6 +95,7 @@ export class WMSStreamlineLayer implements CustomLayerInterface {
   public readonly type = 'custom'
 
   private overlay?: AnimationOverlay
+  private styleWatch?: StyleWatch
   private readonly _id: string
 
   private map: Map | null
@@ -221,13 +223,20 @@ export class WMSStreamlineLayer implements CustomLayerInterface {
 
   onAdd(map: Map, gl: WebGL2RenderingContext) {
     // MapLibre does not call onRemove() when it replaces the whole style.
-    if (this.overlay) this.onRemove()
+    if (this.map) this.onRemove()
     if (this.removed) this.ready = this.createReadyPromise()
     this.removed = false
     this.startup = undefined
     this.map = map
+    this.styleWatch = new StyleWatch(map, () => this.onRemove())
     if (this.options.overlay) {
-      this.overlay = new AnimationOverlay(map, () => this.drawFrame(), () => this.onRemove(), this.options.overlayMaxFps)
+      try {
+        this.overlay = new AnimationOverlay(map, () => this.drawFrame(), this.styleWatch, this.options.overlayMaxFps)
+      } catch (error) {
+        // There is no WebGL2 context for the overlay.
+        this.onRemove()
+        throw error
+      }
     }
     this.gl = this.overlay?.gl ?? gl
     this._visualiser = this.createVisualiser(this.gl, this.options)
@@ -248,6 +257,8 @@ export class WMSStreamlineLayer implements CustomLayerInterface {
 
   onRemove(): void {
     this.removed = true
+    this.styleWatch?.stop()
+    this.styleWatch = undefined
     this.cancelRequests()
     this.resolveReady(false)
     this.boundingBoxWMS = null
