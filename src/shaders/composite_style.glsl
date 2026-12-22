@@ -26,7 +26,7 @@ vec4 composite_style(vec4 magnitude_color, vec4 particle_color) {
     } else if (u_style == 4) {
         // Particles in the particle colour on a transparent background, for
         // maps that draw the magnitude themselves. The colour comes from the
-        // option, since additive blending saturates the trail texture's.
+        // option, since the trail texture keeps earlier colours.
         return vec4(u_particle_color, particle_color.a * u_particle_opacity);
     }
     // Invalid style, render transparent pixels.

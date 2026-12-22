@@ -43,7 +43,7 @@ export interface ProjectionUniformData {
  */
 export const ATTRIBUTE_LOCATIONS = {
   propagate: { a_particle_data: 0, a_particle_age: 1 },
-  render: { a_position: 0, particle_data: 1, particle_age: 2 },
+  render: { a_position: 0, particle_data: 1, particle_age: 2, particle_segment: 3 },
   final: { a_mercator: 0 },
   arrow: { a_corner: 0 }
 } as const
@@ -161,7 +161,7 @@ export class GeographicPrograms {
       gl,
       vertex(particleVertexBody),
       new FragmentShader(gl, placeholderFragmentSource),
-      ['v_new_particle_data', 'v_new_particle_age'],
+      ['v_new_particle_data', 'v_new_particle_age', 'v_new_particle_segment'],
       ATTRIBUTE_LOCATIONS.propagate
     )
     const render = new ShaderProgram(

@@ -38,9 +38,9 @@ export interface WMSStreamlineLayerOptions {
   fadeAmountPerSecond: number
   downsampleFactorWMS?: number
   /**
-   * Maximum distance in CSS pixels that a particle moves between two stamps of
-   * its trail; 1 by default. Larger values render faster, but can leave gaps in
-   * the trails of small particles.
+   * Accuracy of the trails, in CSS pixels; 1 by default. Trails consist of
+   * segments of at most 8 times this length, up to 8 CSS pixels, or this length
+   * if larger. Larger values render faster, but follow curved flow less closely.
    */
   maxDisplacement?: number
   maxAge?: number

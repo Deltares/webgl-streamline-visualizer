@@ -172,7 +172,7 @@ Today `speedFactor` converts physical speed to clip units per second, so particl
 
 - **Each frame,** the layer measures the scale at the view centre in a way that works in any projection: `metresPerPixel = distance(unproject(cx − 0.5, cy), unproject(cx + 0.5, cy)) / devicePixelRatio`, using the haversine distance.
 - **Displacement.** A compressed speed `s` (after the speed curve, as now) moves a particle `s · speedFactor · (height / 2) · metresPerPixel` metres per second. Here `height / 2` turns clip units into pixels.
-- **Time step.** `computeMinimumTimeStep` uses the same scale: the largest allowed step moves the fastest particle `maxDisplacement · metresPerPixel` metres.
+- **Time step.** `computeMinimumTimeStep` uses the same scale: the largest allowed step is the longest trail segment on screen (see `maxDisplacement`), times `metresPerPixel` metres.
 - **Limit.** On the globe, the scale changes towards the horizon, so particles there move more slowly on screen. That is correct perspective, and it is accepted.
 
 ### 6. Spawning and respawning follow the screen

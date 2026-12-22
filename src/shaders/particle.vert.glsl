@@ -20,6 +20,9 @@ in float a_particle_age;
 
 out vec4 v_new_particle_data;
 out float v_new_particle_age;
+// Start and end of the trail segment to draw for this step, equal (a dot) if
+// the particle was respawned instead of moved.
+out vec4 v_new_particle_segment;
 
 #include planar_velocity;
 #include density;
@@ -68,6 +71,15 @@ vec2 get_clip_space_velocity(vec2 pos) {
     return velocity;
 }
 
+// Advances a position by one time step with the explicit midpoint method, so
+// particles follow curved streamlines closely.
+vec2 step_midpoint(vec2 position, vec2 velocity) {
+    vec2 velocity_mid = get_clip_space_velocity(position + velocity * (0.5 * u_dt));
+    // Where the midpoint has no data, fall back to the start velocity.
+    if (velocity_mid == vec2(0.0)) velocity_mid = velocity;
+    return position + velocity_mid * u_dt;
+}
+
 vec2 random_position(inout uint state) {
     vec2 candidate = 2.0 * vec2(random_float(state), random_float(state)) - 1.0;
     if (!u_adaptive_density) return candidate;
@@ -109,6 +121,8 @@ void main() {
 
     vec2 new_position;
     float new_age;
+    bool is_moved = false;
+    vec2 moved_position;
     if (a_particle_age > u_max_age) {
         // Particles that are too old will be reset to a random position, and be
         // reset to an age of 0.
@@ -128,7 +142,9 @@ void main() {
         new_position = random_position(state);
         new_age = 0.0;
     } else {
-        new_position = pos + velocity * u_dt;
+        new_position = step_midpoint(pos, velocity);
+        is_moved = true;
+        moved_position = new_position;
         new_age = a_particle_age + u_dt;
         if (u_inflow_seeding && any(greaterThan(abs(new_position),vec2(1.0)))) {
             if (!seed_inflow(state,new_position)) {
@@ -142,4 +158,6 @@ void main() {
 
     v_new_particle_data = vec4(new_position, new_velocity);
     v_new_particle_age = new_age;
+    // A particle recycled after leaving the domain still draws its way out.
+    v_new_particle_segment = is_moved ? vec4(pos, moved_position) : new_position.xyxy;
 }

@@ -34,7 +34,9 @@ import {
   createParticleTexture,
   particleTextureKey,
   SpriteTextureLoader,
+  determineDoDrawSegments,
   determineDoRotateParticles,
+  maxStepPixels,
   parseCssColor
 } from './utils/particle-texture'
 
@@ -64,10 +66,16 @@ export interface StreamlineVisualiserOptions {
   /** Trail texture scale in (0, 1], default 1. Changing it clears existing trails. */
   trailResolutionScale?: number
   /**
-   * Maximum distance in CSS pixels that a particle moves between two stamps of
-   * its trail. Faster flow takes more substeps per frame, up to a limit of 32.
-   * Larger values render faster, but can leave gaps in the trails of small
-   * particles.
+   * Accuracy of the trails, in CSS pixels; 1 is a good value. Smaller values
+   * follow curved flow more closely, larger values render faster.
+   *
+   * Trails consist of segments of at most 8 times this length. They have no
+   * gaps, and are never longer than 8 CSS pixels, unless `maxDisplacement`
+   * itself is. Rectangular particles that do not rotate are stamped instead, at
+   * most this distance apart; there, larger values can leave gaps.
+   *
+   * Faster flow takes more steps per frame, up to a limit of 32. Above that,
+   * the segments or the distances between stamps become longer.
    */
   maxDisplacement: number
   maxAge: number
@@ -271,7 +279,8 @@ export class StreamlineVisualiser {
       isSpriteRenderer: false,
       maxAge: this._options.maxAge,
       growthRate: this._options.growthRate ?? this.DEFAULT_GROWTH_RATE,
-      doRotateParticles: determineDoRotateParticles(this._options)
+      doRotateParticles: determineDoRotateParticles(this._options),
+      doDrawSegments: determineDoDrawSegments(this._options)
     })
     this.finalRenderer = new FinalRenderer(
       programRenderFinal,
@@ -460,8 +469,8 @@ export class StreamlineVisualiser {
       this.density?.reset()
     }
 
-    if (this.velocityImage && (previous.maxDisplacement !== this._options.maxDisplacement ||
-        previous.speedFactor !== this._options.speedFactor)) {
+    // Also depends on the trail particle options, which callers may mutate.
+    if (this.velocityImage) {
       this.dtMin = this.computeMinimumTimeStep()
     }
 
@@ -499,6 +508,7 @@ export class StreamlineVisualiser {
 
     const doRotateParticles = determineDoRotateParticles(this._options)
     this.particleRenderer.setDoRotateParticles(doRotateParticles)
+    this.particleRenderer.doDrawSegments = determineDoDrawSegments(this._options)
 
     const pending = this.sprites.update(this.gl, this._options, this.applySprite)
     if (pending) await pending
@@ -526,7 +536,8 @@ export class StreamlineVisualiser {
           isSpriteRenderer: true,
           maxAge: this._options.maxAge,
           growthRate: this._options.growthRate ?? this.DEFAULT_GROWTH_RATE,
-          doRotateParticles: true
+          doRotateParticles: true,
+          doDrawSegments: false
         })
       }
     }
@@ -726,7 +737,7 @@ export class StreamlineVisualiser {
       this.gl,
       particleVertexShader,
       placeholderFragmentShader,
-      ['v_new_particle_data', 'v_new_particle_age']
+      ['v_new_particle_data', 'v_new_particle_age', 'v_new_particle_segment']
     )
     const programRenderParticles = new ShaderProgram(
       this.gl,
@@ -772,11 +783,10 @@ export class StreamlineVisualiser {
         'Cannot compute minimum time step if velocity image was not set.'
       )
     }
-    // Convert maximum displacement from CSS pixels to drawing buffer pixels,
-    // and then to clip coordinates in x- and y-direction. Note that clip
-    // coordinates run from -1 to 1, hence the factor 2.
-    const maxDisplacement =
-      this._options.maxDisplacement * (globalThis.devicePixelRatio ?? 1)
+    // Convert maximum displacement from drawing buffer pixels to clip
+    // coordinates in x- and y-direction. Note that clip coordinates run from -1
+    // to 1, hence the factor 2.
+    const maxDisplacement = maxStepPixels(this._options)
     const maxDisplacementX = (maxDisplacement / this.width) * 2
     const maxDisplacementY = (maxDisplacement / this.height) * 2
 

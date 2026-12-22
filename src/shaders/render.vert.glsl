@@ -1,79 +1,56 @@
 #version 300 es
 precision highp float;
 
+#include particle_quad;
+
 layout(location = 0) in vec2 a_position;
 layout(location = 1) in vec4 particle_data;
 layout(location = 2) in float particle_age;
+// Start and end of the last step, equal if the particle was respawned.
+layout(location = 3) in vec4 particle_segment;
 
-uniform float u_particle_size;
 uniform float u_aspect_ratio;
 
-uniform lowp int u_do_rotate_particles;
+uniform bool u_do_rotate_particles;
+// Draw the segment of the last step instead of a stamp at the position.
+uniform bool u_draw_segments;
 
 uniform vec2 u_bbox_scale;
 uniform vec2 u_bbox_offset;
 
-uniform float u_max_age;
-uniform float u_growth_rate;
-
-out vec2 v_tex_coord;
-
-float compute_particle_size(float age) {
-    const float shrink_time = 0.1f;
-    // Grow up to a maximum of the particle size, until the last 100 ms, in
-    // which we shrink down to 0 again to make vanishing particles seem more
-    // natural.
-    float shrink_start_age = u_max_age - shrink_time;
-    if(age > shrink_start_age) {
-        float start_size = min(shrink_start_age * u_growth_rate * u_particle_size, u_particle_size);
-        float shrink_factor = 1.0f - (age - shrink_start_age) / shrink_time;
-        return start_size * shrink_factor;
-    } else {
-        float unconstrained_size = age * u_growth_rate * u_particle_size;
-        return min(unconstrained_size, u_particle_size);
-    }
-}
-
 void main() {
-    vec2 particle_position = particle_data.xy;
-    vec2 particle_velocity = particle_data.zw;
+    vec2 start = u_draw_segments ? particle_segment.xy : particle_data.xy;
+    vec2 end = u_draw_segments ? particle_segment.zw : particle_data.xy;
+    vec2 velocity = particle_data.zw;
+    float size = compute_particle_size(particle_age);
 
-    if(particle_velocity.x == 0.0f && particle_velocity.y == 0.0f) {
+    if (size <= 0.0 || (velocity == vec2(0.0) && start == end)) {
         // If the velocity is exactly zero, we are in a position where no
         // velocity has been defined. Return the same position for all vertices,
-        // resulting in degenerate triangles that will not be rendered.
-        gl_Position = vec4(0.0f, 0.0f, 0.0f, 1.0f);
+        // resulting in degenerate triangles that will not be rendered. Still
+        // draw the segment of a particle that just moved there.
+        gl_Position = vec4(0.0, 0.0, 0.0, 1.0);
         return;
     }
 
-    vec2 position = a_position;
-    if(u_do_rotate_particles == 1) {
-        // Rotate the quad according to the velocity direction. We take the
-        // velocity direction as the y-axis of a local coordinate system, and
-        // a vector perpendicular to that as the x-axis. This gives two basis
-        // vectors:
-        //
-        //     e1 = (v, -u)    e2 = (u, v)
-        //
-        // Hence, a transformation matrix from world coordinate to this local
-        // coordinate system is:
-        //
-        //     [ v u ]
-        //     [-u v ]
-        //
-        vec2 direction = normalize(particle_velocity);
-        mat2 transformation = mat2(vec2(-direction.y, direction.x), direction);
-        position = transformation * position;
+    // Measure in units of the clip space x-axis, in which the particle size is
+    // defined, along both axes.
+    vec2 to_clip = vec2(1.0, u_aspect_ratio);
+    vec2 delta = (end - start) / to_clip;
+    float segment_length = length(delta);
+    vec2 direction = vec2(0.0, 1.0);
+    if (segment_length > 0.1 * u_particle_size) {
+        direction = delta / segment_length;
+    } else if (u_do_rotate_particles && velocity != vec2(0.0)) {
+        // Too short to give an accurate direction.
+        direction = normalize(velocity / to_clip);
+    } else if (segment_length > 0.0) {
+        direction = delta / segment_length;
     }
 
-    // Scale quad and correct for aspect ratio.
-    position *= compute_particle_size(particle_age);
-    position.y *= u_aspect_ratio;
-
-    gl_Position = vec4(position + particle_position, 0.0f, 1.0f);
+    vec2 corner = stretch_quad(a_position, size, direction, segment_length);
+    gl_Position = vec4(end + corner * to_clip, 0.0, 1.0);
 
     // Scale bounding box.
     gl_Position.xy = gl_Position.xy * u_bbox_scale + u_bbox_offset;
-
-    v_tex_coord = vec2(0.5 + a_position.x, 0.5 - a_position.y);
 }

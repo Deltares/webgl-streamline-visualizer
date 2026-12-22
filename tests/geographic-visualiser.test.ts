@@ -461,7 +461,7 @@ test('clamps large tab-resume dt to default maxDt while still resetting ages fro
     maxAge: 10,
     speedFactor: 0.1,
     fadeAmountPerSecond: 1,
-    maxDisplacement: 2.56,
+    maxDisplacement: 0.32,
     adaptiveDensity: true
   }
   const visualiser = await createFrameTimingVisualiser(
@@ -531,7 +531,7 @@ test('respects custom maxDt and Infinity maxDt in GeographicStreamlineVisualiser
   const gl = createContext()
   const visualiser = await createFrameTimingVisualiser(gl, 64, {
     maxAge: 10,
-    maxDisplacement: 2.56,
+    maxDisplacement: 0.32,
     fadeAmountPerSecond: 1,
     maxDt: 0.04
   })
@@ -3524,6 +3524,7 @@ test('takes the same number of substeps at DPR 1 and 2 for the same CSS size', a
   // One clip unit (128 pixels) per second is 8 pixels per 1/16 s frame.
   const visualiser = await createFrameTimingVisualiser(gl, 16, {
     maxAge: 10,
+    maxDisplacement: 1 / 8, // Segments of 1 pixel.
     speedFactor: 0.1
   })
   const internals = visualiser as unknown as VisualiserInternals

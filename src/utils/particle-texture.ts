@@ -80,6 +80,37 @@ export function determineDoRotateParticles(
 }
 
 /**
+ * Returns whether to draw trails as segments between successive positions.
+ *
+ * Circles look the same from every direction, and rectangles that rotate are
+ * aligned with their segment. Other rectangles have to be stamped, because the
+ * area they sweep depends on the direction in which they move.
+ */
+export function determineDoDrawSegments(
+  options: Partial<ParticleAppearanceOptions>
+): boolean {
+  const shape = options.trailParticleOptions?.shape ?? TrailParticleShape.Circle
+  return shape === TrailParticleShape.Circle || determineDoRotateParticles(options)
+}
+
+// Longest trail segment in CSS pixels, for accuracy in curved flow.
+const MAX_SEGMENT_LENGTH = 8
+
+/**
+ * Returns the maximum distance in drawing buffer pixels that a particle moves
+ * in one propagation step.
+ */
+export function maxStepPixels(
+  options: ParticleAppearanceOptions & { maxDisplacement: number }
+): number {
+  const { maxDisplacement } = options
+  const maxStep = determineDoDrawSegments(options)
+    ? Math.max(maxDisplacement, Math.min(1, maxDisplacement) * MAX_SEGMENT_LENGTH)
+    : maxDisplacement
+  return maxStep * (globalThis.devicePixelRatio ?? 1)
+}
+
+/**
  * Returns the size of particle textures in pixels.
  *
  * The final particle size in pixels depends on the display scaling, so this

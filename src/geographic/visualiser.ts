@@ -14,7 +14,9 @@ import {
   createParticleTexture,
   particleTextureKey,
   SpriteTextureLoader,
+  determineDoDrawSegments,
   determineDoRotateParticles,
+  maxStepPixels,
   parseCssColor
 } from '../utils/particle-texture'
 import { FragmentShader, VertexShader } from '../utils/shader'
@@ -473,9 +475,9 @@ export class GeographicStreamlineVisualiser {
     if (previous.speedFactor !== this._options.speedFactor ||
         previous.speedExponent !== this._options.speedExponent) {
       this.updateSpeedCurve()
-    } else if (previous.maxDisplacement !== this._options.maxDisplacement) {
-      this.dtMin = this.computeMinimumTimeStep()
     }
+    // Also depends on the trail particle options, which callers may mutate.
+    this.dtMin = this.computeMinimumTimeStep()
 
     if (this.isInitialised) {
       const pending = this.sprites.update(gl, this._options, this.applySprite)
@@ -899,6 +901,7 @@ export class GeographicStreamlineVisualiser {
     gl.bindTransformFeedback(gl.TRANSFORM_FEEDBACK, this.transformFeedback)
     gl.bindBufferBase(gl.TRANSFORM_FEEDBACK_BUFFER, 0, this.outputBuffers.data)
     gl.bindBufferBase(gl.TRANSFORM_FEEDBACK_BUFFER, 1, this.outputBuffers.age)
+    gl.bindBufferBase(gl.TRANSFORM_FEEDBACK_BUFFER, 2, this.outputBuffers.segment)
     gl.enable(gl.RASTERIZER_DISCARD)
 
     gl.beginTransformFeedback(gl.POINTS)
@@ -908,6 +911,7 @@ export class GeographicStreamlineVisualiser {
     gl.disable(gl.RASTERIZER_DISCARD)
     gl.bindBufferBase(gl.TRANSFORM_FEEDBACK_BUFFER, 0, null)
     gl.bindBufferBase(gl.TRANSFORM_FEEDBACK_BUFFER, 1, null)
+    gl.bindBufferBase(gl.TRANSFORM_FEEDBACK_BUFFER, 2, null)
     gl.bindTransformFeedback(gl.TRANSFORM_FEEDBACK, null)
     gl.bindVertexArray(null)
   }
@@ -919,9 +923,8 @@ export class GeographicStreamlineVisualiser {
       gl.blendEquation(gl.FUNC_ADD)
       gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA)
     } else {
-      // Add the particles to the trails; alpha keeps the maximum.
-      gl.blendEquationSeparate(gl.FUNC_ADD, gl.MAX)
-      gl.blendFunc(gl.ONE, gl.ONE)
+      // Keep the maximum, so overlapping particles have the same colour.
+      gl.blendEquation(gl.MAX)
     }
   }
 
@@ -956,6 +959,10 @@ export class GeographicStreamlineVisualiser {
       gl.uniform1i(
         program.getUniformLocation('u_do_rotate_particles'),
         rotate ? 1 : 0
+      )
+      gl.uniform1i(
+        program.getUniformLocation('u_draw_segments'),
+        !isSprite && determineDoDrawSegments(this._options) ? 1 : 0
       )
       gl.uniform1f(program.getUniformLocation('u_max_age'), this._options.maxAge)
       gl.uniform1f(
@@ -1246,10 +1253,7 @@ export class GeographicStreamlineVisualiser {
         : curve.factor * Math.pow(maxSpeed, curve.exponent)
     const pixelsPerSecond = clipSpeed * 0.5 * this.height
     if (Number.isNaN(pixelsPerSecond) || pixelsPerSecond <= 0) return Infinity
-    // The maximum displacement is in CSS pixels.
-    const maxDisplacement =
-      this._options.maxDisplacement * (globalThis.devicePixelRatio ?? 1)
-    return maxDisplacement / pixelsPerSecond
+    return maxStepPixels(this._options) / pixelsPerSecond
   }
 
   private computeFadeAmount(dt: number): number {

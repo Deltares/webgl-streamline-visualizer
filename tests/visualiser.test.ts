@@ -27,6 +27,7 @@ import {
   createVelocityImageFromFunction
 } from './utils/velocity'
 import { createColormap, createVisualiser } from './utils/visualiser'
+import type { StreamlineVisualiserOptions } from '@/visualiser'
 
 test('setDimensions attaches the new trail texture to the framebuffer', async () => {
   const gl = createWebGl2Context()
@@ -887,7 +888,7 @@ test('planar perimeter tree weights inflow across sides, caches builds, and clea
 
   const updateSpy = vi.spyOn(internals.perimeterTree, 'updateRow')
 
-  const data = createParticleData(n, () => [0.999, 0, 0.2, 0])
+  const data = createParticleData(n, () => [0.9995, 0, 0.05, 0])
 
   initialiseParticles(internals, data, 1)
 
@@ -985,7 +986,7 @@ test('clamps large tab-resume dt to default maxDt while still resetting ages fro
       particleSize: 2,
       speedFactor: 1,
       fadeAmountPerSecond: 1,
-      maxDisplacement: 0.64, // dtMin = ((0.64 / 64) * 2) / 1 = 0.02 s
+      maxDisplacement: 0.08, // dtMin = ((8 * 0.08 / 64) * 2) / 1 = 0.02 s
       maxAge: 10,
       adaptiveDensity: true
     }
@@ -1068,7 +1069,7 @@ test('respects custom maxDt and Infinity maxDt in StreamlineVisualiser', async (
       particleSize: 2,
       speedFactor: 1,
       fadeAmountPerSecond: 1,
-      maxDisplacement: 0.64, // dtMin = 0.02 s
+      maxDisplacement: 0.08, // dtMin = 0.02 s
       maxAge: 10,
       maxDt: 0.04
     }
@@ -1158,7 +1159,12 @@ test('handles zero, negative, and non-finite dt safely in StreamlineVisualiser',
 })
 
 /** Renders frames of a particle moving right at `speed` CSS pixels per frame. */
-async function renderTrail(dpr: number, speed: number, particleSize: number) {
+async function renderTrail(
+  dpr: number,
+  speed: number,
+  particleSize: number,
+  options: Partial<StreamlineVisualiserOptions> = {}
+) {
   vi.stubGlobal('devicePixelRatio', dpr)
   const [width, height] = [256 * dpr, 32 * dpr]
   const gl = createWebGl2Context()
@@ -1173,7 +1179,8 @@ async function renderTrail(dpr: number, speed: number, particleSize: number) {
       speedExponent: 1,
       fadeAmountPerSecond: 0,
       growthRate: 1000,
-      maxAge: 100
+      maxAge: 100,
+      ...options
     }
   })
   internals.particlePropagator.buffers.initialise(
@@ -1198,11 +1205,24 @@ async function renderTrail(dpr: number, speed: number, particleSize: number) {
   return { substeps: update.mock.calls.length / frames, weakest }
 }
 
-test.each([2, 3, 4, 6])('substeps match and trails have no gaps at DPR 1 and 2 for %i px particles', async particleSize => {
+// Rectangles that do not rotate are still stamped.
+const stamped: Partial<StreamlineVisualiserOptions> = {
+  trailParticleOptions: { shape: TrailParticleShape.Rectangle, doRotate: false }
+}
+const trailCases = [
+  { trail: 'segments', options: {}, steps: [[1, 1], [8, 1], [12, 2], [50, 7]] },
+  // Beyond the limit of 32 steps, segments become longer.
+  { trail: 'short segments', options: { maxDisplacement: 0.1 }, steps: [[1.5, 2], [50, 32]] },
+  { trail: 'stamps', options: stamped, steps: [[1, 1], [1.5, 2], [1.95, 2], [8, 8]] }
+] as const
+
+test.each(
+  trailCases.flatMap(trailCase => [2, 3, 4, 6].map(particleSize => ({ ...trailCase, particleSize })))
+)('substeps match and trails of $trail have no gaps at DPR 1 and 2 for $particleSize px particles', async ({ options, steps, particleSize }) => {
   try {
-    for (const [speed, substeps] of [[1, 1], [1.5, 2], [1.95, 2], [8, 8]] as const) {
+    for (const [speed, substeps] of steps) {
       for (const dpr of [1, 2]) {
-        const trail = await renderTrail(dpr, speed, particleSize)
+        const trail = await renderTrail(dpr, speed, particleSize, options)
         expect(trail.substeps).toBe(substeps)
         // Gaps are 0; a 1 px dot between two pixels is about half as strong.
         expect(trail.weakest).toBeGreaterThan(64)
