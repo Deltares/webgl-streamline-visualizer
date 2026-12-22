@@ -12,6 +12,7 @@ env:
 jobs:
   tests:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
 
     steps:
       - name: Checkout
@@ -39,9 +40,6 @@ jobs:
 
       - name: Install Playwright browsers
         run: ./node_modules/.bin/playwright install $PLAYWRIGHT_BROWSERS
-
-      - name: Install Playwright system dependencies
-        run: ./node_modules/.bin/playwright install-deps
 
       - name: Run Playwright component tests
         run: npm run test-once
