@@ -28,6 +28,8 @@ export default defineConfig({
   },
   test: {
     include: ['bench/**/*.bench.ts'],
+    // Set by scripts/bench.js --filter: run only tests whose names match.
+    testNamePattern: process.env['BENCH_FILTER'] || undefined,
     testTimeout: 10 * 60 * 1000,
     fileParallelism: false,
     browser: {

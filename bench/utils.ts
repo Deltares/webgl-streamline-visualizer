@@ -7,7 +7,7 @@ import { StreamlineStyle } from '@/render'
 import { Colormap } from '@/utils/colormap'
 import { VelocityImage } from '@/utils/velocity-image'
 import type { StreamlineVisualiserOptions } from '@/visualiser'
-import { globalField, worldSpawnTable } from '../tests/utils/geographic'
+import { globalField } from '../tests/utils/geographic'
 
 /** Drawing-buffer size; defaults to a 4K (or 1920 × 1080 CSS px at DPR 2) screen. */
 export const WIDTH = Number(import.meta.env['VITE_BENCH_WIDTH'] ?? 3840)
@@ -183,4 +183,4 @@ export function globalLandField(spacing = 0.5): RegularVelocityChunk {
   }, spacing)
 }
 
-export { worldSpawnTable }
+export { worldSpawnTable } from '../tests/utils/geographic'

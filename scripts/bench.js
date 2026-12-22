@@ -80,9 +80,11 @@ function run(cwd) {
     'vitest.bench.config.ts',
     '--silent=false'
   ]
-  if (values.filter) args.push(`--testNamePattern=${values.filter}`)
+  // The config reads the filter, so no option value reaches the command line.
+  const env = { ...process.env, BENCH_FILTER: values.filter ?? '' }
   const result = spawnSync(process.execPath, args, {
     cwd,
+    env,
     encoding: 'utf8',
     maxBuffer: 64 * 1024 * 1024
   })
