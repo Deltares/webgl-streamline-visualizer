@@ -247,12 +247,13 @@ export class GeographicStreamlineLayer implements CustomLayerInterface {
   ): void {
     if (!isMultiGridField(field)) resolveVelocityFieldMetadata(field)
     this.checkTextureContext(field)
-    this.field = field
     const visualiser = this._visualiser
     if (visualiser?.isInitialised) {
+      // If this throws, both keep the previous field.
       visualiser.setVelocityField(field, doResetParticles)
-      this.requestFrame()
     }
+    this.field = field
+    if (visualiser?.isInitialised) this.requestFrame()
   }
 
   setColorMap(colormap: Colormap): void {

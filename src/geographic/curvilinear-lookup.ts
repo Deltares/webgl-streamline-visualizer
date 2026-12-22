@@ -5,10 +5,8 @@ import dilateFragmentSource from '../shaders/curvilinear_dilate.frag.glsl'
 
 import { FragmentShader, VertexShader } from '../utils/shader'
 import { ShaderProgram, bindTexture } from '../utils/shader-program'
-import {
-  createFloatTexture,
-  type CurvilinearGrid
-} from './curvilinear-velocity-field'
+import { uploadTexture } from '../utils/textures'
+import { LOOKUP_MARGIN, type CurvilinearGrid } from './curvilinear-velocity-field'
 import { MISSING_FLOAT_SENTINEL } from './regular-velocity-chunk'
 
 /** The GPU textures of a curvilinear grid; see `sample_curvilinear.glsl`. */
@@ -23,10 +21,9 @@ export interface CurvilinearGridTextures {
 }
 
 const ATTRIBUTES = { a_local: 0 } as const
-// Margin around the mesh in texels: room for texels grown beyond its edge.
-const LOOKUP_MARGIN = 4
 // Each pass grows the lookup by one texel. Lines and points already put every
 // cell centre and quad edge within reach; two more texels cover the rest.
+// They must fit in LOOKUP_MARGIN.
 const NUM_DILATION_PASSES = 2
 
 /**
@@ -46,25 +43,44 @@ export class CurvilinearLookupBuilder {
   static async create(
     gl: WebGL2RenderingContext
   ): Promise<CurvilinearLookupBuilder> {
-    const meshProgram = new ShaderProgram(
-      gl,
-      new VertexShader(gl, lookupVertexSource),
-      new FragmentShader(gl, lookupFragmentSource),
-      undefined,
-      ATTRIBUTES
-    )
-    const dilateProgram = new ShaderProgram(
-      gl,
-      new VertexShader(gl, dilateVertexSource),
-      new FragmentShader(gl, dilateFragmentSource)
-    )
-    await Promise.all([meshProgram.link(), dilateProgram.link()])
-    return new CurvilinearLookupBuilder(gl, meshProgram, dilateProgram)
+    const programs: ShaderProgram[] = []
+    try {
+      const meshProgram = createProgram(
+        gl,
+        lookupVertexSource,
+        lookupFragmentSource,
+        ATTRIBUTES
+      )
+      programs.push(meshProgram)
+      const dilateProgram = createProgram(
+        gl,
+        dilateVertexSource,
+        dilateFragmentSource
+      )
+      programs.push(dilateProgram)
+      await Promise.all([meshProgram.link(), dilateProgram.link()])
+      return new CurvilinearLookupBuilder(gl, meshProgram, dilateProgram)
+    } catch (error) {
+      // This also cancels a link that is still pending.
+      programs.forEach(program => program.destruct())
+      throw error
+    }
   }
 
   destruct(): void {
     this.meshProgram.destruct()
     this.dilateProgram.destruct()
+  }
+
+  /** Throws if this context cannot hold the grid's lookup texture. */
+  checkSize({ lookupSize }: CurvilinearGrid): void {
+    const { gl } = this
+    const maxSize = gl.getParameter(gl.MAX_TEXTURE_SIZE) as number
+    if (lookupSize > maxSize) {
+      throw new Error(
+        `The lookup size ${lookupSize} exceeds this context's maximum texture size of ${maxSize}.`
+      )
+    }
   }
 
   /**
@@ -80,19 +96,25 @@ export class CurvilinearLookupBuilder {
         'Curvilinear velocity fields require the EXT_color_buffer_float extension.'
       )
     }
+    this.checkSize(grid)
     const { nx, ny, west, east, south, north, lookupSize } = grid
 
     // Both the texels of the corners texture and the vertices of the mesh.
+    // Cells outside every quad are left out, or the points drawn for them would
+    // count as part of the mesh.
     const numCells = nx * ny
     const corners = new Float32Array(2 * numCells)
     for (let i = 0; i < numCells; i++) {
-      const lon = grid.lon[i] as number
-      const hasCoordinates = !Number.isNaN(lon)
-      corners[2 * i] = hasCoordinates ? lon - west : MISSING_FLOAT_SENTINEL
-      corners[2 * i + 1] = hasCoordinates
+      const isCorner = isQuadCorner(grid, i)
+      corners[2 * i] = isCorner
+        ? (grid.lon[i] as number) - west
+        : MISSING_FLOAT_SENTINEL
+      corners[2 * i + 1] = isCorner
         ? (grid.lat[i] as number) - south
         : MISSING_FLOAT_SENTINEL
     }
+    // First, so that a failed upload leaves nothing else behind.
+    const cornersTexture = uploadTexture(gl, gl.NEAREST, corners, nx, ny)
 
     const scale = (span: number) =>
       (lookupSize - 2 * LOOKUP_MARGIN) / Math.max(span, 1e-9)
@@ -125,8 +147,8 @@ export class CurvilinearLookupBuilder {
 
     const target = gl.createFramebuffer()
     gl.bindFramebuffer(gl.FRAMEBUFFER, target)
-    let lookup = createFloatTexture(gl, lookupSize, lookupSize, null)
-    let scratch = createFloatTexture(gl, lookupSize, lookupSize, null)
+    let lookup = createLookupTexture(gl, lookupSize)
+    let scratch = createLookupTexture(gl, lookupSize)
     const attach = (texture: WebGLTexture) =>
       gl.framebufferTexture2D(
         gl.FRAMEBUFFER,
@@ -169,7 +191,7 @@ export class CurvilinearLookupBuilder {
 
     return {
       grid,
-      corners: createFloatTexture(gl, nx, ny, corners),
+      corners: cornersTexture,
       lookup,
       lookupOrigin,
       lookupScale
@@ -220,7 +242,7 @@ export class CurvilinearLookupBuilder {
       gl.drawElements(mode, count, gl.UNSIGNED_INT, 0)
     }
     draw(gl.LINES, fillLines(grid, indices))
-    // The vertex shader drops the cells without coordinates.
+    // The vertex shader drops the cells outside every quad.
     gl.drawArrays(gl.POINTS, 0, nx * ny)
     draw(gl.TRIANGLES, fillTriangles(grid, indices))
 
@@ -231,6 +253,66 @@ export class CurvilinearLookupBuilder {
     gl.deleteBuffer(vertexBuffer)
     gl.deleteBuffer(indexBuffer)
   }
+}
+
+/** Creates a program; on failure, no shader is left behind. */
+function createProgram(
+  gl: WebGL2RenderingContext,
+  vertexSource: string,
+  fragmentSource: string,
+  attributeLocations?: Record<string, number>
+): ShaderProgram {
+  const vertexShader = new VertexShader(gl, vertexSource)
+  let fragmentShader: FragmentShader | null = null
+  try {
+    fragmentShader = new FragmentShader(gl, fragmentSource)
+    return new ShaderProgram(
+      gl,
+      vertexShader,
+      fragmentShader,
+      undefined,
+      attributeLocations
+    )
+  } catch (error) {
+    vertexShader.destruct()
+    fragmentShader?.destruct()
+    throw error
+  }
+}
+
+/** Creates an empty RG32F texture with nearest filtering. */
+function createLookupTexture(
+  gl: WebGL2RenderingContext,
+  size: number
+): WebGLTexture {
+  const texture = gl.createTexture()
+  if (texture === null) throw new Error('Failed to create texture.')
+  gl.bindTexture(gl.TEXTURE_2D, texture)
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE)
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE)
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST)
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST)
+  gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RG32F, size, size)
+  gl.bindTexture(gl.TEXTURE_2D, null)
+  return texture
+}
+
+/** Whether a cell is a corner of at least one quad. */
+function isQuadCorner(grid: CurvilinearGrid, cell: number): boolean {
+  const { nx, ny } = grid
+  if (Number.isNaN(grid.lon[cell])) return false
+  const column = cell % nx
+  const row = (cell - column) / nx
+  const hasEast = column < nx - 1
+  const hasWest = column > 0
+  return (
+    (row < ny - 1 &&
+      ((hasEast && grid.hasQuad(cell)) ||
+        (hasWest && grid.hasQuad(cell - 1)))) ||
+    (row > 0 &&
+      ((hasEast && grid.hasQuad(cell - nx)) ||
+        (hasWest && grid.hasQuad(cell - nx - 1))))
+  )
 }
 
 /** An upper bound of the number of indices that {@link fillLines} writes. */

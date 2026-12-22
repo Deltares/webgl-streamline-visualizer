@@ -115,14 +115,25 @@ export class VelocityFieldTextures {
     this.gridTextures.clear()
   }
 
+  /** Uploads a field's values. If this throws, the previous field stays. */
   setField(field: VelocityField): void {
     const gl = this.gl
     const fields = field instanceof NestedVelocityField ? field.fields : [field]
+    for (const single of fields) {
+      const grid = curvilinearGridOf(single)
+      if (grid) this.lookupBuilder.checkSize(grid)
+    }
+    const slots: Slot[] = []
+    try {
+      for (const single of fields) {
+        slots.push({ field: single, values: single.createTexture(gl) })
+      }
+    } catch (error) {
+      slots.forEach(slot => gl.deleteTexture(slot.values))
+      throw error
+    }
     this.slots.forEach(slot => gl.deleteTexture(slot.values))
-    this.slots = fields.map(single => ({
-      field: single,
-      values: single.createTexture(gl)
-    }))
+    this.slots = slots
 
     const grids = new Set(fields.map(curvilinearGridOf))
     for (const [grid, textures] of this.gridTextures) {

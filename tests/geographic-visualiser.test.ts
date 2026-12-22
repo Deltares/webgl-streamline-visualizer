@@ -3957,3 +3957,71 @@ test.each(['regular', 'EPSG:3857', 'regular fallback', 'curvilinear'] as const)(
     v.destruct()
   }
 )
+
+test('a failed upload keeps the previous field in the visualiser and the layer', async () => {
+  const gl = createContext()
+  const layer = new GeographicStreamlineLayer('test-failure', {
+    numParticles: 16,
+    colormap: createColormap(),
+    visualiserOptions: createOptions(),
+    spawnTableSize: 8
+  })
+  const map = {
+    getCanvas: () => ({ clientWidth: WIDTH, clientHeight: HEIGHT }),
+    on: vi.fn(),
+    off: vi.fn(),
+    triggerRepaint: vi.fn()
+  } as unknown as MapLibreMap
+  layer.onAdd(map, gl)
+  try {
+    await layer.waitForInitialisation()
+    const visualiser = layer.visualiser!
+    const outer = globalField(() => [10, 0], 10)
+    const first = new NestedVelocityField([regionalOverlayField(), outer])
+    layer.setVelocityField(first)
+    await visualiser.prepare(mercatorShaderData)
+    visualiser.setView(worldView(5000))
+    const frame = () => {
+      visualiser.renderFrame(0.01)
+      expect(gl.getError()).toBe(gl.NO_ERROR)
+    }
+    frame()
+
+    const upload = gl.texSubImage2D.bind(gl) as (...args: unknown[]) => void
+    let numUploads = 0
+    const spy = vi.spyOn(gl, 'texSubImage2D').mockImplementation(((
+      ...args: unknown[]
+    ) => {
+      if (++numUploads === 2) throw new Error('Upload failed.')
+      upload(...args)
+    }) as typeof gl.texSubImage2D)
+    const second = new NestedVelocityField([regionalOverlayField(), outer])
+    expect(() => layer.setVelocityField(second)).toThrow('Upload failed.')
+    spy.mockRestore()
+    const fieldOfLayer = () =>
+      (layer as unknown as { field: unknown }).field
+    expect(visualiser.velocityField).toBe(first)
+    expect(fieldOfLayer()).toBe(first)
+    frame()
+
+    // A lookup texture that is too large for the context fails up front too.
+    const tooLarge = new CurvilinearVelocityField(
+      new CurvilinearGrid(2, 2, [0, 1, 0, 1], [0, 0, 1, 1], {
+        lookupSize: (gl.getParameter(gl.MAX_TEXTURE_SIZE) as number) + 1
+      }),
+      [1, 1, 1, 1],
+      [1, 1, 1, 1]
+    )
+    expect(() => layer.setVelocityField(tooLarge)).toThrow('lookup size')
+    expect(visualiser.velocityField).toBe(first)
+    expect(fieldOfLayer()).toBe(first)
+    frame()
+
+    layer.setVelocityField(second)
+    expect(visualiser.velocityField).toBe(second)
+    expect(fieldOfLayer()).toBe(second)
+    frame()
+  } finally {
+    layer.onRemove()
+  }
+})

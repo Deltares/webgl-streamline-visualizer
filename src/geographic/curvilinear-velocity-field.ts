@@ -1,9 +1,11 @@
+import { uploadTexture } from '../utils/textures'
 import { MISSING_FLOAT_SENTINEL } from './regular-velocity-chunk'
 
 export interface CurvilinearGridOptions {
   /**
    * Texels per side of the lookup texture on the GPU, at 8 bytes each. By
-   * default 256 to 2048, as few as the grid's smallest cells allow.
+   * default 256 to 2048, as few as the grid's smallest cells allow. Must be an
+   * integer above 8, and at most the `MAX_TEXTURE_SIZE` of the GL context.
    */
   lookupSize?: number
 }
@@ -20,6 +22,8 @@ export interface CurvilinearLocation {
   fy: number
 }
 
+/** Margin around the mesh in the lookup texture, in texels, for {@link CurvilinearGrid}. */
+export const LOOKUP_MARGIN = 4
 const LOOKUP_SIZES = [256, 512, 1024, 2048] as const
 const MAX_LOOKUP_SIZE = 2048
 // A lookup texture is large enough if nearly all cells are at least this many
@@ -88,6 +92,15 @@ export class CurvilinearGrid {
     if (!Number.isInteger(nx) || !Number.isInteger(ny) || nx < 2 || ny < 2) {
       throw new Error('A curvilinear grid needs at least 2 × 2 cells.')
     }
+    const { lookupSize } = options
+    if (
+      lookupSize !== undefined &&
+      !(Number.isInteger(lookupSize) && lookupSize > 2 * LOOKUP_MARGIN)
+    ) {
+      throw new Error(
+        `The lookup size must be an integer above ${2 * LOOKUP_MARGIN}, got ${lookupSize}.`
+      )
+    }
     const numCells = nx * ny
     if (lon.length !== numCells || lat.length !== numCells) {
       throw new Error(
@@ -145,7 +158,7 @@ export class CurvilinearGrid {
     this.east = east
     this.south = south
     this.north = north
-    this.lookupSize = options.lookupSize ?? this.chooseLookupSize()
+    this.lookupSize = lookupSize ?? this.chooseLookupSize()
   }
 
   /**
@@ -443,43 +456,8 @@ export class CurvilinearVelocityField {
       data[2 * i] = isValid ? u : MISSING_FLOAT_SENTINEL
       data[2 * i + 1] = isValid ? v : MISSING_FLOAT_SENTINEL
     }
-    return createFloatTexture(gl, nx, ny, data)
+    return uploadTexture(gl, gl.NEAREST, data, nx, ny)
   }
-}
-
-/** Creates an RG32F texture with nearest filtering. */
-export function createFloatTexture(
-  gl: WebGL2RenderingContext,
-  width: number,
-  height: number,
-  data: Float32Array | null
-): WebGLTexture {
-  const texture = gl.createTexture()
-  if (texture === null) throw new Error('Failed to create texture.')
-  gl.bindTexture(gl.TEXTURE_2D, texture)
-  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE)
-  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE)
-  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST)
-  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST)
-  gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RG32F, width, height)
-  if (data) {
-    const unpackAlignment: number = gl.getParameter(gl.UNPACK_ALIGNMENT)
-    gl.pixelStorei(gl.UNPACK_ALIGNMENT, 4)
-    gl.texSubImage2D(
-      gl.TEXTURE_2D,
-      0,
-      0,
-      0,
-      width,
-      height,
-      gl.RG,
-      gl.FLOAT,
-      data
-    )
-    gl.pixelStorei(gl.UNPACK_ALIGNMENT, unpackAlignment)
-  }
-  gl.bindTexture(gl.TEXTURE_2D, null)
-  return texture
 }
 
 function wrapDegrees(value: number): number {

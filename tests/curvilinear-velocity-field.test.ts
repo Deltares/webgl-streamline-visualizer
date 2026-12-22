@@ -1,4 +1,4 @@
-import { expect, test } from 'vite-plus/test'
+import { expect, test, vi } from 'vite-plus/test'
 import { CurvilinearLookupBuilder } from '@/geographic/curvilinear-lookup'
 import {
   CurvilinearGrid,
@@ -12,6 +12,7 @@ import {
 } from '@/geographic/velocity-field'
 import { sampleOnGpu } from './sample-field'
 import { createWebGl2Context } from './utils'
+import { trackResources } from './utils/resources'
 
 function createRandom(seed: number): () => number {
   let state = seed >>> 0
@@ -494,3 +495,204 @@ test('grid textures are kept for fields on the same grid', async () => {
   expect(gl.getError()).toBe(gl.NO_ERROR)
   textures.destruct()
 })
+
+/** Two quads far apart; the cell at (x, x) between them belongs to neither. */
+function gridWithIsolatedCell(x: number): CurvilinearGrid {
+  const lon = [0, 0.1, NaN, x, NaN, 0.9, 1, 0, 0.1, NaN, NaN, NaN, 0.9, 1]
+  const lat = [0, 0, NaN, x, NaN, 0, 0, 1, 1, NaN, NaN, NaN, 1, 1]
+  return new CurvilinearGrid(7, 2, lon, lat)
+}
+
+test('a cell outside every quad does not hide the field below it', async () => {
+  const x = 0.502
+  const inner = new CurvilinearVelocityField(
+    gridWithIsolatedCell(x),
+    new Float32Array(14).fill(70),
+    new Float32Array(14)
+  )
+  const outer = RegularVelocityChunk.fromComponents(
+    { crs: 'EPSG:4326', nx: 4, ny: 4, x0: -1, y0: -1, dx: 1, dy: 1 },
+    new Float32Array(16).fill(2),
+    new Float32Array(16)
+  )
+  const positions: [number, number][] = [
+    [x, x],
+    [0.05, 0.5],
+    [0.95, 0.5]
+  ]
+  expect(positions.map(([lon, lat]) => inner.sample(lon, lat))).toEqual([
+    null, [70, 0], [70, 0]
+  ])
+  for (const isCoarse of [false, true]) {
+    expect(await sampleOnGpu(inner, positions, isCoarse)).toEqual([
+      null, [70, 0], [70, 0]
+    ])
+    const nested = new NestedVelocityField([inner, outer])
+    expect(await sampleOnGpu(nested, positions, isCoarse)).toEqual([
+      [2, 0], [70, 0], [70, 0]
+    ])
+  }
+})
+
+test('coarse sampling keeps quads much narrower than a lookup texel', async () => {
+  // The middle strip is about 1e-3 texels wide and covers no texel centre.
+  const west = 0.502
+  const width = 1e-5
+  const lon = [0, 0.1, NaN, west, west + width, NaN, 0.9, 1]
+  const grid = new CurvilinearGrid(
+    8,
+    2,
+    [...lon, ...lon],
+    [0, 0, NaN, 0, 0, NaN, 0, 0, 1, 1, NaN, 1, 1, NaN, 1, 1],
+    { lookupSize: 128 }
+  )
+  const field = new CurvilinearVelocityField(
+    grid,
+    new Float32Array(16).fill(70),
+    new Float32Array(16)
+  )
+  const positions = Array.from({ length: 99 }, (_, i): [number, number] => [
+    west + 0.5 * width,
+    (i + 1) / 100
+  ])
+  const samples = await sampleOnGpu(field, positions, true)
+  samples.forEach(sample => expect(sample).toEqual([70, 0]))
+})
+
+test.each([0, -256, 8, 256.5, NaN, Infinity])(
+  'rejects lookup size %s',
+  lookupSize => {
+    expect(() => buildGrid(3, 3, turnedPoint, lookupSize)).toThrow(
+      'lookup size must be an integer above 8'
+    )
+  }
+)
+
+test('the smallest lookup size still works', async () => {
+  const field = positionField(
+    buildGrid(3, 3, (column, row) => [column, row], 9)
+  )
+  const [sample] = await sampleOnGpu(field, [[1.25, 0.75]])
+  expect(sample![0]).toBeCloseTo(1.25, 3)
+  expect(sample![1]).toBeCloseTo(0.75, 3)
+})
+
+test('rejects a lookup size beyond the context before touching any state', async () => {
+  const gl = createWebGl2Context()
+  gl.getExtension('EXT_color_buffer_float')
+  const maxSize = gl.getParameter(gl.MAX_TEXTURE_SIZE) as number
+  const builder = await CurvilinearLookupBuilder.create(gl)
+  const textures = new VelocityFieldTextures(gl, builder)
+  textures.setField(positionField(buildGrid(3, 3, turnedPoint, 64)))
+  textures.prepare()
+  const previous = textures.firstTexture
+
+  const resources = trackResources(gl)
+  const calls = [
+    vi.spyOn(gl, 'viewport'),
+    vi.spyOn(gl, 'disable'),
+    vi.spyOn(gl, 'colorMask'),
+    vi.spyOn(gl, 'bindTexture'),
+    vi.spyOn(gl, 'deleteTexture')
+  ]
+  const grid = buildGrid(3, 3, turnedPoint, maxSize + 1)
+  const message = `maximum texture size of ${maxSize}`
+  expect(() => builder.build(grid)).toThrow(message)
+  expect(() => textures.setField(positionField(grid))).toThrow(message)
+  expect(resources.textures).toHaveLength(0)
+  expect(resources.framebuffers).toHaveLength(0)
+  calls.forEach(call => expect(call).not.toHaveBeenCalled())
+  expect(textures.firstTexture).toBe(previous)
+  expect(gl.isTexture(previous)).toBe(true)
+  textures.destruct()
+})
+
+test('a failed upload leaves the previous field and no new textures', async () => {
+  const gl = createWebGl2Context()
+  gl.getExtension('EXT_color_buffer_float')
+  const builder = await CurvilinearLookupBuilder.create(gl)
+  const build = vi.spyOn(builder, 'build')
+  const textures = new VelocityFieldTextures(gl, builder)
+  const nested = () =>
+    new NestedVelocityField([
+      positionField(buildGrid(4, 4, turnedPoint, 64)),
+      positionField(buildGrid(5, 5, turnedPoint, 64))
+    ])
+  const slotTextures = () =>
+    (textures as unknown as { slots: { values: WebGLTexture }[] }).slots.map(
+      slot => slot.values
+    )
+  textures.setField(nested())
+  textures.prepare()
+  const previous = slotTextures()
+
+  const resources = trackResources(gl)
+  const upload = gl.texSubImage2D.bind(gl) as (...args: unknown[]) => void
+  let numUploads = 0
+  const spy = vi.spyOn(gl, 'texSubImage2D').mockImplementation(((
+    ...args: unknown[]
+  ) => {
+    if (++numUploads === 2) throw new Error('Upload failed.')
+    upload(...args)
+  }) as typeof gl.texSubImage2D)
+  expect(() => textures.setField(nested())).toThrow('Upload failed.')
+  spy.mockRestore()
+
+  expect(resources.textures).toHaveLength(2)
+  resources.expectDeleted()
+  expect(slotTextures()).toEqual(previous)
+  previous.forEach(texture => expect(gl.isTexture(texture)).toBe(true))
+  // The previous grids are still there: nothing to build again.
+  textures.prepare()
+  expect(build).toHaveBeenCalledTimes(2)
+
+  textures.setField(nested())
+  textures.prepare()
+  expect(build).toHaveBeenCalledTimes(4)
+  previous.forEach(texture => expect(gl.isTexture(texture)).toBe(false))
+  expect(gl.getError()).toBe(gl.NO_ERROR)
+  textures.destruct()
+  resources.expectDeleted()
+})
+
+test.each([1, 2, 3, 4])(
+  'releases both lookup programs if shader %s does not compile',
+  async failing => {
+    const gl = createWebGl2Context()
+    const resources = trackResources(gl)
+    const shaderSource = gl.shaderSource.bind(gl)
+    let numSources = 0
+    vi.spyOn(gl, 'shaderSource').mockImplementation((shader, source) =>
+      shaderSource(shader, ++numSources === failing ? 'broken' : source)
+    )
+    await expect(CurvilinearLookupBuilder.create(gl)).rejects.toThrow(
+      'Failed to compile'
+    )
+    expect(resources.programs).toHaveLength(2)
+    expect(resources.shaders).toHaveLength(4)
+    resources.expectDeleted()
+  }
+)
+
+test.each([
+  ['createShader', 2],
+  ['createShader', 3],
+  ['createShader', 4],
+  ['createProgram', 1],
+  ['createProgram', 2]
+] as const)(
+  'releases the lookup programs if %s call %s fails',
+  async (method, failing) => {
+    const gl = createWebGl2Context()
+    const resources = trackResources(gl)
+    const create = gl[method].bind(gl) as (type?: number) => WebGLShader | null
+    let numCalls = 0
+    vi.spyOn(gl, method).mockImplementation(((type?: number) =>
+      ++numCalls === failing ? null : create(type)) as never)
+    await expect(CurvilinearLookupBuilder.create(gl)).rejects.toThrow(
+      'Failed to create'
+    )
+    expect(numCalls).toBe(failing)
+    resources.expectDeleted()
+  }
+)
