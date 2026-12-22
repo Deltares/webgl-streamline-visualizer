@@ -230,13 +230,14 @@ export class GeographicStreamlineVisualiser {
     const rejected = results.find(
       (result): result is PromiseRejectedResult => result.status === 'rejected'
     )
-    if (rejected) {
+    if (rejected || this.isDestroyed) {
       density?.destruct()
       programFade.destruct()
       compositeCachedProgram.destruct()
       spawnPyramid.destruct()
       perimeterTree.destruct()
-      throw rejected.reason
+      if (this.isDestroyed) return
+      throw rejected?.reason
     }
     this.density = density
     this.spawnPyramid = spawnPyramid

@@ -172,11 +172,17 @@ export class GeographicStreamlineLayer implements CustomLayerInterface {
     this.initialisation = visualiser.initialise(colormap).then(() => {
       // The layer may have been removed in the meantime.
       if (this._visualiser !== visualiser) return
-      if (this.field) {
-        this.checkTextureContext(this.field)
-        visualiser.setVelocityField(this.field, true)
-      }
+      // Start first, so that an unusable field does not block a later one.
       visualiser.start()
+      const field = this.field
+      if (!field) return
+      try {
+        this.checkTextureContext(field)
+        visualiser.setVelocityField(field, true)
+      } catch (error) {
+        this.field = null
+        throw error
+      }
       this.requestFrame()
     })
     this.initialisation.catch(error =>
@@ -190,8 +196,12 @@ export class GeographicStreamlineLayer implements CustomLayerInterface {
     this.repaintDue = -Infinity
     this._visualiser?.destruct()
     this._visualiser = null
-    this.overlay?.destruct()
-    this.overlay = null
+    if (this.overlay) {
+      this.overlay.destruct()
+      this.overlay = null
+      // A texture is lost together with the overlay's context.
+      if (this.field && 'texture' in this.field) this.field = null
+    }
     this.gl = null
     this.camera = null
     this.map?.off('resize', this.cacheCanvasSize)
@@ -281,8 +291,9 @@ export class GeographicStreamlineLayer implements CustomLayerInterface {
 
   /** Makes sure that a frame is drawn soon. */
   private readonly requestFrame = (): void => {
-    // A visible overlay animates by itself, without redrawing the map.
-    if (!this.overlay?.isAnimating) this.map?.triggerRepaint()
+    // A visible overlay draws by itself, without redrawing the map.
+    if (this.overlay?.isAnimating) this.overlay.requestDraw()
+    else this.map?.triggerRepaint()
   }
 
   /** Keeps animating, at the maximum frame rate if there is one. */

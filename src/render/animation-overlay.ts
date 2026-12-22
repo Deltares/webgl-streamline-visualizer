@@ -9,6 +9,7 @@ export class AnimationOverlay {
   private drawWithMap = false
   private skipNextTick = false
   private lastDraw?: number
+  private readonly style: Map['style']
 
   constructor(
     private readonly map: Map,
@@ -22,6 +23,7 @@ export class AnimationOverlay {
     })
     if (!gl) throw new Error('WebGL2 is required for the overlay.')
     this.gl = gl
+    this.style = map.style
     this.canvas.style.cssText =
       'position:absolute;inset:0;width:100%;height:100%;pointer-events:none'
     this.canvas.hidden = true
@@ -58,10 +60,28 @@ export class AnimationOverlay {
     this.drawWithMap = drawWithMap
   }
 
+  /** Draws in the next frame, regardless of the frame-rate limit. */
+  requestDraw(): void {
+    this.lastDraw = undefined
+  }
+
   // MapLibre does not call onRemove() of its custom layers in map.remove().
   private readonly onMapRemove = () => this.destruct()
 
+  /**
+   * Whether the style that the layer was added to is gone. MapLibre replaces or
+   * deletes a style without calling onRemove() of its custom layers, and does
+   * not necessarily draw another frame.
+   */
+  private get isOrphaned(): boolean {
+    return this.map.style !== this.style
+  }
+
   private readonly syncVisibility = () => {
+    if (this.isOrphaned) {
+      this.destruct()
+      return
+    }
     if (!this.visibleThisFrame) {
       this.hide()
       return
@@ -81,6 +101,10 @@ export class AnimationOverlay {
   }
 
   private readonly tick = (now: number) => {
+    if (this.isOrphaned) {
+      this.destruct()
+      return
+    }
     const interval = this.maxFps ? 1000 / this.maxFps : 0
     if (this.skipNextTick) {
       this.skipNextTick = false

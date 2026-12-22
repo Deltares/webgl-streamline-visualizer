@@ -167,6 +167,25 @@ test('overlay follows map visibility and movement without repainting the map', a
   expect(cancel).toHaveBeenCalledTimes(2)
 })
 
+test('overlay stops when MapLibre drops its style without removing the layer', async () => {
+  const { layer, map } = setup(true)
+  const canvas = map.getCanvas().nextElementSibling as HTMLCanvasElement
+  metadata()
+  await layer.initialise()
+  const draw = vi
+    .spyOn(layer.visualiser!, 'renderFrame')
+    .mockImplementation(() => {})
+  const state = layer as unknown as { boundingBoxWMS: number[] }
+  state.boundingBoxWMS = [0, 0, 100, 100]
+  layer.render()
+  map.fire('render')
+  await vi.waitFor(() => expect(draw).toHaveBeenCalled())
+  Object.assign(map, { style: {} })
+  await vi.waitFor(() => expect(canvas.parentNode).toBeNull())
+  expect(map.listens('render')).toBe(false)
+  layer.onRemove()
+})
+
 test('overlay requires a positive finite frame rate', () => {
   expect(() => setup(true, 0)).toThrow(RangeError)
   expect(() => setup(true, Infinity)).toThrow(RangeError)

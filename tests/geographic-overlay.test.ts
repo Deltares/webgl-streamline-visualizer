@@ -19,6 +19,7 @@ import {
   waitForOverlay
 } from './utils/map'
 import { createSpriteUrl } from './utils/particles'
+import { trackResources } from './utils/resources'
 
 // Shaders compile slowly without a GPU.
 vi.setConfig({ testTimeout: 60_000 })
@@ -221,10 +222,11 @@ test('the overlay stops with its map, and survives a replaced style', async () =
   await waitForOverlay(map)
 
   // MapLibre calls onRemove() in neither of these cases.
+  const replaced = overlayCanvas(map)
   map.setStyle({ version: 8, sources: {}, layers: [] }, { diff: false })
   await map.once('style.load')
   map.redraw()
-  expect(overlayCanvas(map).hidden).toBe(true)
+  expect(replaced.isConnected).toBe(false)
   map.addLayer(layer)
   await layer.waitForInitialisation()
   const canvases = map.getCanvasContainer().querySelectorAll('canvas')
@@ -237,6 +239,128 @@ test('the overlay stops with its map, and survives a replaced style', async () =
   await wait(100)
   expect(frames).not.toHaveBeenCalled()
   layer.onRemove()
+})
+
+test('the overlay stops when its style is gone and the map draws no more frames', async () => {
+  stubDrawing()
+  // A style that never finishes loading.
+  const fetch = globalThis.fetch
+  vi.spyOn(globalThis, 'fetch').mockImplementation((input, init) =>
+    (input instanceof Request ? input.url : String(input)).includes('pending')
+      ? new Promise(() => {})
+      : fetch(input, init)
+  )
+  for (const style of [null, 'https://example.test/pending.json']) {
+    const map = await createMap()
+    const layer = createLayer('wind', { overlay: true })
+    map.addLayer(layer)
+    await layer.waitForInitialisation()
+    await waitForOverlay(map)
+    await settle(map)
+
+    const canvas = overlayCanvas(map)
+    const onRender = vi.fn()
+    map.on('render', onRender)
+    map.setStyle(style, { diff: false })
+    await vi.waitFor(
+      () => expect(canvas.isConnected, String(style)).toBe(false),
+      { timeout: 2000 }
+    )
+    expect(onRender).not.toHaveBeenCalled()
+    const frames = spyOnFrames(layer)
+    await wait(100)
+    expect(frames).not.toHaveBeenCalled()
+    layer.onRemove()
+  }
+})
+
+test('an overlay layer with a caller-owned texture can be added again', async () => {
+  stubDrawing()
+  vi.spyOn(console, 'error').mockImplementation(() => {})
+  const map = await createMap()
+  const layer = createLayer('wind', { overlay: true })
+  const chunk = createField()
+  const createTextureField = () => ({
+    grid: chunk.grid,
+    texture: chunk.createTexture(layer.context!),
+    maxVelocity: 20
+  })
+  const isRendering = () =>
+    (layer.visualiser as unknown as { isRendering: boolean }).isRendering
+
+  map.addLayer(layer)
+  await layer.waitForInitialisation()
+  const outdated = createTextureField()
+  layer.setVelocityField(outdated)
+  await waitForOverlay(map)
+
+  // The texture was lost with the context of the overlay.
+  map.removeLayer('wind')
+  map.addLayer(layer)
+  await layer.waitForInitialisation()
+  expect(layer.visualiser!.velocityField).toBeNull()
+  expect(isRendering()).toBe(true)
+  layer.setVelocityField(createTextureField())
+  await waitForOverlay(map)
+
+  // An unusable field is reported, but does not block a valid one later.
+  map.removeLayer('wind')
+  layer.setVelocityField(outdated)
+  map.addLayer(layer)
+  await expect(layer.waitForInitialisation()).rejects.toThrow('layer.context')
+  expect(isRendering()).toBe(true)
+  const valid = createTextureField()
+  layer.setVelocityField(valid)
+  expect(layer.visualiser!.velocityField).toBe(valid)
+  await waitForOverlay(map)
+})
+
+test('the overlay draws as soon as its shaders are ready, despite a low frame-rate limit', async () => {
+  // Skip the GPU work, but not the check that the programs are ready.
+  const prototype =
+    GeographicStreamlineVisualiser.prototype as unknown as Record<
+      'updateSpawnData' | 'renderTrails' | 'renderComposite',
+      () => void
+    >
+  vi.spyOn(prototype, 'updateSpawnData').mockImplementation(() => {})
+  vi.spyOn(prototype, 'renderComposite').mockImplementation(() => {})
+  const drawn = vi.spyOn(prototype, 'renderTrails').mockImplementation(() => {})
+  const map = await createMap()
+  const layer = createLayer('wind', { overlay: true, overlayMaxFps: 0.01 })
+  map.addLayer(layer)
+  await waitForDrawing(map, layer)
+  await vi.waitFor(() => expect(drawn).toHaveBeenCalledOnce(), { timeout: 3000 })
+
+  // The same goes for a new field, which does not redraw the map either.
+  await settle(map)
+  const onRender = vi.fn()
+  map.on('render', onRender)
+  layer.setVelocityField(createField())
+  await vi.waitFor(() => expect(drawn).toHaveBeenCalledTimes(2), { timeout: 3000 })
+  await wait(100)
+  expect(drawn).toHaveBeenCalledTimes(2)
+  expect(onRender).not.toHaveBeenCalled()
+})
+
+test('destroying the visualiser while its shaders link releases all resources', async () => {
+  const gl = new OffscreenCanvas(SIZE, SIZE).getContext('webgl2')!
+  const resources = trackResources(gl)
+  const visualiser = new GeographicStreamlineVisualiser(gl, SIZE, SIZE, 16, {
+    style: StreamlineStyle.LightParticlesOnMagnitude,
+    particleSize: 2,
+    speedFactor: 0.1,
+    fadeAmountPerSecond: 3,
+    maxDisplacement: 1,
+    maxAge: 2,
+    adaptiveDensity: true
+  })
+  const initialisation = visualiser.initialise(colormap)
+  visualiser.destruct()
+  await initialisation
+  expect(resources.programs.length).toBeGreaterThan(0)
+  expect(visualiser.isInitialised).toBe(false)
+  resources.expectDeleted()
+  expect(gl.getError()).toBe(gl.NO_ERROR)
 })
 
 test('removing the layer before it is initialised leaves nothing behind', async () => {

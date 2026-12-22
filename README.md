@@ -156,7 +156,8 @@ ages are redistributed if a frame takes more than a tenth of `maxAge`.
 The overlay has its own WebGL context, and textures cannot be shared between
 contexts. The texture of a `VelocityTextureField` must therefore be created in
 `layer.context`, which is available once the layer is on the map and changes
-when the layer is added again. Velocity fields that are uploaded by the library,
+when the layer is added again. Set a field with a new texture then, as the old
+one is lost with its context. Velocity fields that are uploaded by the library,
 such as `RegularVelocityChunk`, need no special care.
 
 ### Adaptive particle density
