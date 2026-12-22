@@ -94,6 +94,18 @@ test('planar setVelocityImage', async () => {
   visualiser.destruct()
 })
 
+test('planar setVelocityImage 1080p', async () => {
+  const { gl, visualiser } = await createVisualiser(10_000)
+  const images = [0, 1].map(phase => vortexImage(1920, 1080, phase))
+  report(
+    'planar setVelocityImage 1920x1080',
+    measure(gl, i =>
+      visualiser.setVelocityImage(images[i % images.length]!, false)
+    )
+  )
+  visualiser.destruct()
+})
+
 test('planar updateOptions', async () => {
   const { gl, visualiser } = await createVisualiser(100_000)
   const update = (i: number) =>

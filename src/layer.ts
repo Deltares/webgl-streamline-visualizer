@@ -50,7 +50,13 @@ export interface WMSStreamlineLayerOptions {
    * clamping.
    */
   maxDt?: number
-  trailResolutionScale?: number
+  /**
+   * Trail texture size relative to the drawing buffer: a number in (0, 1], 1 by
+   * default, or `'auto'`. Lower values render faster but give softer trails.
+   * `'auto'` is `min(1, 1 / devicePixelRatio)`, raised where needed to keep
+   * particles at least two trail texels wide. A new texture size clears the trails.
+   */
+  trailResolutionScale?: number | 'auto'
   growthRate?: number
   speedExponent?: number
   particleColor?: string

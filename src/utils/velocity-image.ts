@@ -169,7 +169,12 @@ export class VelocityImage {
     return maxVelocity(this)
   }
 
-  /** Prepare a binary coverage mask for hardware-filtered planar sampling. */
+  /**
+   * Prepare a binary coverage mask for hardware-filtered planar sampling.
+   *
+   * This scans all pixels on the calling thread. `StreamlineVisualiser` gets
+   * the same result from a GPU pass, see `VelocityMask`.
+   */
   toPlanarTexture(gl: WebGL2RenderingContext, previous?: WebGLTexture | null): WebGLTexture {
     const channels = this.numChannels
     // Canonical RGBA inputs can be uploaded directly. Copy only if the

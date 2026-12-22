@@ -1,8 +1,9 @@
 import { blendCanvas, blendTransparentCanvas } from './render/canvas-blend'
-import { trailSize, validateMaxDisplacement, validateTrailScale } from './render/fade'
+import { resizeTrailTexture, trailSize, validateMaxDisplacement, validateTrailScale } from './render/fade'
 import { clampFrameDt } from './utils/frame-time'
 import { DensityGrid } from './render/density'
 import { PerimeterTree } from './render/perimeter-tree'
+import { VelocityMask } from './render/velocity-mask'
 import fullscreenVertexShaderSource from './shaders/geo_fullscreen.vert.glsl'
 import planarPerimeterFragmentShaderSource from './shaders/planar_perimeter.frag.glsl'
 import particleVertexShaderSource from './shaders/particle.vert.glsl'
@@ -14,10 +15,10 @@ import placeholderFragmentShaderSource from './shaders/placeholder.frag.glsl'
 import renderFragmentShaderSource from './shaders/render.frag.glsl'
 import fadeFragmentShaderSource from './shaders/fade.frag.glsl'
 import finalFragmentShaderSource from './shaders/final.frag.glsl'
+import velocityMaskFragmentShaderSource from './shaders/velocity_mask.frag.glsl'
 
 import { ShaderProgram, bindTexture } from './utils/shader-program'
 import { SpeedCurve } from './utils/speedcurve'
-import { createTexture } from './utils/textures'
 import {
   StreamlineStyle,
   FadeRenderer,
@@ -63,8 +64,13 @@ export interface StreamlineVisualiserOptions {
   particleSize: number
   speedFactor: number
   fadeAmountPerSecond: number
-  /** Trail texture scale in (0, 1], default 1. Changing it clears existing trails. */
-  trailResolutionScale?: number
+  /**
+   * Trail texture size relative to the drawing buffer: a number in (0, 1], 1 by
+   * default, or `'auto'`. Lower values render faster but give softer trails.
+   * `'auto'` is `min(1, 1 / devicePixelRatio)`, raised where needed to keep
+   * particles at least two trail texels wide. A new texture size clears the trails.
+   */
+  trailResolutionScale?: number | 'auto'
   /**
    * Accuracy of the trails, in CSS pixels; 1 is a good value. Smaller values
    * follow curved flow more closely, larger values render faster.
@@ -125,7 +131,7 @@ export class StreamlineVisualiser {
   private trail = { width: 1, height: 1 }
   private trailTexture: WebGLTexture | null
   private velocityImage: PlanarVelocityEncoding | null
-  private ownsVelocityTexture = false
+  private velocityMask: VelocityMask | null = null
   private velocityTexture: WebGLTexture | null
   private colorMap: Colormap | null
   private dtMin: number
@@ -242,7 +248,8 @@ export class StreamlineVisualiser {
       programUpdateParticles,
       programRenderParticles,
       programFade,
-      programRenderFinal
+      programRenderFinal,
+      programVelocityMask
     ] = programs
 
     // Store the particle renderer program for when we want to create a sprite
@@ -260,6 +267,7 @@ export class StreamlineVisualiser {
     this.speedCurve = speedCurve
 
     // Create and the renderers for the different stages of the visualisation.
+    this.velocityMask = new VelocityMask(programVelocityMask)
     this.fadeRenderer = new FadeRenderer(programFade)
     this.particlePropagator = new ParticlePropagator(
       programUpdateParticles,
@@ -304,7 +312,7 @@ export class StreamlineVisualiser {
 
     // Create a texture to render the particle trails into, and attach it to the
     // fade renderer's frame buffer.
-    this.resetTrailTexture()
+    this.updateTrailTexture()
   }
 
   start(): void {
@@ -340,7 +348,7 @@ export class StreamlineVisualiser {
     if (this.particleRenderer) this.particleRenderer.destruct(true)
     if (this.finalRenderer) this.finalRenderer.destruct()
     this.gl.deleteTexture(this.trailTexture)
-    if (this.ownsVelocityTexture) this.gl.deleteTexture(this.velocityTexture)
+    this.velocityMask?.destruct()
   }
 
   setScaling(scaling: BoundingBoxScaling): void {
@@ -353,6 +361,7 @@ export class StreamlineVisualiser {
     }
     if (this.width === width && this.height === height) {
       // Browser zoom can change only the device pixel ratio.
+      this.updateTrailTexture()
       if (this.velocityImage) this.dtMin = this.computeMinimumTimeStep()
       return
     }
@@ -360,7 +369,7 @@ export class StreamlineVisualiser {
     this.width = width
     this.height = height
 
-    this.resetTrailTexture()
+    this.updateTrailTexture()
 
     this.particlePropagator.setDimensions(width, height)
     this.particleRenderer.setDimensions(width, height)
@@ -453,9 +462,7 @@ export class StreamlineVisualiser {
     validateTrailScale(options.trailResolutionScale)
     validateMaxDisplacement(options.maxDisplacement)
     this._options = { ...previous, ...options }
-    if (this.trailTexture && (previous.trailResolutionScale ?? 1) !== (this._options.trailResolutionScale ?? 1)) {
-      this.resetTrailTexture()
-    }
+    this.updateTrailTexture()
     const wasDensityActive = !!(
       previous.adaptiveDensity || previous.densityHeatmap
     )
@@ -700,7 +707,7 @@ export class StreamlineVisualiser {
   }
 
   private async compileShaderPrograms(): Promise<
-    [ShaderProgram, ShaderProgram, ShaderProgram, ShaderProgram]
+    [ShaderProgram, ShaderProgram, ShaderProgram, ShaderProgram, ShaderProgram]
   > {
     // Create vertex shaders.
     const particleVertexShader = new VertexShader(
@@ -754,9 +761,15 @@ export class StreamlineVisualiser {
       finalVertexShader,
       finalFragmentShader
     )
+    const programVelocityMask = new ShaderProgram(
+      this.gl,
+      new VertexShader(this.gl, fullscreenVertexShaderSource),
+      new FragmentShader(this.gl, velocityMaskFragmentShaderSource)
+    )
 
     // Wait until all shader programs have been linked.
     const programs: [
+      ShaderProgram,
       ShaderProgram,
       ShaderProgram,
       ShaderProgram,
@@ -765,7 +778,8 @@ export class StreamlineVisualiser {
       programUpdateParticles,
       programRenderParticles,
       programFade,
-      programRenderFinal
+      programRenderFinal,
+      programVelocityMask
     ]
     try {
       await Promise.all(programs.map(program => program.link()))
@@ -818,36 +832,29 @@ export class StreamlineVisualiser {
     this.fadeRenderer?.clear()
   }
 
-  private resetTrailTexture(): void {
-    // Replace the particle trail texture with a new one of the current size.
-    // Only allocate its storage; attaching it to the fade renderer's frame
-    // buffer clears it, which avoids uploading a screen-sized array of zeros.
-    this.trail = trailSize(this.width, this.height, this._options.trailResolutionScale)
-    this.gl.deleteTexture(this.trailTexture)
-    this.trailTexture = createTexture(
-      this.gl,
-      this.gl.LINEAR,
-      null,
-      this.trail.width,
-      this.trail.height
-    )
-    this.fadeRenderer?.setTrailTexture(this.trailTexture)
+  private updateTrailTexture(): void {
+    const trail = trailSize(this.width, this.height, this._options)
+    const texture = resizeTrailTexture(this.gl, this.trailTexture, this.trail, trail)
+    if (texture === this.trailTexture) return
+    this.trail = trail
+    this.trailTexture = texture
+    this.fadeRenderer?.setTrailTexture(texture)
   }
 
   private updateVelocityImage(
     source: VelocityImage | { texture: WebGLTexture; encoding: PlanarVelocityEncoding },
     doResetParticles: boolean
   ): void {
-    if (!this.particlePropagator || !this.finalRenderer) {
+    // A late response must not touch a context that may still be in use.
+    if (this.isDestroyed) return
+    if (!this.particlePropagator || !this.finalRenderer || !this.velocityMask) {
       throw new Error('Cannot set velocity image for uninitialised visualiser.')
     }
-    const previous = this.ownsVelocityTexture ? this.velocityTexture : null
     const external = 'texture' in source
     const velocityImage = external ? source.encoding : source
-    const texture = external ? source.texture : source.toPlanarTexture(this.gl, previous)
+    const texture = external ? source.texture : this.velocityMask.update(source)
     if (doResetParticles) this.resetParticles()
-    this.ownsVelocityTexture = !external
-    if (previous && previous !== texture) this.gl.deleteTexture(previous)
+    if (external) this.velocityMask.release()
     this.velocityTexture = texture
     this.velocityImage = velocityImage
     this.density?.reset()

@@ -1245,6 +1245,81 @@ test('a new device pixel ratio changes the time step without a resize', async ()
   }
 })
 
+test("trailResolutionScale 'auto' follows the device pixel ratio and particle size", async () => {
+  const gl = createWebGl2Context()
+  try {
+    vi.stubGlobal('devicePixelRatio', 1)
+    const { visualiser, internals } = await createVisualiser(gl, {
+      options: { particleSize: 4, trailResolutionScale: 'auto' }
+    })
+    expect(internals.trail).toEqual({ width: 16, height: 16 })
+
+    vi.stubGlobal('devicePixelRatio', 2)
+    visualiser.setDimensions(16, 16)
+    expect(internals.trail).toEqual({ width: 8, height: 8 })
+
+    // The same texture size keeps the trails.
+    const texture = internals.trailTexture
+    fillTrailTexture(gl, internals, [1, 1, 1, 1])
+    const before = readTexture(gl, texture, 8, 8)
+    expect(before.some(value => value > 0)).toBe(true)
+    visualiser.setDimensions(16, 16)
+    await visualiser.updateOptions({ particleSize: 8 })
+    await visualiser.updateOptions({ trailResolutionScale: 0.5 })
+    await visualiser.updateOptions({ trailResolutionScale: 'auto' })
+    expect(internals.trailTexture).toBe(texture)
+    expect(readTexture(gl, texture, 8, 8)).toEqual(before)
+
+    await visualiser.updateOptions({ particleSize: 2 })
+    expect(internals.trail).toEqual({ width: 16, height: 16 })
+    expect(gl.isTexture(texture)).toBe(false)
+    expect(gl.getError()).toBe(gl.NO_ERROR)
+  } finally {
+    vi.unstubAllGlobals()
+  }
+})
+
+test.each([
+  [2, 2],
+  [3, 2],
+  [4, 2],
+  [8, 4]
+])('draws %i px particles %i trail texels wide at DPR 2 and automatic scale', async (particleSize, texels) => {
+  const gl = createWebGl2Context()
+  try {
+    vi.stubGlobal('devicePixelRatio', 2)
+    const { visualiser, internals } = await createVisualiser(gl, {
+      width: 64,
+      height: 64,
+      numParticles: 1,
+      velocityImage: createConstantVelocityImage(4, 4, 1, 0),
+      options: {
+        particleSize,
+        trailResolutionScale: 'auto',
+        speedFactor: 1e-6,
+        growthRate: 1000,
+        maxAge: 100
+      }
+    })
+    internals.particlePropagator.buffers.initialise(
+      new Float32Array([0, 0, 1, 0]),
+      new Float32Array([1])
+    )
+    visualiser.start()
+    visualiser.renderFrame(1e-3)
+    const { width, height } = internals.trail
+    const pixels = readTexture(gl, internals.trailTexture, width, height)
+    const columns = new Set<number>()
+    for (let i = 0; i < width * height; i++) {
+      if (pixels[4 * i + 3]! > 0) columns.add(i % width)
+    }
+    expect(columns.size).toBe(texels)
+    expect(gl.getError()).toBe(gl.NO_ERROR)
+  } finally {
+    vi.unstubAllGlobals()
+  }
+})
+
 test('the time step follows the speed curve', async () => {
   const { visualiser, internals } = await createVisualiser(createWebGl2Context(), {
     velocityImage: createConstantVelocityImage(4, 4, 0.25, 0),
