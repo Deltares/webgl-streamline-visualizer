@@ -3671,6 +3671,7 @@ test('particles follow a curvilinear field nested in a regular one', async () =>
     createColormap()
   )
   visualiser.setVelocityField(field, true)
+  await visualiser.prepare(mercatorShaderData)
   visualiser.setView(worldView(1000))
   visualiser.start()
   // Draws the lookup texture, and exercises every pass.
@@ -3726,6 +3727,14 @@ test('particles follow a curvilinear field nested in a regular one', async () =>
     ]),
     false
   )
+  visualiser.renderFrame(0.01)
+  expect(gl.getError()).toBe(gl.NO_ERROR)
+  // Switching back reuses the already prepared regular-grid variant.
+  visualiser.setVelocityField(outer, true)
+  const regular = internals.programs.get(mercatorShaderData)
+  expect(regular).not.toBeNull()
+  expect(regular).not.toBe(programs)
+  expect(regular!.propagate.findUniformLocation('u_field_count')).toBeNull()
   visualiser.renderFrame(0.01)
   expect(gl.getError()).toBe(gl.NO_ERROR)
   visualiser.destruct()

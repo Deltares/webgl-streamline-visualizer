@@ -152,14 +152,20 @@ export class GeographicPrograms {
   static async create(
     gl: WebGL2RenderingContext,
     shaderData: ProjectionShaderData,
-    includeCount = false
+    includeCount = false,
+    multiGrid = false
   ): Promise<GeographicPrograms> {
     const vertex = (body: string) =>
       new VertexShader(gl, assembleVertexShader(shaderData, body))
 
+    // SwiftShader inlines the curvilinear walk at each advection and
+    // seeding call site, even when a uniform selects a regular grid.
+    const samplingVertex = (body: string) =>
+      vertex(multiGrid ? body : '#define REGULAR_GRID_ONLY\n' + body)
+
     const propagate = new ShaderProgram(
       gl,
-      vertex(particleVertexBody),
+      samplingVertex(particleVertexBody),
       new FragmentShader(gl, placeholderFragmentSource),
       ['v_new_particle_data', 'v_new_particle_age', 'v_new_particle_segment'],
       ATTRIBUTE_LOCATIONS.propagate
@@ -194,7 +200,7 @@ export class GeographicPrograms {
       : null
     const perimeter = new ShaderProgram(
       gl,
-      vertex(perimeterVertexBody),
+      samplingVertex(perimeterVertexBody),
       new FragmentShader(gl, perimeterFragmentSource)
     )
     const programs = [
@@ -328,12 +334,13 @@ export class GeographicProgramCache extends ProjectionProgramCache<GeographicPro
   constructor(
     gl: WebGL2RenderingContext,
     shouldIncludeCount: () => boolean = () => false,
-    onReady?: () => void
+    onReady?: () => void,
+    multiGrid = false
   ) {
     super(
       gl,
       (ctx, shaderData) =>
-        GeographicPrograms.create(ctx, shaderData, shouldIncludeCount()),
+        GeographicPrograms.create(ctx, shaderData, shouldIncludeCount(), multiGrid),
       onReady
     )
     this.shouldIncludeCount = shouldIncludeCount

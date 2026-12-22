@@ -113,7 +113,15 @@ export class GeographicStreamlineVisualiser {
 
   private readonly applyBlend: typeof blendCanvas
   private readonly onProgramsReady?: () => void
-  private readonly programs: GeographicProgramCache
+  private readonly regularPrograms: GeographicProgramCache
+  private readonly multiGridPrograms: GeographicProgramCache
+
+  private get programs(): GeographicProgramCache {
+    return this.field && isMultiGridField(this.field)
+      ? this.multiGridPrograms
+      : this.regularPrograms
+  }
+
   private fadeRenderer: FadeRenderer | null = null
   private compositeCachedProgram: ShaderProgram | null = null
   private fullscreenVertexArray: WebGLVertexArrayObject | null = null
@@ -183,7 +191,13 @@ export class GeographicStreamlineVisualiser {
     validateMaxDisplacement(options.maxDisplacement)
     this._options = { ...options }
     this.onProgramsReady = onProgramsReady
-    this.programs = new GeographicProgramCache(
+    this.multiGridPrograms = new GeographicProgramCache(
+      gl,
+      () => this.isDensityEnabled,
+      onProgramsReady,
+      true
+    )
+    this.regularPrograms = new GeographicProgramCache(
       gl,
       () => this.isDensityEnabled,
       onProgramsReady
@@ -275,7 +289,7 @@ export class GeographicStreamlineVisualiser {
     await this.sprites.update(this.gl, this._options, this.applySprite)
   }
 
-  /** Compiles the programs for a projection ahead of the first frame. */
+  /** Compiles a projection for the current field. Set nested or curvilinear fields before preparing. */
   async prepare(shaderData: ProjectionShaderData): Promise<void> {
     await this.programs.prepare(shaderData)
   }
@@ -303,7 +317,8 @@ export class GeographicStreamlineVisualiser {
     this.density?.destruct()
     this.density = null
     this.densityInit = null
-    this.programs.destruct()
+    this.regularPrograms.destruct()
+    this.multiGridPrograms.destruct()
     this.fadeRenderer?.destruct()
     this.fadeRenderer = null
     this.compositeCachedProgram?.destruct()
@@ -446,7 +461,7 @@ export class GeographicStreamlineVisualiser {
         ...regular,
         setUniforms(program, name) {
           regular.setUniforms(program, name)
-          program.gl.uniform1i(program.getUniformLocation('u_field_count'), 0)
+          program.gl.uniform1i(program.findUniformLocation('u_field_count'), 0)
         }
       }
     }
