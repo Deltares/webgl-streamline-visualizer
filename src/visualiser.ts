@@ -300,6 +300,7 @@ export class StreamlineVisualiser {
     // If we have a sprite URL, also create a sprite renderer to draw it over
     // the particle trail at the end of rendering every frame.
     await this.sprites.update(this.gl, this._options, this.applySprite)
+    if (this.isDestroyed) return
 
     // Create a texture to render the particle trails into, and attach it to the
     // fade renderer's frame buffer.

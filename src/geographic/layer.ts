@@ -7,6 +7,7 @@ import type {
 } from 'maplibre-gl'
 
 import type { Colormap } from '../utils/colormap'
+import { StyleWatch } from '../utils/style-watch'
 import type { StreamlineVisualiserOptions } from '../visualiser'
 import {
   resolveVelocityFieldMetadata,
@@ -107,6 +108,7 @@ export class GeographicStreamlineLayer implements CustomLayerInterface {
 
   private gl: WebGL2RenderingContext | null = null
   private overlay: AnimationOverlay | null = null
+  private styleWatch: StyleWatch | null = null
   // The camera of the latest map frame, for drawing overlay frames in between.
   private camera: CameraInput | null = null
   private repaintTimer: ReturnType<typeof setTimeout> | undefined
@@ -143,8 +145,9 @@ export class GeographicStreamlineLayer implements CustomLayerInterface {
 
   onAdd(map: Map, gl: WebGL2RenderingContext): void {
     // MapLibre does not call onRemove() when it replaces the whole style.
-    if (this.overlay) this.onRemove()
+    if (this.map) this.onRemove()
     this.map = map
+    this.styleWatch = new StyleWatch(map, () => this.onRemove())
     this.cacheCanvasSize()
     map.on('resize', this.cacheCanvasSize)
     const { numParticles, colormap, visualiserOptions } = this.options
@@ -154,7 +157,7 @@ export class GeographicStreamlineLayer implements CustomLayerInterface {
         () => {
           if (this.camera) this.drawFrame(this.camera)
         },
-        () => this.onRemove(),
+        this.styleWatch,
         this.options.overlayMaxFps ?? this.options.maxFps
       )
     }
@@ -193,6 +196,8 @@ export class GeographicStreamlineLayer implements CustomLayerInterface {
   }
 
   onRemove(): void {
+    this.styleWatch?.stop()
+    this.styleWatch = null
     clearTimeout(this.repaintTimer)
     this.repaintTimer = undefined
     this.repaintDue = -Infinity
