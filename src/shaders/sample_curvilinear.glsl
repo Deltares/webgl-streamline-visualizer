@@ -56,6 +56,15 @@ vec2 curvilinear_local_position(CurvilinearGrid grid, vec2 lonlat) {
     return local;
 }
 
+// Moves a position on the grid's bounds, or beyond them by a rounding error,
+// onto the grid. Returns false if it is further away than `tolerance` (degrees).
+bool curvilinear_snap(CurvilinearGrid grid, float tolerance, inout vec2 local) {
+    vec2 snapped = clamp(local, vec2(0.0), grid.extent);
+    bool is_near = all(lessThanEqual(abs(local - snapped), vec2(tolerance)));
+    local = snapped;
+    return is_near;
+}
+
 bool curvilinear_is_in_lookup(CurvilinearGrid grid, ivec2 texel) {
     return all(greaterThanEqual(texel, ivec2(0))) && all(lessThan(texel, grid.lookup_size));
 }
@@ -189,25 +198,24 @@ bool curvilinear_interpolate(sampler2D values, ivec2 quad, vec2 f, out vec2 velo
     return true;
 }
 
-// Samples the velocity at (longitude, latitude) in radians, inverting the
-// bilinear map exactly. For particles: a few lookups each.
+// Samples the velocity at a position from curvilinear_local_position, inverting
+// the bilinear map exactly. For particles: a few lookups each.
 bool sample_curvilinear(
     sampler2D values,
     sampler2D lookup,
     sampler2D corners,
     CurvilinearGrid grid,
-    vec2 lonlat,
+    vec2 local,
     out vec2 velocity
 ) {
     velocity = vec2(0.0);
     ivec2 quad;
     vec2 f;
-    vec2 local = curvilinear_local_position(grid, lonlat);
     if (!curvilinear_locate(lookup, corners, grid, local, quad, f)) return false;
     return curvilinear_interpolate(values, quad, f, velocity);
 }
 
-// Samples the velocity from the lookup texture alone, without the inversion.
+// As sample_curvilinear, from the lookup texture alone, without the inversion.
 // For fragments: this runs millions of times, and only colours the background.
 // (column, row) then interpolates linearly over each quad's two triangles, as
 // Tempo's field shader does.
@@ -215,11 +223,10 @@ bool sample_curvilinear_coarse(
     sampler2D values,
     sampler2D lookup,
     CurvilinearGrid grid,
-    vec2 lonlat,
+    vec2 local,
     out vec2 velocity
 ) {
     velocity = vec2(0.0);
-    vec2 local = curvilinear_local_position(grid, lonlat);
     vec2 raster = (local - grid.lookup_origin) * grid.lookup_scale;
     ivec2 texel = ivec2(floor(raster));
     if (!curvilinear_is_in_lookup(grid, texel)) return false;

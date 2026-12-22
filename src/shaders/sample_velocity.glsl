@@ -97,17 +97,10 @@ bool has_velocity(highp sampler2D values, VelocityGrid grid, vec2 lonlat) {
     return fetch_velocity(values, grid, ivec2(floor(position + 0.5)), nearest_velocity);
 }
 
-// Samples the velocity at (longitude, latitude) in radians.
-//
-// A position is missing if its nearest cell is missing or outside the grid.
-// Otherwise the velocity is interpolated bilinearly over the four surrounding
-// cells, leaving out missing ones and renormalising the weights. The nearest
-// cell always has a weight of at least 1/4, so the weights never sum to zero.
-bool sample_velocity(highp sampler2D values, VelocityGrid grid, vec2 lonlat, out vec2 velocity) {
+// Interpolates at a fractional (column, row), given its nearest cell: one of
+// the four around it.
+bool interpolate_velocity(highp sampler2D values, VelocityGrid grid, vec2 position, ivec2 nearest, out vec2 velocity) {
     velocity = vec2(0.0);
-    vec2 position = velocity_grid_position(grid, lonlat);
-
-    ivec2 nearest = ivec2(floor(position + 0.5));
     vec2 nearest_velocity;
     if (!fetch_velocity(values, grid, nearest, nearest_velocity)) {
         return false;
@@ -147,4 +140,15 @@ bool sample_velocity(highp sampler2D values, VelocityGrid grid, vec2 lonlat, out
 
     velocity = sum / weight_sum;
     return true;
+}
+
+// Samples the velocity at (longitude, latitude) in radians.
+//
+// A position is missing if its nearest cell is missing or outside the grid.
+// Otherwise the velocity is interpolated bilinearly over the four surrounding
+// cells, leaving out missing ones and renormalising the weights. The nearest
+// cell always has a weight of at least 1/4, so the weights never sum to zero.
+bool sample_velocity(highp sampler2D values, VelocityGrid grid, vec2 lonlat, out vec2 velocity) {
+    vec2 position = velocity_grid_position(grid, lonlat);
+    return interpolate_velocity(values, grid, position, ivec2(floor(position + 0.5)), velocity);
 }

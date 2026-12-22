@@ -23,10 +23,11 @@ vec2 box_uv(VelocityGrid grid, vec2 p) {
     return uv;
 }
 
+// Returns the velocity at a point on the edge of the box, or zero if missing.
 vec2 box_velocity(highp sampler2D values, VelocityGrid grid, vec2 uv) {
 #ifdef MULTI_GRID_FIELD
     vec2 velocity;
-    if (!sample_streamline(box_lonlat(grid, uv), velocity)) return vec2(0.0);
+    if (!sample_streamline_on_edge(box_lonlat(grid, uv), velocity)) return vec2(0.0);
     return velocity;
 #else
     if (grid.spacing.y < 0.0) uv.y = 1.0-uv.y;

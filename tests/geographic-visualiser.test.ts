@@ -3798,3 +3798,162 @@ test('switches between regular and nested fields, each with their own shaders', 
   expect(sources.length).toBe(numCompiled)
   visualiser.destruct()
 })
+
+test.each(['regular', 'EPSG:3857', 'regular fallback', 'curvilinear'] as const)(
+  'multi-grid domain edges have flow on all four sides: %s',
+  async kind => {
+    const gl = createContext()
+    const n = 128
+    const v = await createVisualiser(
+      gl,
+      n,
+      createOptions({ inflowSeeding: true, boundaryOverlay: true, maxAge: 5 }),
+      createColormap()
+    )
+    // Longitudes -100..0, latitudes -45..45 (or their metres). No edge is exact
+    // in float32 Web Mercator, and some round outwards.
+    const isMercator = kind === 'EPSG:3857'
+    const lonLatGrid: RegularGrid = {
+      crs: 'EPSG:4326', nx: 10, ny: 10, x0: -95, y0: 40.5, dx: 10, dy: -9
+    }
+    const mercatorGrid: RegularGrid = {
+      crs: 'EPSG:3857',
+      nx: 10,
+      ny: 10,
+      x0: -9_500_003.7,
+      y0: -4_300_001.3,
+      dx: 1_000_000,
+      dy: 1_000_000
+    }
+    // Column 0 or 9 and row 0 or 9 are the edge cells.
+    const createField = (
+      flow: [number, number],
+      isMissing: (column: number, row: number) => boolean = () => false
+    ) => {
+      const components = [0, 1].map(axis =>
+        Float32Array.from({ length: 100 }, (_, i) =>
+          isMissing(i % 10, Math.floor(i / 10)) ? NaN : flow[axis]!
+        )
+      ) as [Float32Array, Float32Array]
+      const regular = RegularVelocityChunk.fromComponents(
+        isMercator ? mercatorGrid : lonLatGrid,
+        ...components
+      )
+      if (kind === 'regular fallback') {
+        const small = new CurvilinearGrid(
+          2, 2, [-60, -50, -60, -50], [-5, -5, 5, 5]
+        )
+        return new NestedVelocityField([
+          new CurvilinearVelocityField(
+            small,
+            new Float32Array(4).fill(flow[0]),
+            new Float32Array(4).fill(flow[1])
+          ),
+          regular
+        ])
+      }
+      if (kind === 'curvilinear') {
+        const coordinate = (f: (column: number, row: number) => number) =>
+          Float32Array.from({ length: 100 }, (_, i) =>
+            f(i % 10, Math.floor(i / 10))
+          )
+        return new CurvilinearVelocityField(
+          new CurvilinearGrid(
+            10,
+            10,
+            coordinate(column => -100 + (column * 100) / 9),
+            coordinate((_, row) => 45 - row * 10)
+          ),
+          ...components
+        )
+      }
+      return new NestedVelocityField([regular])
+    }
+
+    const bounds = mercatorBoundsOf(createField([1, 0]))
+    const x = 0.5 * (bounds.west + bounds.east) * WIDTH
+    const y = (1 - 0.5 * (bounds.north + bounds.south)) * HEIGHT
+    // Just inside each edge; readPixels counts rows from the south.
+    const pixels = {
+      west: [bounds.west * WIDTH + 1, y],
+      east: [bounds.east * WIDTH - 1, y],
+      south: [x, (1 - bounds.south) * HEIGHT + 1],
+      north: [x, (1 - bounds.north) * HEIGHT - 1]
+    } as const
+    const toLon = (mx: number) => (mx - 0.5) * 2 * Math.PI
+    const toLat = (my: number) => Math.atan(Math.sinh(Math.PI * (1 - 2 * my)))
+    const edges = {
+      west: toLon(bounds.west),
+      east: toLon(bounds.east),
+      south: toLat(bounds.south),
+      north: toLat(bounds.north)
+    }
+    type Side = keyof typeof pixels
+    const colorAt = (side: Side) => {
+      const pixel = new Uint8Array(4)
+      gl.readPixels(
+        Math.floor(pixels[side][0]),
+        Math.floor(pixels[side][1]),
+        1, 1, gl.RGBA, gl.UNSIGNED_BYTE, pixel
+      )
+      return Array.from(pixel.slice(0, 3))
+    }
+    // Moves particles out over one side, and returns where they end up.
+    const exitOver = (side: Side, flow: [number, number]) => {
+      const isX = flow[0] !== 0
+      const other = isX ? toLat(1 - y / HEIGHT) : toLon(x / WIDTH)
+      const start = edges[side] - 1e-5 * Math.sign(flow[0] + flow[1])
+      writeParticles(
+        v,
+        createParticleData(n, () =>
+          isX
+            ? [start, other, Math.sign(flow[0]), 0]
+            : [other, start, 0, Math.sign(flow[1])]
+        ),
+        new Float32Array(n).fill(1)
+      )
+      propagate(v, 0.02, 1)
+      return { ...readParticles(gl, v, n), axis: isX ? 0 : 1 }
+    }
+
+    v.setVelocityField(createField([10, 0]), true)
+    await v.prepare(mercatorShaderData)
+    v.setView(worldView(5000))
+    v.start()
+    for (const [inlet, outlet, flow] of [
+      ['west', 'east', [10, 0]],
+      ['east', 'west', [-10, 0]],
+      ['south', 'north', [0, 10]],
+      ['north', 'south', [0, -10]]
+    ] as [Side, Side, [number, number]][]) {
+      v.setVelocityField(createField(flow), true)
+      v.renderFrame(1 / 60)
+      expect(colorAt(inlet), `inflow at ${inlet}`).toEqual([0, 224, 89])
+      expect(colorAt(outlet), `outflow at ${outlet}`).toEqual([255, 31, 31])
+
+      const { data, ages, axis } = exitOver(outlet, flow)
+      let numSeeded = 0
+      for (let i = 0; i < n; i++) {
+        const distance = Math.abs(data[4 * i + axis]! - edges[inlet])
+        if (distance < 0.01 && Math.abs(ages[i]! - 1.02) < 1e-4) numSeeded++
+      }
+      expect(numSeeded / n, `seeded at ${inlet}`).toBeGreaterThan(0.95)
+
+      // Edge cells without a value are not looked past.
+      const isXMissing = flow[0] !== 0
+      v.setVelocityField(
+        createField(flow, (column, row) =>
+          isXMissing ? column % 9 === 0 : row % 9 === 0
+        ),
+        true
+      )
+      v.renderFrame(1 / 60)
+      expect(colorAt(inlet), `masked ${inlet}`).toEqual([140, 140, 140])
+      expect(colorAt(outlet), `masked ${outlet}`).toEqual([140, 140, 140])
+      const masked = exitOver(outlet, flow)
+      for (let i = 0; i < n; i++) expect(masked.ages[i]).toBe(0)
+    }
+    expect(gl.getError()).toBe(gl.NO_ERROR)
+    v.destruct()
+  }
+)

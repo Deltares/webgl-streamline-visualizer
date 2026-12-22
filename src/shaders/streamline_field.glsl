@@ -16,6 +16,15 @@ bool sample_streamline(vec2 p, out vec2 velocity) {
 #endif
 }
 
+// As sample_streamline, for a position on the edge of the domain.
+bool sample_streamline_on_edge(vec2 p, out vec2 velocity) {
+#ifdef COARSE_FIELD
+    return sample_field_coarse_on_edge(p, velocity);
+#else
+    return sample_field_on_edge(p, velocity);
+#endif
+}
+
 bool has_streamline(vec2 p) {
     vec2 velocity;
     return sample_streamline(p, velocity);
