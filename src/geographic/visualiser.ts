@@ -1236,20 +1236,11 @@ export class GeographicStreamlineVisualiser {
     const [maxU, maxV] =
       this.fieldMeta.maxVelocity ??
       (this.colormap ? [this.colormap.end, 0] : [0, 0])
-    const maxSpeed = Math.hypot(maxU, maxV)
-    // Clip units per second, as in the propagation shader; one clip unit is
-    // half the drawing buffer's height in pixels.
-    const curve = this.speedCurve
-    const clipSpeed =
-      curve.exponent === 0
-        ? curve.baseFactor
-        : curve.factor * Math.pow(maxSpeed, curve.exponent)
-    const pixelsPerSecond = clipSpeed * 0.5 * this.height
-    if (Number.isNaN(pixelsPerSecond) || pixelsPerSecond <= 0) return Infinity
-    // The maximum displacement is in CSS pixels.
-    const maxDisplacement =
-      this._options.maxDisplacement * (globalThis.devicePixelRatio ?? 1)
-    return maxDisplacement / pixelsPerSecond
+    return this.speedCurve.minimumTimeStep(
+      Math.hypot(maxU, maxV),
+      this.height,
+      this._options.maxDisplacement
+    )
   }
 
   private computeFadeAmount(dt: number): number {

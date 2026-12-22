@@ -1242,6 +1242,29 @@ test('the time step follows the speed curve', async () => {
   expect(internals.dtMin).toBeCloseTo(0.25 * linear, 6)
 })
 
+test('the time step limits the distance in every direction', async () => {
+  const dtMin = async (u: number, v: number) => {
+    const { internals } = await createVisualiser(createWebGl2Context(), {
+      width: 32,
+      velocityImage: createConstantVelocityImage(4, 4, u, v),
+      options: { speedFactor: 1, speedExponent: 1 }
+    })
+    return internals.dtMin
+  }
+  const straight = await dtMin(1, 0)
+  expect(await dtMin(0, 1)).toBeCloseTo(straight, 6)
+  expect(await dtMin(1, 1)).toBeCloseTo(straight / Math.SQRT2, 6)
+})
+
+test('an undefined maxDisplacement is the default of 1 CSS pixel', async () => {
+  const { visualiser, internals } = await createVisualiser(createWebGl2Context(), {
+    options: { maxDisplacement: 1 }
+  })
+  const before = internals.dtMin
+  await visualiser.updateOptions({ maxDisplacement: undefined })
+  expect(internals.dtMin).toBe(before)
+})
+
 test.each([0, -1, Number.NaN])('rejects a maxDisplacement of %s', async maxDisplacement => {
   const { visualiser } = await createVisualiser(createWebGl2Context())
   await expect(visualiser.updateOptions({ maxDisplacement })).rejects.toThrow(RangeError)
