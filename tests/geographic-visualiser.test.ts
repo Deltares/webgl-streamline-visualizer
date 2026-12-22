@@ -2672,7 +2672,9 @@ test('regional coverage refines the density grid and suppresses a crowded inlet'
       [-Math.PI / 2 + 0.001, ((i / n - 0.5) * Math.PI) / 2, 1, 0],
       4 * i
     )
-  for (let frame = 0; frame < 30; frame++) {
+  // Limit the time, not the frames: without a GPU, it can take many of them.
+  const deadline = performance.now() + 30_000
+  for (let frame = 0; performance.now() < deadline; frame++) {
     writeParticles(v, particles, ages)
     v.renderFrame(0.04)
     // Drain queued shader compilation on software WebGL before polling.
