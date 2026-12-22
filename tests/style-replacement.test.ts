@@ -424,12 +424,20 @@ test('an arrow layer releases a program that is still being compiled when its st
   const logError = vi.spyOn(console, 'error')
   const resources = trackResources(gl)
   const layer = createArrowLayer()
-  map.addLayer(layer)
-  map.redraw()
-  expect(resources.programs).toHaveLength(1)
+  // Advance only StyleWatch's interval. Shader linking polls with
+  // setTimeout and must remain pending until after the layer is gone.
+  vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
+  try {
+    map.addLayer(layer)
+    map.redraw()
+    expect(resources.programs).toHaveLength(1)
 
-  map.setStyle(null)
-  await vi.waitFor(() => expect(layer.visualiser).toBeNull(), { timeout: 3000 })
+    map.setStyle(null)
+    vi.advanceTimersByTime(1000)
+    expect(layer.visualiser).toBeNull()
+  } finally {
+    vi.useRealTimers()
+  }
   expect(gl.isProgram(resources.programs[0]!)).toBe(true)
   const triggerRepaint = vi.spyOn(map, 'triggerRepaint')
   isCompiled = true
