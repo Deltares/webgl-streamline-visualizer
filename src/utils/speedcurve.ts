@@ -30,6 +30,27 @@ export class SpeedCurve {
   get baseFactor(): number {
     return this._baseFactor
   }
+
+  /**
+   * Time in seconds in which the fastest particle moves the maximum distance.
+   *
+   * The propagation shaders give a velocity in clip units, of half the drawing
+   * buffer's height each, so the distance is the same in every direction.
+   *
+   * @param maxSpeed highest speed in the velocity field.
+   * @param height height of the drawing buffer in pixels.
+   * @param maxDisplacement maximum distance in CSS pixels.
+   */
+  minimumTimeStep(maxSpeed: number, height: number, maxDisplacement = 1): number {
+    const clipSpeed =
+      this._exponent === 0
+        ? this._baseFactor
+        : this._factor * Math.pow(maxSpeed, this._exponent)
+    const pixelsPerSecond = clipSpeed * 0.5 * height
+    if (Number.isNaN(pixelsPerSecond) || pixelsPerSecond <= 0) return Infinity
+    return (maxDisplacement * (globalThis.devicePixelRatio ?? 1)) / pixelsPerSecond
+  }
+
   /**
    * Returns a speed curve from an exponent and a speed.
    *
