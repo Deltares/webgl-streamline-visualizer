@@ -1,7 +1,10 @@
 import { MISSING_FLOAT_SENTINEL } from './regular-velocity-chunk'
 
 export interface CurvilinearGridOptions {
-  /** Texels per side of the lookup texture on the GPU; 2048 by default. */
+  /**
+   * Texels per side of the lookup texture on the GPU, at 8 bytes each. By
+   * default 256 to 2048, as few as the grid's smallest cells allow.
+   */
   lookupSize?: number
 }
 
@@ -17,7 +20,12 @@ export interface CurvilinearLocation {
   fy: number
 }
 
-const DEFAULT_LOOKUP_SIZE = 2048
+const LOOKUP_SIZES = [256, 512, 1024, 2048] as const
+const MAX_LOOKUP_SIZE = 2048
+// A lookup texture is large enough if nearly all cells are at least this many
+// texels long, so that the background colours follow them.
+const TEXELS_PER_CELL = 2
+const MAX_SMALL_CELL_FRACTION = 0.01
 // The aim is a few quads per bucket.
 const QUADS_PER_BUCKET = 2
 // Coordinates are float32, a few µ° apart at these latitudes: a point on an
@@ -57,12 +65,11 @@ export class CurvilinearGrid {
   /** Latitudes in degrees; NaN if none. */
   readonly lat: Float64Array
 
-  private readonly bucketColumns: number
-  private readonly bucketRows: number
-  private readonly bucketWidth: number
-  private readonly bucketHeight: number
-  private readonly bucketOffsets: Uint32Array
-  private readonly bucketQuads: Uint32Array
+  /** Number of quads: those with coordinates at all four corners. */
+  readonly numQuads: number
+
+  // Only `locate` needs this, so grids that are only drawn never build it.
+  private buckets: QuadBuckets | null = null
 
   /**
    * @param nx number of columns.
@@ -87,8 +94,6 @@ export class CurvilinearGrid {
         `Expected ${numCells} coordinates per axis, got ${lon.length} and ${lat.length}.`
       )
     }
-    this.lookupSize = options.lookupSize ?? DEFAULT_LOOKUP_SIZE
-
     this.lon = new Float64Array(numCells)
     this.lat = new Float64Array(numCells)
     let reference = Number.NaN
@@ -106,26 +111,28 @@ export class CurvilinearGrid {
       this.lat[i] = latI
     }
 
-    const quads: number[] = []
+    let numQuads = 0
     let west = Infinity
     let east = -Infinity
     let south = Infinity
     let north = -Infinity
-    const corners = new Float64Array(8)
     for (let row = 0; row < ny - 1; row++) {
       for (let column = 0; column < nx - 1; column++) {
         const quad = row * nx + column
-        if (!this.readCorners(quad, corners)) continue
-        quads.push(quad)
+        if (!this.hasQuad(quad)) continue
+        numQuads++
         for (let i = 0; i < 4; i++) {
-          west = Math.min(west, corners[2 * i] as number)
-          east = Math.max(east, corners[2 * i] as number)
-          south = Math.min(south, corners[2 * i + 1] as number)
-          north = Math.max(north, corners[2 * i + 1] as number)
+          const cell = quad + (i & 1) + (i >> 1) * nx
+          const x = this.lon[cell] as number
+          const y = this.lat[cell] as number
+          if (x < west) west = x
+          if (x > east) east = x
+          if (y < south) south = y
+          if (y > north) north = y
         }
       }
     }
-    if (quads.length === 0) {
+    if (numQuads === 0) {
       throw new Error('A curvilinear grid needs at least one complete quad.')
     }
     if (east - west >= 180) {
@@ -133,45 +140,26 @@ export class CurvilinearGrid {
         'A curvilinear grid must span less than 180° of longitude.'
       )
     }
+    this.numQuads = numQuads
     this.west = west
     this.east = east
     this.south = south
     this.north = north
+    this.lookupSize = options.lookupSize ?? this.chooseLookupSize()
+  }
 
-    // Buckets about as wide as they are high, in degrees, a few quads each.
-    const target = Math.max(Math.floor(quads.length / QUADS_PER_BUCKET), 1)
-    const width = Math.max(east - west, 1e-9)
-    const height = Math.max(north - south, 1e-9)
-    this.bucketColumns = Math.max(
-      Math.ceil(Math.sqrt((target * width) / height)),
-      1
+  /**
+   * Whether the quad with corner (c, r) at index r * nx + c exists. The corner
+   * must not be in the last row or column.
+   */
+  hasQuad(quad: number): boolean {
+    const { lon, nx } = this
+    return !(
+      Number.isNaN(lon[quad]) ||
+      Number.isNaN(lon[quad + 1]) ||
+      Number.isNaN(lon[quad + nx]) ||
+      Number.isNaN(lon[quad + nx + 1])
     )
-    this.bucketRows = Math.max(Math.ceil(target / this.bucketColumns), 1)
-    this.bucketWidth = width / this.bucketColumns
-    this.bucketHeight = height / this.bucketRows
-
-    // Compressed rows: the quads of bucket b are
-    // bucketQuads[bucketOffsets[b]..bucketOffsets[b + 1]]. A quad is listed in
-    // every bucket its bounding box touches.
-    const numBuckets = this.bucketColumns * this.bucketRows
-    const offsets = new Uint32Array(numBuckets + 1)
-    for (const quad of quads) {
-      this.forEachBucketOfQuad(quad, corners, bucket => {
-        offsets[bucket + 1] = (offsets[bucket + 1] as number) + 1
-      })
-    }
-    for (let b = 0; b < numBuckets; b++) {
-      offsets[b + 1] = (offsets[b + 1] as number) + (offsets[b] as number)
-    }
-    this.bucketOffsets = offsets
-    const next = offsets.slice()
-    this.bucketQuads = new Uint32Array(offsets[numBuckets] as number)
-    for (const quad of quads) {
-      this.forEachBucketOfQuad(quad, corners, bucket => {
-        this.bucketQuads[next[bucket] as number] = quad
-        next[bucket] = (next[bucket] as number) + 1
-      })
-    }
   }
 
   /**
@@ -185,14 +173,16 @@ export class CurvilinearGrid {
     // Bring the longitude to the grid's side of the antimeridian.
     const centre = 0.5 * (this.west + this.east)
     const x = centre + wrapDegrees(lon - centre)
-    const bucket = this.bucketOf(x, lat)
+    this.buckets ??= this.createBuckets()
+    const buckets = this.buckets
+    const bucket = bucketOf(buckets, this, x, lat)
     if (bucket === null) return null
 
     const corners = new Float64Array(8)
-    const start = this.bucketOffsets[bucket] as number
-    const end = this.bucketOffsets[bucket + 1] as number
+    const start = buckets.offsets[bucket] as number
+    const end = buckets.offsets[bucket + 1] as number
     for (let i = start; i < end; i++) {
-      const quad = this.bucketQuads[i] as number
+      const quad = buckets.quads[i] as number
       this.readCorners(quad, corners)
       if (!isInBounds(corners, x, lat)) continue
       const fractions = inverseBilinear(corners, x, lat)
@@ -207,68 +197,143 @@ export class CurvilinearGrid {
     return null
   }
 
-  /** Reads a quad's corners as (lon, lat) pairs; false if one has none. */
-  private readCorners(quad: number, corners: Float64Array): boolean {
-    const cells = [quad, quad + 1, quad + this.nx, quad + this.nx + 1]
+  /** Reads the corners of an existing quad as (lon, lat) pairs. */
+  private readCorners(quad: number, corners: Float64Array): void {
     for (let i = 0; i < 4; i++) {
-      const lon = this.lon[cells[i] as number] as number
-      if (Number.isNaN(lon)) return false
-      corners[2 * i] = lon
-      corners[2 * i + 1] = this.lat[cells[i] as number] as number
+      const cell = quad + (i & 1) + (i >> 1) * this.nx
+      corners[2 * i] = this.lon[cell] as number
+      corners[2 * i + 1] = this.lat[cell] as number
     }
-    return true
   }
 
-  private bucketOf(x: number, y: number): number | null {
-    const index = (v: number, origin: number, step: number, length: number) => {
-      // A point on an edge, or just beyond it, belongs to the bucket inside.
-      if (v < origin - SLACK || v > origin + step * length + SLACK) return null
-      return Math.min(Math.max(Math.floor((v - origin) / step), 0), length - 1)
+  /**
+   * Returns the smallest lookup texture that still resolves the grid's cells.
+   *
+   * This looks at the cells' sizes and not only at their number: a few cells
+   * across a narrow, winding channel need as many texels as a large grid.
+   */
+  private chooseLookupSize(): number {
+    const { nx, ny, lon, lat } = this
+    const xScale = 1 / Math.max(this.east - this.west, 1e-9)
+    const yScale = 1 / Math.max(this.north - this.south, 1e-9)
+    const numSmall = LOOKUP_SIZES.map(() => 0)
+    const minSquares = LOOKUP_SIZES.map(size => (TEXELS_PER_CELL / size) ** 2)
+    for (let row = 0; row < ny - 1; row++) {
+      for (let column = 0; column < nx - 1; column++) {
+        const a = row * nx + column
+        if (!this.hasQuad(a)) continue
+        const x = lon[a] as number
+        const y = lat[a] as number
+        const squareTo = (cell: number) =>
+          (((lon[cell] as number) - x) * xScale) ** 2 +
+          (((lat[cell] as number) - y) * yScale) ** 2
+        const square = Math.min(squareTo(a + 1), squareTo(a + nx))
+        for (let i = 0; i < minSquares.length; i++) {
+          if (square >= (minSquares[i] as number)) break
+          numSmall[i] = (numSmall[i] as number) + 1
+        }
+      }
     }
-    const column = index(x, this.west, this.bucketWidth, this.bucketColumns)
-    const row = index(y, this.south, this.bucketHeight, this.bucketRows)
-    if (column === null || row === null) return null
-    return row * this.bucketColumns + column
+    const maxSmall = MAX_SMALL_CELL_FRACTION * this.numQuads
+    const size = LOOKUP_SIZES.find(
+      (_, i) => (numSmall[i] as number) <= maxSmall
+    )
+    return size ?? MAX_LOOKUP_SIZE
   }
 
-  private forEachBucketOfQuad(
-    quad: number,
-    corners: Float64Array,
-    callback: (bucket: number) => void
-  ): void {
-    this.readCorners(quad, corners)
-    const index = (v: number, origin: number, step: number, length: number) =>
-      Math.min(Math.max(Math.floor((v - origin) / step), 0), length - 1)
-    const xs = [corners[0], corners[2], corners[4], corners[6]] as number[]
-    const ys = [corners[1], corners[3], corners[5], corners[7]] as number[]
-    const c0 = index(
-      Math.min(...xs),
-      this.west,
-      this.bucketWidth,
-      this.bucketColumns
-    )
-    const c1 = index(
-      Math.max(...xs),
-      this.west,
-      this.bucketWidth,
-      this.bucketColumns
-    )
-    const r0 = index(
-      Math.min(...ys),
-      this.south,
-      this.bucketHeight,
-      this.bucketRows
-    )
-    const r1 = index(
-      Math.max(...ys),
-      this.south,
-      this.bucketHeight,
-      this.bucketRows
-    )
-    for (let r = r0; r <= r1; r++) {
-      for (let c = c0; c <= c1; c++) callback(r * this.bucketColumns + c)
+  private createBuckets(): QuadBuckets {
+    const { nx, ny, west, south, numQuads } = this
+    // Buckets about as wide as they are high, in degrees, a few quads each.
+    const target = Math.max(Math.floor(numQuads / QUADS_PER_BUCKET), 1)
+    const width = Math.max(this.east - west, 1e-9)
+    const height = Math.max(this.north - south, 1e-9)
+    const columns = Math.max(Math.ceil(Math.sqrt((target * width) / height)), 1)
+    const rows = Math.max(Math.ceil(target / columns), 1)
+    const bucketWidth = width / columns
+    const bucketHeight = height / rows
+
+    const corners = new Float64Array(8)
+    // Calls back with every bucket that each quad's bounding box touches.
+    const forEachBucket = (
+      callback: (bucket: number, quad: number) => void
+    ): void => {
+      for (let row = 0; row < ny - 1; row++) {
+        for (let column = 0; column < nx - 1; column++) {
+          const quad = row * nx + column
+          if (!this.hasQuad(quad)) continue
+          this.readCorners(quad, corners)
+          const [x0, y0, x1, y1, x2, y2, x3, y3] = corners as unknown as [
+            number, number, number, number, number, number, number, number
+          ]
+          const c0 = bucketIndex(Math.min(x0, x1, x2, x3), west, bucketWidth, columns)
+          const c1 = bucketIndex(Math.max(x0, x1, x2, x3), west, bucketWidth, columns)
+          const r0 = bucketIndex(Math.min(y0, y1, y2, y3), south, bucketHeight, rows)
+          const r1 = bucketIndex(Math.max(y0, y1, y2, y3), south, bucketHeight, rows)
+          for (let r = r0; r <= r1; r++) {
+            for (let c = c0; c <= c1; c++) callback(r * columns + c, quad)
+          }
+        }
+      }
     }
+
+    const offsets = new Uint32Array(columns * rows + 1)
+    forEachBucket(bucket => {
+      offsets[bucket + 1] = (offsets[bucket + 1] as number) + 1
+    })
+    for (let b = 0; b < columns * rows; b++) {
+      offsets[b + 1] = (offsets[b + 1] as number) + (offsets[b] as number)
+    }
+    const next = offsets.slice()
+    const quads = new Uint32Array(offsets[columns * rows] as number)
+    forEachBucket((bucket, quad) => {
+      const i = next[bucket] as number
+      quads[i] = quad
+      next[bucket] = i + 1
+    })
+    return { columns, rows, width: bucketWidth, height: bucketHeight, offsets, quads }
   }
+}
+
+/**
+ * An index from position to quads, in compressed rows: the quads of bucket b
+ * are quads[offsets[b]..offsets[b + 1]]. A quad is listed in every bucket its
+ * bounding box touches.
+ */
+interface QuadBuckets {
+  columns: number
+  rows: number
+  /** Size of a bucket in degrees. */
+  width: number
+  height: number
+  offsets: Uint32Array
+  quads: Uint32Array
+}
+
+function bucketIndex(
+  value: number,
+  origin: number,
+  step: number,
+  length: number
+): number {
+  return Math.min(Math.max(Math.floor((value - origin) / step), 0), length - 1)
+}
+
+/** Returns the bucket holding a position, or null outside the grid's bounds. */
+function bucketOf(
+  buckets: QuadBuckets,
+  grid: CurvilinearGrid,
+  x: number,
+  y: number
+): number | null {
+  const { columns, rows, width, height } = buckets
+  const { west, south } = grid
+  // A point on an edge, or just beyond it, belongs to the bucket inside.
+  if (x < west - SLACK || x > west + width * columns + SLACK) return null
+  if (y < south - SLACK || y > south + height * rows + SLACK) return null
+  return (
+    bucketIndex(y, south, height, rows) * columns +
+    bucketIndex(x, west, width, columns)
+  )
 }
 
 /**
@@ -298,8 +363,8 @@ export class CurvilinearVelocityField {
         `Expected ${numCells} values per component, got ${u.length} and ${v.length}.`
       )
     }
-    this.u = Float32Array.from(u)
-    this.v = Float32Array.from(v)
+    this.u = new Float32Array(u)
+    this.v = new Float32Array(v)
   }
 
   /** Returns the velocity of one cell, or null if it is missing. */

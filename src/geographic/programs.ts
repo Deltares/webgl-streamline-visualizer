@@ -10,6 +10,7 @@ import finalFragmentSource from '../shaders/geo_final.frag.glsl'
 import magnitudeFragmentSource from '../shaders/geo_magnitude.frag.glsl'
 
 import { FragmentShader, VertexShader } from '../utils/shader'
+import { withMultiGridField } from '../utils/field-program'
 import { ShaderProgram } from '../utils/shader-program'
 
 /**
@@ -153,19 +154,18 @@ export class GeographicPrograms {
     gl: WebGL2RenderingContext,
     shaderData: ProjectionShaderData,
     includeCount = false,
-    multiGrid = false
+    isMultiGrid = false
   ): Promise<GeographicPrograms> {
+    // For the shaders that sample the velocity field.
+    const field = isMultiGrid
+      ? withMultiGridField
+      : (source: string) => source
     const vertex = (body: string) =>
       new VertexShader(gl, assembleVertexShader(shaderData, body))
 
-    // SwiftShader inlines the curvilinear walk at each advection and
-    // seeding call site, even when a uniform selects a regular grid.
-    const samplingVertex = (body: string) =>
-      vertex(multiGrid ? body : '#define REGULAR_GRID_ONLY\n' + body)
-
     const propagate = new ShaderProgram(
       gl,
-      samplingVertex(particleVertexBody),
+      vertex(field(particleVertexBody)),
       new FragmentShader(gl, placeholderFragmentSource),
       ['v_new_particle_data', 'v_new_particle_age', 'v_new_particle_segment'],
       ATTRIBUTE_LOCATIONS.propagate
@@ -181,14 +181,14 @@ export class GeographicPrograms {
     const final = new ShaderProgram(
       gl,
       finalVertex,
-      new FragmentShader(gl, finalFragmentSource),
+      new FragmentShader(gl, field(finalFragmentSource)),
       undefined,
       ATTRIBUTE_LOCATIONS.final
     )
     const magnitude = new ShaderProgram(
       gl,
       finalVertex,
-      new FragmentShader(gl, magnitudeFragmentSource),
+      new FragmentShader(gl, field(magnitudeFragmentSource)),
       undefined,
       ATTRIBUTE_LOCATIONS.final
     )
@@ -200,7 +200,7 @@ export class GeographicPrograms {
       : null
     const perimeter = new ShaderProgram(
       gl,
-      samplingVertex(perimeterVertexBody),
+      vertex(field(perimeterVertexBody)),
       new FragmentShader(gl, perimeterFragmentSource)
     )
     const programs = [
@@ -269,7 +269,7 @@ export class ProjectionProgramCache<T extends { destruct(): void }> {
   ) {}
 
   get(shaderData: ProjectionShaderData): T | null {
-    const name = shaderData.variantName
+    const name = this.keyOf(shaderData.variantName)
     const programs = this.programs.get(name)
     if (programs) return programs
     if (!this.pending.has(name) && !this.failed.has(name)) {
@@ -281,7 +281,12 @@ export class ProjectionProgramCache<T extends { destruct(): void }> {
 
   /** Returns the compiled programs for a variant if cached, without compiling. */
   peek(variantName: string): T | null {
-    return this.programs.get(variantName) ?? null
+    return this.programs.get(this.keyOf(variantName)) ?? null
+  }
+
+  /** Cache key of a projection variant; subclasses can add variants to it. */
+  protected keyOf(variantName: string): string {
+    return variantName
   }
 
   protected cachedPrograms(): IterableIterator<T> {
@@ -290,7 +295,7 @@ export class ProjectionProgramCache<T extends { destruct(): void }> {
 
   /** Compiles the programs for a variant, and resolves when they are ready. */
   async prepare(shaderData: ProjectionShaderData): Promise<void> {
-    if (this.programs.has(shaderData.variantName)) return
+    if (this.programs.has(this.keyOf(shaderData.variantName))) return
     await this.compile(shaderData)
   }
 
@@ -301,7 +306,7 @@ export class ProjectionProgramCache<T extends { destruct(): void }> {
   }
 
   private async compile(shaderData: ProjectionShaderData): Promise<void> {
-    const name = shaderData.variantName
+    const name = this.keyOf(shaderData.variantName)
     this.pending.add(name)
     try {
       const programs = await this.create(this.gl, shaderData)
@@ -325,26 +330,40 @@ export class ProjectionProgramCache<T extends { destruct(): void }> {
 }
 
 /**
- * Compiles the geographic streamline programs once per projection variant.
+ * Compiles the geographic streamline programs once per projection variant and
+ * kind of field.
  */
 export class GeographicProgramCache extends ProjectionProgramCache<GeographicPrograms> {
   private readonly shouldIncludeCount: () => boolean
   private readonly notifyReady?: () => void
+  /**
+   * Whether to use the programs for multi-grid fields, which take longer to
+   * compile, instead of those for a regular grid.
+   */
+  isMultiGrid = false
 
   constructor(
     gl: WebGL2RenderingContext,
     shouldIncludeCount: () => boolean = () => false,
-    onReady?: () => void,
-    multiGrid = false
+    onReady?: () => void
   ) {
     super(
       gl,
       (ctx, shaderData) =>
-        GeographicPrograms.create(ctx, shaderData, shouldIncludeCount(), multiGrid),
+        GeographicPrograms.create(
+          ctx,
+          shaderData,
+          shouldIncludeCount(),
+          this.isMultiGrid
+        ),
       onReady
     )
     this.shouldIncludeCount = shouldIncludeCount
     this.notifyReady = onReady
+  }
+
+  protected override keyOf(variantName: string): string {
+    return this.isMultiGrid ? `${variantName}|multi-grid` : variantName
   }
 
   override async prepare(shaderData: ProjectionShaderData): Promise<void> {

@@ -22,7 +22,7 @@ export interface CurvilinearGridTextures {
   readonly lookupScale: [number, number]
 }
 
-const ATTRIBUTES = { a_local: 0, a_cell: 1 } as const
+const ATTRIBUTES = { a_local: 0 } as const
 // Margin around the mesh in texels: room for texels grown beyond its edge.
 const LOOKUP_MARGIN = 4
 // Each pass grows the lookup by one texel. Lines and points already put every
@@ -82,24 +82,16 @@ export class CurvilinearLookupBuilder {
     }
     const { nx, ny, west, east, south, north, lookupSize } = grid
 
+    // Both the texels of the corners texture and the vertices of the mesh.
     const numCells = nx * ny
     const corners = new Float32Array(2 * numCells)
-    const vertices = new Float32Array(4 * numCells)
-    for (let row = 0; row < ny; row++) {
-      for (let column = 0; column < nx; column++) {
-        const i = row * nx + column
-        const lon = grid.lon[i] as number
-        const hasCoordinates = !Number.isNaN(lon)
-        const x = hasCoordinates ? lon - west : MISSING_FLOAT_SENTINEL
-        const y = hasCoordinates
-          ? (grid.lat[i] as number) - south
-          : MISSING_FLOAT_SENTINEL
-        corners.set([x, y], 2 * i)
-        vertices.set(
-          [hasCoordinates ? x : 0, hasCoordinates ? y : 0, column, row],
-          4 * i
-        )
-      }
+    for (let i = 0; i < numCells; i++) {
+      const lon = grid.lon[i] as number
+      const hasCoordinates = !Number.isNaN(lon)
+      corners[2 * i] = hasCoordinates ? lon - west : MISSING_FLOAT_SENTINEL
+      corners[2 * i + 1] = hasCoordinates
+        ? (grid.lat[i] as number) - south
+        : MISSING_FLOAT_SENTINEL
     }
 
     const scale = (span: number) =>
@@ -151,7 +143,7 @@ export class CurvilinearLookupBuilder {
       0,
       1
     ])
-    this.drawMesh(grid, vertices, lookupOrigin, lookupScale)
+    this.drawMesh(grid, corners, lookupOrigin, lookupScale)
 
     gl.useProgram(this.dilateProgram.program)
     const emptyVertexArray = gl.createVertexArray()
@@ -186,31 +178,12 @@ export class CurvilinearLookupBuilder {
 
   private drawMesh(
     grid: CurvilinearGrid,
-    vertices: Float32Array,
+    corners: Float32Array,
     lookupOrigin: [number, number],
     lookupScale: [number, number]
   ): void {
     const gl = this.gl
     const { nx, ny, lookupSize } = grid
-    const hasCoordinates = (cell: number) => !Number.isNaN(grid.lon[cell])
-
-    const triangles: number[] = []
-    const lines: number[] = []
-    const points: number[] = []
-    for (let row = 0; row < ny; row++) {
-      for (let column = 0; column < nx; column++) {
-        const a = row * nx + column
-        if (hasCoordinates(a)) points.push(a)
-        if (column === nx - 1 || row === ny - 1) continue
-        const b = a + 1
-        const c = a + nx
-        const d = c + 1
-        if (![a, b, c, d].every(hasCoordinates)) continue
-        triangles.push(a, b, c, b, d, c)
-        lines.push(a, b, a, c, b, d, c, d)
-      }
-    }
-
     const program = this.meshProgram
     program.use()
     gl.uniform2f(program.getUniformLocation('u_lookup_origin'), ...lookupOrigin)
@@ -220,33 +193,36 @@ export class CurvilinearLookupBuilder {
       lookupSize,
       lookupSize
     )
+    gl.uniform1i(program.getUniformLocation('u_num_columns'), nx)
 
     const vertexArray = gl.createVertexArray()
     gl.bindVertexArray(vertexArray)
     const vertexBuffer = gl.createBuffer()
     gl.bindBuffer(gl.ARRAY_BUFFER, vertexBuffer)
-    gl.bufferData(gl.ARRAY_BUFFER, vertices, gl.STATIC_DRAW)
+    gl.bufferData(gl.ARRAY_BUFFER, corners, gl.STATIC_DRAW)
     gl.enableVertexAttribArray(ATTRIBUTES.a_local)
-    gl.vertexAttribPointer(ATTRIBUTES.a_local, 2, gl.FLOAT, false, 16, 0)
-    gl.enableVertexAttribArray(ATTRIBUTES.a_cell)
-    gl.vertexAttribPointer(ATTRIBUTES.a_cell, 2, gl.FLOAT, false, 16, 8)
+    gl.vertexAttribPointer(ATTRIBUTES.a_local, 2, gl.FLOAT, false, 0, 0)
 
     const indexBuffer = gl.createBuffer()
     gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, indexBuffer)
     // Quads smaller than a texel can miss every texel centre, so first draw
     // lines and points, which always leave a seed nearby. Triangles come last,
     // and win where they cover a texel.
-    const draw = (mode: number, indices: number[]) => {
+    const indices = new Uint32Array(
+      Math.max(6 * grid.numQuads, maxLineIndices(grid))
+    )
+    const draw = (mode: number, count: number) => {
       gl.bufferData(
         gl.ELEMENT_ARRAY_BUFFER,
-        Uint32Array.from(indices),
+        indices.subarray(0, count),
         gl.STREAM_DRAW
       )
-      gl.drawElements(mode, indices.length, gl.UNSIGNED_INT, 0)
+      gl.drawElements(mode, count, gl.UNSIGNED_INT, 0)
     }
-    draw(gl.LINES, lines)
-    draw(gl.POINTS, points)
-    draw(gl.TRIANGLES, triangles)
+    draw(gl.LINES, fillLines(grid, indices))
+    // The vertex shader drops the cells without coordinates.
+    gl.drawArrays(gl.POINTS, 0, nx * ny)
+    draw(gl.TRIANGLES, fillTriangles(grid, indices))
 
     gl.bindVertexArray(null)
     gl.bindBuffer(gl.ARRAY_BUFFER, null)
@@ -255,4 +231,56 @@ export class CurvilinearLookupBuilder {
     gl.deleteBuffer(vertexBuffer)
     gl.deleteBuffer(indexBuffer)
   }
+}
+
+/** An upper bound of the number of indices that {@link fillLines} writes. */
+function maxLineIndices({ nx, ny, numQuads }: CurvilinearGrid): number {
+  return 2 * Math.min(4 * numQuads, (nx - 1) * ny + nx * (ny - 1))
+}
+
+/** Writes each edge of the mesh once; returns the number of indices. */
+function fillLines(grid: CurvilinearGrid, indices: Uint32Array): number {
+  const { nx, ny } = grid
+  let k = 0
+  for (let row = 0; row < ny - 1; row++) {
+    for (let column = 0; column < nx - 1; column++) {
+      const a = row * nx + column
+      if (!grid.hasQuad(a)) continue
+      const d = a + nx + 1
+      indices[k++] = a
+      indices[k++] = a + 1
+      indices[k++] = a
+      indices[k++] = a + nx
+      // The next quad along each axis, if there is one, draws the shared edge.
+      if (column === nx - 2 || !grid.hasQuad(a + 1)) {
+        indices[k++] = a + 1
+        indices[k++] = d
+      }
+      if (row === ny - 2 || !grid.hasQuad(a + nx)) {
+        indices[k++] = a + nx
+        indices[k++] = d
+      }
+    }
+  }
+  return k
+}
+
+/** Writes two triangles per quad; returns the number of indices. */
+function fillTriangles(grid: CurvilinearGrid, indices: Uint32Array): number {
+  const { nx, ny } = grid
+  let k = 0
+  for (let row = 0; row < ny - 1; row++) {
+    for (let column = 0; column < nx - 1; column++) {
+      const a = row * nx + column
+      if (!grid.hasQuad(a)) continue
+      const c = a + nx
+      indices[k++] = a
+      indices[k++] = a + 1
+      indices[k++] = c
+      indices[k++] = a + 1
+      indices[k++] = c + 1
+      indices[k++] = c
+    }
+  }
+  return k
 }

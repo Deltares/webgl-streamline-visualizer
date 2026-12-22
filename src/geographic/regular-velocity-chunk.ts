@@ -383,8 +383,10 @@ export function setVelocityGridUniforms(
   encoding: VelocityTextureEncoding
 ): void {
   const gl = program.gl
+  // WebGL ignores a null location: shaders for multi-grid fields do not use
+  // every member.
   const location = (member: string) =>
-    program.getUniformLocation(`${name}.${member}`)
+    program.findUniformLocation(`${name}.${member}`)
   const { crs, nx, ny, x0, y0, dx, dy } = grid
 
   gl.uniform1i(location('crs'), GLSL_CRS[crs])

@@ -40,7 +40,7 @@ test('parallel 2-pass area reduction matches exact area grid sum on non-square a
   const gl = createWebGl2Context()
   const resources = trackResources(gl)
 
-  const density = new DensityGrid(gl, false)
+  const density = new DensityGrid(gl)
   await density.initialise()
   // All shaders must be deleted immediately after linking.
   for (const s of resources.shaders) expect(gl.isShader(s)).toBe(false)
@@ -119,7 +119,7 @@ test('parallel 2-pass area reduction matches exact area grid sum on non-square a
 
 test('DensityGrid reuses a single persistent 4-byte PBO across coverage measurements', async () => {
   const gl = createWebGl2Context()
-  const density = new DensityGrid(gl, false)
+  const density = new DensityGrid(gl)
   await density.initialise()
 
   const velocityImage = createPatternVelocityImage(16)

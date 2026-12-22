@@ -6,10 +6,6 @@ precision highp int;
 
 #include is_missing_velocity;
 #include sample_velocity;
-#ifndef REGULAR_GRID_ONLY
-#include sample_curvilinear;
-#include sample_field;
-#endif
 #include sphere;
 #include spawn_table;
 #include density;

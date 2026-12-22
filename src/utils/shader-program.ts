@@ -411,3 +411,18 @@ export function bindTexture(
   gl.bindTexture(gl.TEXTURE_2D, texture)
   gl.uniform1i(program.getUniformLocation(uniform), unit)
 }
+
+/**
+ * Like {@link bindTexture}, but skips a uniform that the program does not use.
+ * Multi-grid variants of shaders do not read `u_velocity_values`, for example.
+ */
+export function bindUsedTexture(
+  program: ShaderProgram,
+  uniform: string,
+  unit: number,
+  texture: WebGLTexture
+): void {
+  if (program.findUniformLocation(uniform)) {
+    bindTexture(program, uniform, unit, texture)
+  }
+}

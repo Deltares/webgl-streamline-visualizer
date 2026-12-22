@@ -4,8 +4,6 @@ precision highp int;
 
 #include is_missing_velocity;
 #include sample_velocity;
-#include sample_curvilinear;
-#include sample_field;
 #include spawn_table;
 
 uniform highp sampler2D u_velocity_values;

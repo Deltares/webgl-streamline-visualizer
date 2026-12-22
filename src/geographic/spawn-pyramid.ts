@@ -4,7 +4,8 @@ import spawnMaskFragmentShaderSource from '../shaders/geo_spawn_mask.frag.glsl'
 import spawnReduceFragmentShaderSource from '../shaders/geo_spawn_reduce.frag.glsl'
 
 import { FragmentShader, VertexShader } from '../utils/shader'
-import { ShaderProgram, bindTexture } from '../utils/shader-program'
+import { FieldProgram, withMultiGridField } from '../utils/field-program'
+import { ShaderProgram, bindTexture, bindUsedTexture } from '../utils/shader-program'
 import type { VelocityFieldMetadata } from './regular-velocity-chunk'
 
 const SPAWN_MATRIX_SCRATCH = new Float32Array(16)
@@ -60,7 +61,7 @@ export class SpawnPyramid {
   readonly levels: number
 
   private readonly gl: WebGL2RenderingContext
-  private maskProgram: ShaderProgram | null = null
+  private maskProgram: FieldProgram | null = null
   private reduceProgram: ShaderProgram | null = null
   private pyramidTexture: WebGLTexture | null = null
   private tempTexture: WebGLTexture | null = null
@@ -83,10 +84,15 @@ export class SpawnPyramid {
 
   async initialise(): Promise<void> {
     const gl = this.gl
-    const maskProgram = new ShaderProgram(
-      gl,
-      new VertexShader(gl, fullscreenVertexShaderSource),
-      new FragmentShader(gl, spawnMaskFragmentShaderSource)
+    const createMask = (source: string) =>
+      new ShaderProgram(
+        gl,
+        new VertexShader(gl, fullscreenVertexShaderSource),
+        new FragmentShader(gl, source)
+      )
+    const maskProgram = new FieldProgram(
+      createMask(spawnMaskFragmentShaderSource),
+      () => createMask(withMultiGridField(spawnMaskFragmentShaderSource))
     )
     const reduceProgram = new ShaderProgram(
       gl,
@@ -94,7 +100,7 @@ export class SpawnPyramid {
       new FragmentShader(gl, spawnReduceFragmentShaderSource)
     )
     try {
-      await Promise.all([maskProgram.link(), reduceProgram.link()])
+      await Promise.all([maskProgram.link(false), reduceProgram.link()])
     } catch (error) {
       maskProgram.destruct()
       reduceProgram.destruct()
@@ -183,6 +189,16 @@ export class SpawnPyramid {
     this.emptyVao = emptyVao
   }
 
+  /** Whether {@link update} can run for this kind of field. */
+  isReady(isMultiGrid: boolean): boolean {
+    return !!this.maskProgram?.get(isMultiGrid)
+  }
+
+  /** Compiles the wet-mask program for multi-grid fields. */
+  async prepareMultiGrid(): Promise<void> {
+    await this.maskProgram?.link(true)
+  }
+
   /** Rebuilds the wet-mask level 0 and reduces it up to the 1×1 root. */
   update(
     velocityTexture: WebGLTexture,
@@ -190,10 +206,11 @@ export class SpawnPyramid {
     spawnTableTexture: WebGLTexture,
     spawnTableWidth: number,
     spawnTableHeight: number,
-    projection: ProjectionUniformData
+    projection: ProjectionUniformData,
+    isMultiGrid = false
   ): void {
     const gl = this.gl
-    const maskProgram = this.maskProgram
+    const maskProgram = this.maskProgram?.get(isMultiGrid)
     const reduceProgram = this.reduceProgram
     const pyramidTexture = this.pyramidTexture
     const tempFbo = this.tempFbo
@@ -222,7 +239,7 @@ export class SpawnPyramid {
     gl.viewport(0, 0, this.size, this.size)
     maskProgram.use()
     setSpawnProjection(maskProgram, projection)
-    bindTexture(maskProgram, 'u_velocity_values', 0, velocityTexture)
+    bindUsedTexture(maskProgram, 'u_velocity_values', 0, velocityTexture)
     bindTexture(maskProgram, 'u_spawn_table', 1, spawnTableTexture)
     fieldMeta.setUniforms(maskProgram, 'u_velocity_grid')
     gl.uniform2i(

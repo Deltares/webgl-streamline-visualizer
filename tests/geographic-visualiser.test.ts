@@ -3671,6 +3671,7 @@ test('particles follow a curvilinear field nested in a regular one', async () =>
     createColormap()
   )
   visualiser.setVelocityField(field, true)
+  // Nested fields have shaders of their own.
   await visualiser.prepare(mercatorShaderData)
   visualiser.setView(worldView(1000))
   visualiser.start()
@@ -3737,5 +3738,63 @@ test('particles follow a curvilinear field nested in a regular one', async () =>
   expect(regular!.propagate.findUniformLocation('u_field_count')).toBeNull()
   visualiser.renderFrame(0.01)
   expect(gl.getError()).toBe(gl.NO_ERROR)
+  visualiser.destruct()
+})
+
+test('switches between regular and nested fields, each with their own shaders', async () => {
+  const gl = createContext()
+  gl.getExtension('EXT_color_buffer_float')
+  const sources: string[] = []
+  const shaderSource = gl.shaderSource.bind(gl)
+  gl.shaderSource = (shader, source) => {
+    sources.push(source)
+    shaderSource(shader, source)
+  }
+  const isMultiGrid = (source: string) =>
+    source.includes('#define MULTI_GRID_FIELD')
+  // Both the density correction and the heatmap sample the field.
+  const visualiser = await createVisualiser(
+    gl,
+    500,
+    { ...createOptions(), adaptiveDensity: true, densityHeatmap: true },
+    createColormap()
+  )
+  const internals = visualiser as unknown as VisualiserInternals
+  const regular = globalField(() => [10, 0])
+  const draw = () => {
+    visualiser.setView(worldView(1000))
+    for (let i = 0; i < 3; i++) visualiser.renderFrame(0.05)
+    expect(gl.getError()).toBe(gl.NO_ERROR)
+  }
+
+  visualiser.setVelocityField(regular, true)
+  visualiser.start()
+  draw()
+  const regularPrograms = internals.programs.get(mercatorShaderData)
+  expect(regularPrograms).not.toBeNull()
+  // A regular field compiles nothing for the other kind.
+  expect(sources.some(isMultiGrid)).toBe(false)
+
+  const grid = new CurvilinearGrid(2, 2, [0, 90, 0, 90], [0, 0, 60, 60])
+  const inner = new CurvilinearVelocityField(grid, [0, 0, 0, 0], [9, 9, 9, 9])
+  const nested = new NestedVelocityField([inner, regular])
+  visualiser.setVelocityField(nested, true)
+  // Drawing waits for the shaders instead of failing.
+  draw()
+  await visualiser.prepare(mercatorShaderData)
+  draw()
+  const nestedPrograms = internals.programs.get(mercatorShaderData)
+  expect(nestedPrograms).not.toBeNull()
+  expect(nestedPrograms).not.toBe(regularPrograms)
+  const numCompiled = sources.length
+
+  // Neither kind is compiled again.
+  visualiser.setVelocityField(regular, false)
+  draw()
+  expect(internals.programs.get(mercatorShaderData)).toBe(regularPrograms)
+  visualiser.setVelocityField(nested, false)
+  draw()
+  expect(internals.programs.get(mercatorShaderData)).toBe(nestedPrograms)
+  expect(sources.length).toBe(numCompiled)
   visualiser.destruct()
 })

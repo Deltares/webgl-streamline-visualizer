@@ -7,6 +7,7 @@ import totalFragment from '../shaders/density_total.frag.glsl'
 import feedbackFragment from '../shaders/density_feedback.frag.glsl'
 import heatFragment from '../shaders/density_heat.frag.glsl'
 import { FragmentShader, VertexShader } from '../utils/shader'
+import type { FieldProgram } from '../utils/field-program'
 import { ShaderProgram, bindTexture } from '../utils/shader-program'
 
 export function countProgram(
@@ -76,7 +77,7 @@ interface DensityTargets {
 
 /** Four additive byte counters per cell, partitioned by particle id. */
 export class DensityGrid {
-  private readonly area: ShaderProgram
+  private readonly area: Pick<FieldProgram, 'get' | 'link' | 'destruct'>
   private readonly total: ShaderProgram
   private readonly feedback: ShaderProgram
   private readonly heat: ShaderProgram
@@ -95,38 +96,36 @@ export class DensityGrid {
     fence: WebGLSync
     cells: number
   } | null = null
+  /** @param geographicArea area program for geographic mode; planar if omitted. */
   constructor(
     private readonly gl: WebGL2RenderingContext,
-    geographic = false
+    geographicArea?: FieldProgram
   ) {
     const fullscreenVertex = new VertexShader(gl, fullscreen)
     const pass = (source: string) =>
       new ShaderProgram(gl, fullscreenVertex, new FragmentShader(gl, source))
-    this.area = pass(
-      geographic
-        ? areaFragment.replace(
-            '#version 300 es',
-            '#version 300 es\n#define GEOGRAPHIC'
-          )
-        : areaFragment
-    )
+    if (geographicArea) {
+      this.area = geographicArea
+    } else {
+      const area = pass(areaFragment)
+      this.area = {
+        get: () => area,
+        link: () => area.link(),
+        destruct: () => area.destruct()
+      }
+    }
     this.total = pass(totalFragment)
     this.feedback = pass(feedbackFragment)
     this.heat = pass(heatFragment)
-    this.planar = geographic ? null : countProgram(gl)
+    this.planar = geographicArea ? null : countProgram(gl)
     this.vao = gl.createVertexArray()
   }
   async initialise() {
-    const programs = [
-      this.area,
-      this.total,
-      this.feedback,
-      this.heat,
-      this.planar
-    ]
-    const results = await Promise.allSettled(
-      programs.map(p => p?.link() ?? Promise.resolve())
-    )
+    const programs = [this.total, this.feedback, this.heat, this.planar]
+    const results = await Promise.allSettled([
+      this.area.link(false),
+      ...programs.map(p => p?.link() ?? Promise.resolve())
+    ])
     const rejected = results.find(
       (result): result is PromiseRejectedResult => result.status === 'rejected'
     )
@@ -135,6 +134,17 @@ export class DensityGrid {
       throw rejected.reason
     }
   }
+
+  /** Whether {@link update} can run for this kind of field. */
+  isReady(isMultiGrid: boolean): boolean {
+    return !!this.area.get(isMultiGrid)
+  }
+
+  /** Compiles the area program for multi-grid fields. */
+  prepareMultiGrid(): Promise<void> {
+    return this.area.link(true)
+  }
+
   reset() {
     this.cancelMeasurement()
     this.coverage = 1
@@ -224,9 +234,12 @@ export class DensityGrid {
     buffer: WebGLBuffer,
     count: ShaderProgram,
     setupArea: (p: ShaderProgram) => void,
-    draw: () => void
+    draw: () => void,
+    isMultiGrid = false
   ): boolean {
     if (w <= 0 || h <= 0) return false
+    const areaProgram = this.area.get(isMultiGrid)
+    if (!areaProgram) return false
     this.elapsed += dt
     if (!this.fresh && this.elapsed < 1 / 30) return false
     const gl = this.gl
@@ -282,10 +295,10 @@ export class DensityGrid {
     if (this.fresh) {
       gl.bindFramebuffer(gl.FRAMEBUFFER, area.fbo)
       gl.viewport(0, 0, width, height)
-      this.area.use()
-      gl.uniform2f(this.area.getUniformLocation('u_size'), width, height)
-      gl.uniform1i(this.area.getUniformLocation('u_samples'), 8)
-      setupArea(this.area)
+      areaProgram.use()
+      gl.uniform2f(areaProgram.getUniformLocation('u_size'), width, height)
+      gl.uniform1i(areaProgram.getUniformLocation('u_samples'), 8)
+      setupArea(areaProgram)
       gl.drawArrays(gl.TRIANGLES, 0, 3)
 
       // Parallel 2-pass area reduction: row sums (1 x height) -> total (1 x 1).

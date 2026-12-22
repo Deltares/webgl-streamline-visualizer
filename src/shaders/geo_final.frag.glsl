@@ -4,8 +4,6 @@ precision highp int;
 
 #include is_missing_velocity;
 #include sample_velocity;
-#include sample_curvilinear;
-#include sample_field;
 
 uniform int u_style;
 uniform float u_particle_opacity;

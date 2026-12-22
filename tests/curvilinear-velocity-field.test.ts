@@ -50,6 +50,22 @@ function buildGrid(
   return new CurvilinearGrid(nx, ny, lon, lat, { lookupSize })
 }
 
+/** Coordinates as arguments for a grid that chooses its own lookup size. */
+function coordinatesOf(
+  nx: number,
+  ny: number,
+  point: (column: number, row: number) => [number, number]
+): [lon: Float32Array, lat: Float32Array] {
+  const lon = new Float32Array(nx * ny)
+  const lat = new Float32Array(nx * ny)
+  for (let i = 0; i < nx * ny; i++) {
+    const [x, y] = point(i % nx, Math.floor(i / nx))
+    lon[i] = x
+    lat[i] = y
+  }
+  return [lon, lat]
+}
+
 /**
  * A field of u = column and v = row: bilinear interpolation reproduces them,
  * so a sample says exactly where on the grid it was taken.
@@ -376,6 +392,81 @@ test('coarse sampling cuts off the domain at the mesh and stays close inside it'
   // Texels hold (column, row) with a triangle split; a few cells is fine for a
   // background colour.
   expect(maxError).toBeLessThan(8)
+})
+
+/** A 20-cell wide channel that winds through its bounding box. */
+function channelPoint(column: number, row: number): [number, number] {
+  return [
+    4 + column * 0.002,
+    52 + 0.1 * Math.sin(column / 40) + row * 0.0002
+  ]
+}
+
+test('chooses the smallest lookup texture that resolves the cells', () => {
+  const sizeOf = (
+    nx: number,
+    ny: number,
+    point: (column: number, row: number) => [number, number],
+    lookupSize?: number
+  ) => {
+    return new CurvilinearGrid(
+      nx,
+      ny,
+      ...coordinatesOf(nx, ny, point),
+      lookupSize === undefined ? {} : { lookupSize }
+    ).lookupSize
+  }
+  expect(sizeOf(50, 50, turnedPoint)).toBe(256)
+  expect(sizeOf(400, 400, (column, row) => [column / 100, row / 100])).toBe(1024)
+  // Few cells, but small ones: the number of cells alone would give 1024.
+  expect(sizeOf(400, 20, channelPoint)).toBe(2048)
+  expect(sizeOf(50, 50, turnedPoint, 2048)).toBe(2048)
+  expect(sizeOf(400, 20, channelPoint, 300)).toBe(300)
+})
+
+test('sampling is exact with the default lookup size, also around the mesh', async () => {
+  const grids = [
+    // Its corners leave much of the bounding box without a mesh.
+    new CurvilinearGrid(40, 30, ...coordinatesOf(40, 30, turnedPoint)),
+    new CurvilinearGrid(400, 20, ...coordinatesOf(400, 20, channelPoint))
+  ]
+  expect(grids[0]!.lookupSize).toBe(256)
+  for (const grid of grids) {
+    const field = positionField(grid)
+    const width = grid.east - grid.west
+    const height = grid.north - grid.south
+    // Half as large again as the grid: beyond the lookup texture too.
+    const random = createRandom(21)
+    const positions = Array.from({ length: 20000 }, (): [number, number] => [
+      grid.west + (random() * 1.5 - 0.25) * width,
+      grid.south + (random() * 1.5 - 0.25) * height
+    ])
+    // And around random cells, for a mesh that fills little of its bounds.
+    for (let i = 0; i < 20000; i++) {
+      const cell = Math.floor(random() * grid.lon.length)
+      positions.push([
+        grid.lon[cell]! + (random() - 0.5) * 0.004,
+        grid.lat[cell]! + (random() - 0.5) * 0.004
+      ])
+    }
+    const gpu = await sampleOnGpu(field, positions)
+    let numInside = 0
+    let numDifferent = 0
+    positions.forEach(([lon, lat], i) => {
+      const cpu = field.sample(lon, lat)
+      if (cpu) numInside++
+      const sample = gpu[i]
+      const isEqual =
+        cpu && sample
+          ? Math.abs(sample[0] - cpu[0]) < 0.05 &&
+            Math.abs(sample[1] - cpu[1]) < 0.05
+          : !cpu && !sample
+      if (!isEqual) numDifferent++
+    })
+    expect(numInside).toBeGreaterThan(1000)
+    // Positions within float32 precision of the mesh's edge.
+    expect(numDifferent / positions.length).toBeLessThan(0.001)
+  }
 })
 
 test('grid textures are kept for fields on the same grid', async () => {
