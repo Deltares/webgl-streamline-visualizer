@@ -1,3 +1,4 @@
+import { blendCanvas, blendTransparentCanvas } from '../render/canvas-blend'
 import { resizeTrailTexture, trailSize, validateMaxDisplacement, validateTrailScale } from '../render/fade'
 import { clampFrameDt } from '../utils/frame-time'
 import { DensityGrid, bindDensity } from '../render/density'
@@ -108,6 +109,7 @@ export class GeographicStreamlineVisualiser {
   private isDestroyed = false
   private isCameraMoving = false
 
+  private readonly applyBlend: typeof blendCanvas
   private readonly onProgramsReady?: () => void
   private readonly programs: GeographicProgramCache
   private fadeRenderer: FadeRenderer | null = null
@@ -166,8 +168,10 @@ export class GeographicStreamlineVisualiser {
     height: number,
     numParticles: number,
     options: StreamlineVisualiserOptions,
-    onProgramsReady?: () => void
+    onProgramsReady?: () => void,
+    transparentCanvas = false
   ) {
+    this.applyBlend = transparentCanvas ? blendTransparentCanvas : blendCanvas
     this.gl = gl
     this.width = width
     this.height = height
@@ -229,13 +233,14 @@ export class GeographicStreamlineVisualiser {
     const rejected = results.find(
       (result): result is PromiseRejectedResult => result.status === 'rejected'
     )
-    if (rejected) {
+    if (rejected || this.isDestroyed) {
       density?.destruct()
       programFade.destruct()
       compositeCachedProgram.destruct()
       spawnPyramid.destruct()
       perimeterTree.destruct()
-      throw rejected.reason
+      if (this.isDestroyed) return
+      throw rejected?.reason
     }
     this.density = density
     this.spawnPyramid = spawnPyramid
@@ -918,7 +923,7 @@ export class GeographicStreamlineVisualiser {
     gl.enable(gl.BLEND)
     if (isSprite) {
       gl.blendEquation(gl.FUNC_ADD)
-      gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA)
+      this.applyBlend(gl)
     } else {
       // Keep the maximum, so overlapping particles have the same colour.
       gl.blendEquation(gl.MAX)
@@ -1028,7 +1033,7 @@ export class GeographicStreamlineVisualiser {
 
     gl.enable(gl.BLEND)
     gl.blendEquation(gl.FUNC_ADD)
-    gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA)
+    this.applyBlend(gl)
 
     gl.bindVertexArray(this.meshVertexArray)
     bindTexture(program, 'u_particle_texture', 0, this.trailTexture)
@@ -1142,7 +1147,7 @@ export class GeographicStreamlineVisualiser {
 
     gl.enable(gl.BLEND)
     gl.blendEquation(gl.FUNC_ADD)
-    gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA)
+    this.applyBlend(gl)
 
     gl.bindVertexArray(this.fullscreenVertexArray)
     bindTexture(program, 'u_magnitude_texture', 0, this.magnitudeTexture)

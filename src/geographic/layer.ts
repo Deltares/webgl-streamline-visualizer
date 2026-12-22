@@ -1,3 +1,4 @@
+import { AnimationOverlay } from '../render/animation-overlay'
 import { validateMaxDisplacement, validateTrailScale } from '../render/fade'
 import type {
   CustomLayerInterface,
@@ -19,12 +20,36 @@ export interface GeographicStreamlineLayerOptions {
   visualiserOptions: StreamlineVisualiserOptions
   /** Cells per side of the spawn table; 32 by default. */
   spawnTableSize?: number
+  /**
+   * Animate on a dedicated canvas, so that MapLibre does not redraw the map in
+   * every frame. The canvas lies above all map layers, including labels.
+   * Defaults to false.
+   */
+  overlay?: boolean
+  /** Optional positive frame-rate limit for overlay mode; `maxFps` by default. */
+  overlayMaxFps?: number
+  /**
+   * Optional positive limit on the frame rate of the animation. Without
+   * `overlay`, it limits how often the layer makes MapLibre redraw the map.
+   * Frames that MapLibre draws for other reasons, such as a moving camera, are
+   * not limited, so that the particles stay aligned with the map.
+   */
+  maxFps?: number
 }
+
+/** The part of MapLibre's render input that depends on the camera. */
+type CameraInput = Pick<
+  CustomRenderMethodInput,
+  'shaderData' | 'defaultProjectionData'
+>
 
 const MAX_MERCATOR_LATITUDE = 85.05112878
 const DEFAULT_SPAWN_TABLE_SIZE = 32
 // World copies that are considered at most, on either side of the primary one.
 const MAX_WORLD_COPY = 3
+// Request a delayed repaint slightly before it is due: a timer that fires just
+// after a display refresh would postpone the frame to the next one.
+const REPAINT_MARGIN_MS = 4
 
 /**
  * A MapLibre custom layer that animates particles in geographic mode.
@@ -80,11 +105,24 @@ export class GeographicStreamlineLayer implements CustomLayerInterface {
   private worldCopies: [number, number] = [0, 0]
   private previousFrameTime: DOMHighResTimeStamp | null = null
 
+  private gl: WebGL2RenderingContext | null = null
+  private overlay: AnimationOverlay | null = null
+  // The camera of the latest map frame, for drawing overlay frames in between.
+  private camera: CameraInput | null = null
+  private repaintTimer: ReturnType<typeof setTimeout> | undefined
+  private repaintDue = -Infinity
+
   constructor(
     readonly id: string,
     private readonly options: GeographicStreamlineLayerOptions
   ) {
     validateTrailScale(options.visualiserOptions.trailResolutionScale)
+    for (const name of ['overlayMaxFps', 'maxFps'] as const) {
+      const fps = options[name]
+      if (fps !== undefined && (!Number.isFinite(fps) || fps <= 0)) {
+        throw new RangeError(`${name} must be positive and finite.`)
+      }
+    }
     validateMaxDisplacement(options.visualiserOptions.maxDisplacement)
   }
 
@@ -92,18 +130,43 @@ export class GeographicStreamlineLayer implements CustomLayerInterface {
     return this._visualiser
   }
 
+  /**
+   * The WebGL context that the layer draws with, or null if it is not on a map.
+   *
+   * In overlay mode this is not the map's context. The texture of a
+   * {@link VelocityTextureField} must belong to this context, and adding the
+   * layer to a map again creates a new one.
+   */
+  get context(): WebGL2RenderingContext | null {
+    return this.gl
+  }
+
   onAdd(map: Map, gl: WebGL2RenderingContext): void {
+    // MapLibre does not call onRemove() when it replaces the whole style.
+    if (this.overlay) this.onRemove()
     this.map = map
     this.cacheCanvasSize()
     map.on('resize', this.cacheCanvasSize)
     const { numParticles, colormap, visualiserOptions } = this.options
+    if (this.options.overlay) {
+      this.overlay = new AnimationOverlay(
+        map,
+        () => {
+          if (this.camera) this.drawFrame(this.camera)
+        },
+        () => this.onRemove(),
+        this.options.overlayMaxFps ?? this.options.maxFps
+      )
+    }
+    this.gl = this.overlay?.gl ?? gl
     const visualiser = new GeographicStreamlineVisualiser(
-      gl,
-      gl.drawingBufferWidth,
-      gl.drawingBufferHeight,
+      this.gl,
+      this.gl.drawingBufferWidth,
+      this.gl.drawingBufferHeight,
       numParticles,
       visualiserOptions,
-      () => map.triggerRepaint()
+      this.requestFrame,
+      !!this.overlay
     )
     this._visualiser = visualiser
     this.isViewStale = true
@@ -111,9 +174,18 @@ export class GeographicStreamlineLayer implements CustomLayerInterface {
     this.initialisation = visualiser.initialise(colormap).then(() => {
       // The layer may have been removed in the meantime.
       if (this._visualiser !== visualiser) return
-      if (this.field) visualiser.setVelocityField(this.field, true)
+      // Start first, so that an unusable field does not block a later one.
       visualiser.start()
-      map.triggerRepaint()
+      const field = this.field
+      if (!field) return
+      try {
+        this.checkTextureContext(field)
+        visualiser.setVelocityField(field, true)
+      } catch (error) {
+        this.field = null
+        throw error
+      }
+      this.requestFrame()
     })
     this.initialisation.catch(error =>
       console.error('Failed to initialise the streamline visualiser:', error)
@@ -121,8 +193,19 @@ export class GeographicStreamlineLayer implements CustomLayerInterface {
   }
 
   onRemove(): void {
+    clearTimeout(this.repaintTimer)
+    this.repaintTimer = undefined
+    this.repaintDue = -Infinity
     this._visualiser?.destruct()
     this._visualiser = null
+    if (this.overlay) {
+      this.overlay.destruct()
+      this.overlay = null
+      // A texture is lost together with the overlay's context.
+      if (this.field && 'texture' in this.field) this.field = null
+    }
+    this.gl = null
+    this.camera = null
     this.map?.off('resize', this.cacheCanvasSize)
     this.map = null
     this.previousMatrix = null
@@ -152,11 +235,12 @@ export class GeographicStreamlineLayer implements CustomLayerInterface {
     doResetParticles: boolean = false
   ): void {
     resolveVelocityFieldMetadata(field)
+    this.checkTextureContext(field)
     this.field = field
     const visualiser = this._visualiser
     if (visualiser?.isInitialised) {
       visualiser.setVelocityField(field, doResetParticles)
-      this.map?.triggerRepaint()
+      this.requestFrame()
     }
   }
 
@@ -184,11 +268,82 @@ export class GeographicStreamlineLayer implements CustomLayerInterface {
     }
   }
 
-  render(gl: WebGL2RenderingContext, args: CustomRenderMethodInput): void {
+  render(_gl: WebGL2RenderingContext, args: CustomRenderMethodInput): void {
+    if (!this._visualiser?.isInitialised || !this.field) return
+    if (this.overlay) {
+      this.renderOverlay(this.overlay, args)
+      return
+    }
+    this.drawFrame(args)
+    this.scheduleRepaint()
+  }
+
+  /** Lets the overlay follow the map frame that MapLibre is drawing. */
+  private renderOverlay(overlay: AnimationOverlay, args: CameraInput): void {
+    const { mainMatrix, projectionTransition } = args.defaultProjectionData
+    const resized = overlay.resize()
+    if (resized) this.isViewStale = true
+    const isCurrent =
+      overlay.isAnimating &&
+      !resized &&
+      this.camera?.shaderData.variantName === args.shaderData.variantName &&
+      this.isSameCamera(mainMatrix, projectionTransition)
+    if (!isCurrent) this.camera = copyCamera(args)
+    overlay.markVisible(!isCurrent)
+  }
+
+  /** Makes sure that a frame is drawn soon. */
+  private readonly requestFrame = (): void => {
+    // A visible overlay draws by itself, without redrawing the map.
+    if (this.overlay?.isAnimating) this.overlay.requestDraw()
+    else this.map?.triggerRepaint()
+  }
+
+  /** Keeps animating, at the maximum frame rate if there is one. */
+  private scheduleRepaint(): void {
+    const { maxFps } = this.options
+    if (maxFps === undefined) {
+      this.map?.triggerRepaint()
+      return
+    }
+    const interval = 1000 / maxFps
+    // The time of the display refresh, which does not depend on how long the
+    // layers below took.
+    const now = Number(document.timeline.currentTime ?? performance.now())
+    // Count from when the frame was due rather than drawn, so that the average
+    // rate is right if the interval is not a multiple of the refresh interval.
+    const isOnSchedule =
+      now >= this.repaintDue - REPAINT_MARGIN_MS &&
+      now < this.repaintDue + interval
+    this.repaintDue = (isOnSchedule ? this.repaintDue : now) + interval
+    clearTimeout(this.repaintTimer)
+    this.repaintTimer = setTimeout(
+      () => this.map?.triggerRepaint(),
+      this.repaintDue - REPAINT_MARGIN_MS - performance.now()
+    )
+  }
+
+  /**
+   * Textures cannot be shared between contexts, so in overlay mode a texture
+   * of the map's context would silently draw nothing.
+   */
+  private checkTextureContext(field: GeographicVelocityField): void {
+    if (
+      this.overlay &&
+      'texture' in field &&
+      !this.overlay.gl.isTexture(field.texture)
+    ) {
+      throw new Error(
+        "In overlay mode, a velocity texture must belong to the layer's own WebGL context (`layer.context`)."
+      )
+    }
+  }
+
+  private drawFrame(args: CameraInput): void {
     const map = this.map
+    const gl = this.gl
     const visualiser = this._visualiser
-    const field = this.field
-    if (!map || !visualiser?.isInitialised || !field) return
+    if (!map || !gl || !visualiser?.isInitialised || !this.field) return
 
     const width = gl.drawingBufferWidth
     const height = gl.drawingBufferHeight
@@ -243,13 +398,9 @@ export class GeographicStreamlineLayer implements CustomLayerInterface {
     this.previousFrameTime = now
 
     visualiser.renderFrame(dt)
-
-    // Keep animating.
-    map.triggerRepaint()
   }
 
-  /** Returns whether the camera changed since the previous frame. */
-  private updateCamera(matrix: ArrayLike<number>, transition: number): boolean {
+  private isSameCamera(matrix: ArrayLike<number>, transition: number): boolean {
     const previous = this.previousMatrix
     let isSame =
       previous?.length === matrix.length &&
@@ -257,7 +408,13 @@ export class GeographicStreamlineLayer implements CustomLayerInterface {
     for (let i = 0; isSame && i < matrix.length; i++) {
       isSame = previous![i] === matrix[i]
     }
-    if (isSame) return false
+    return isSame
+  }
+
+  /** Returns whether the camera changed since the previous frame. */
+  private updateCamera(matrix: ArrayLike<number>, transition: number): boolean {
+    if (this.isSameCamera(matrix, transition)) return false
+    const previous = this.previousMatrix
     if (previous?.length !== matrix.length) {
       this.previousMatrix = Float64Array.from(matrix)
     } else {
@@ -270,7 +427,7 @@ export class GeographicStreamlineLayer implements CustomLayerInterface {
   /** Updates the scale at the view centre and the visible world copies. */
   private updateScale(
     map: Map,
-    args: CustomRenderMethodInput,
+    args: CameraInput,
     width: number
   ): void {
     const { cssWidth, cssHeight } = this
@@ -294,12 +451,27 @@ export class GeographicStreamlineLayer implements CustomLayerInterface {
 
   /** Returns how many world copies show a location, for the spawn table. */
   private countCopies(
-    args: CustomRenderMethodInput
+    args: CameraInput
   ): (lng: number, lat: number) => number {
     if (args.shaderData.variantName !== 'mercator') return () => 1
     const matrix = args.defaultProjectionData.mainMatrix
     const worldCopies = this.worldCopies
     return (lng, lat) => countCopiesOnScreen(matrix, lng, lat, worldCopies)
+  }
+}
+
+/** Copies the camera, since MapLibre may reuse its arrays for the next frame. */
+function copyCamera(args: CameraInput): CameraInput {
+  const data = args.defaultProjectionData
+  return {
+    shaderData: { ...args.shaderData },
+    defaultProjectionData: {
+      ...data,
+      mainMatrix: Float64Array.from(data.mainMatrix),
+      fallbackMatrix: Float64Array.from(data.fallbackMatrix),
+      tileMercatorCoords: [...data.tileMercatorCoords],
+      clippingPlane: [...data.clippingPlane]
+    }
   }
 }
 
