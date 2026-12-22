@@ -150,7 +150,8 @@ function assertNonNegativeFinite(name: string, value: number): void {
   }
 }
 
-function resolveArrowOptions(
+/** Fills in the defaults; throws if an option is invalid. */
+export function resolveArrowOptions(
   options: GeographicArrowOptions
 ): ResolvedArrowOptions {
   const spacingPx = options.spacingPx ?? DEFAULT_SPACING_PX

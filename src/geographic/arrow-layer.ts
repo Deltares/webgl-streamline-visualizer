@@ -15,6 +15,7 @@ import {
 import {
   GeographicArrowVisualiser,
   computeDyadicLevel,
+  resolveArrowOptions,
   type GeographicArrowOptions
 } from './arrow-visualiser'
 
@@ -164,7 +165,10 @@ export class GeographicArrowLayer implements CustomLayerInterface {
 
   /** Updates arrow styling options synchronously and triggers a map repaint. */
   setOptions(options: Partial<GeographicArrowOptions>): void {
-    this.arrowOptions = { ...this.arrowOptions, ...options }
+    const arrowOptions = { ...this.arrowOptions, ...options }
+    // Throws if an option is invalid; keep the previous options then.
+    resolveArrowOptions(arrowOptions)
+    this.arrowOptions = arrowOptions
     if (options.spacingPx !== undefined) this.isViewStale = true
     if (this._visualiser) {
       this._visualiser.setOptions(options)

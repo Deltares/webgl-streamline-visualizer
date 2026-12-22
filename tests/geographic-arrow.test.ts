@@ -760,6 +760,32 @@ test('validates invalid arrow options', () => {
   ).toThrow()
 })
 
+test('GeographicArrowLayer keeps its options if new ones are invalid', () => {
+  const gl = createContext()
+  const map = {
+    triggerRepaint: vi.fn(),
+    on: vi.fn(),
+    off: vi.fn()
+  } as unknown as MapLibreMap
+  const layer = new GeographicArrowLayer('invalid-options', {
+    colormap: createColormap(20),
+    arrowOptions: { spacingPx: 128 }
+  })
+  const setInvalidOptions = () => layer.setOptions({ spacingPx: 0 })
+
+  // Before the layer is added, while it is on the map and after removing it.
+  expect(setInvalidOptions).toThrow(RangeError)
+  layer.onAdd(map, gl)
+  expect(setInvalidOptions).toThrow(RangeError)
+  expect(layer.visualiser!.options.spacingPx).toBe(128)
+  layer.onRemove()
+  expect(setInvalidOptions).toThrow(RangeError)
+  layer.setOptions({ opacity: 0.5 })
+  layer.onAdd(map, gl)
+  expect(layer.visualiser!.options).toMatchObject({ spacingPx: 128, opacity: 0.5 })
+  layer.onRemove()
+})
+
 test('GeographicArrowLayer has no idle repaint loop and repaints on updates without redundant unprojects', async () => {
   const gl = createContext()
   const triggerRepaint = vi.fn()
