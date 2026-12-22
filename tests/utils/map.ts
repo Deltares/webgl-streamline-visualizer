@@ -87,19 +87,26 @@ export async function createMap(options: Partial<MapOptions> = {}): Promise<MapL
   return map
 }
 
+/**
+ * The projection data MapLibre passes to custom layers for the current camera.
+ * Redraws the map.
+ */
 export function projectionData(
   map: MapLibreMap
 ): CustomRenderMethodInput['defaultProjectionData'] {
-  const { _camera } = map as unknown as {
-    _camera: {
-      transform: {
-        getProjectionDataForCustomLayer(
-          applyGlobeMatrix: boolean
-        ): CustomRenderMethodInput['defaultProjectionData']
-      }
+  let data: CustomRenderMethodInput['defaultProjectionData'] | undefined
+  map.addLayer({
+    id: 'projection-probe',
+    type: 'custom',
+    render: (_gl, { defaultProjectionData }) => {
+      // MapLibre may reuse its arrays for later frames.
+      data = structuredClone(defaultProjectionData)
     }
-  }
-  return _camera.transform.getProjectionDataForCustomLayer(false)
+  })
+  map.redraw()
+  map.removeLayer('projection-probe')
+  if (!data) throw new Error('The map did not draw its custom layers')
+  return data
 }
 
 export function overlayCanvas(map: MapLibreMap): HTMLCanvasElement {
