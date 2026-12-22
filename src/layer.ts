@@ -1,5 +1,5 @@
 import { AnimationOverlay } from './render/animation-overlay'
-import { validateTrailScale } from './render/fade'
+import { validateMaxDisplacement, validateTrailScale } from './render/fade'
 import { debounce } from './utils/debounce'
 import {
   type CustomLayerInterface,
@@ -37,6 +37,12 @@ export interface WMSStreamlineLayerOptions {
   speedFactor: number
   fadeAmountPerSecond: number
   downsampleFactorWMS?: number
+  /**
+   * Maximum distance in CSS pixels that a particle moves between two stamps of
+   * its trail; 1 by default. Larger values render faster, but can leave gaps in
+   * the trails of small particles.
+   */
+  maxDisplacement?: number
   maxAge?: number
   /**
    * Maximum frame time step in seconds used for particle propagation, trail
@@ -44,7 +50,13 @@ export interface WMSStreamlineLayerOptions {
    * clamping.
    */
   maxDt?: number
-  trailResolutionScale?: number
+  /**
+   * Trail texture size relative to the drawing buffer: a number in (0, 1], 1 by
+   * default, or `'auto'`. Lower values render faster but give softer trails.
+   * `'auto'` is `min(1, 1 / devicePixelRatio)`, raised where needed to keep
+   * particles at least two trail texels wide. A new texture size clears the trails.
+   */
+  trailResolutionScale?: number | 'auto'
   growthRate?: number
   speedExponent?: number
   particleColor?: string
@@ -78,8 +90,6 @@ function convertMapBoundsToEpsg3857BoundingBox(
 }
 
 export class WMSStreamlineLayer implements CustomLayerInterface {
-  private static readonly MAX_PARTICLE_DISPLACEMENT = 1
-
   public readonly renderingMode = '2d'
   public readonly type = 'custom'
 
@@ -113,6 +123,7 @@ export class WMSStreamlineLayer implements CustomLayerInterface {
   private removed = false
   private listening = false
   private scalingDirty = true
+  private dimensions?: [number, number]
 
   private createReadyPromise(): Promise<boolean> {
     return new Promise(resolve => {
@@ -150,6 +161,7 @@ export class WMSStreamlineLayer implements CustomLayerInterface {
 
   constructor(id: string, options: WMSStreamlineLayerOptions) {
     validateTrailScale(options.trailResolutionScale)
+    validateMaxDisplacement(options.maxDisplacement)
     const fps = options.overlayMaxFps
     if (fps !== undefined && (!Number.isFinite(fps) || fps <= 0)) {
       throw new RangeError('overlayMaxFps must be positive and finite.')
@@ -279,6 +291,10 @@ export class WMSStreamlineLayer implements CustomLayerInterface {
       )
       this.scalingDirty = false
     }
+
+    // The size only changes with the velocity field, but the device pixel ratio
+    // can change on its own, e.g. when the window moves to another screen.
+    if (this.dimensions) this._visualiser.setDimensions(...this.dimensions)
 
     // Determine time elapsed between this frame and the previous frame.
     const now = performance.now()
@@ -538,6 +554,7 @@ export class WMSStreamlineLayer implements CustomLayerInterface {
     options: Partial<StreamlineVisualiserOptions>
   ): Promise<void> {
     validateTrailScale(options.trailResolutionScale)
+    validateMaxDisplacement(options.maxDisplacement)
     if ('trailResolutionScale' in options) {
       this.options.trailResolutionScale = options.trailResolutionScale
     }
@@ -650,6 +667,7 @@ export class WMSStreamlineLayer implements CustomLayerInterface {
     // if the size has not changed.
     const [width, height] = this.size
     this._visualiser?.setDimensions(width, height)
+    this.dimensions = [width, height]
     // Restart animation after setting the dimensions, so we can still show
     // some animation after resizing the canvas, with the old velocity field.
     this._visualiser?.start()
@@ -729,7 +747,7 @@ export class WMSStreamlineLayer implements CustomLayerInterface {
       particleSize: options.particleSize,
       speedFactor: options.speedFactor,
       fadeAmountPerSecond: options.fadeAmountPerSecond,
-      maxDisplacement: WMSStreamlineLayer.MAX_PARTICLE_DISPLACEMENT,
+      maxDisplacement: options.maxDisplacement ?? 1,
       maxAge: options.maxAge ?? 1.0,
       maxDt: options.maxDt,
       trailResolutionScale: options.trailResolutionScale,

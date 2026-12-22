@@ -1,5 +1,5 @@
 import { blendCanvas, blendTransparentCanvas } from '../render/canvas-blend'
-import { trailSize, validateTrailScale } from '../render/fade'
+import { resizeTrailTexture, trailSize, validateMaxDisplacement, validateTrailScale } from '../render/fade'
 import { clampFrameDt } from '../utils/frame-time'
 import { DensityGrid, bindDensity } from '../render/density'
 import { PERIMETER_BINS, PerimeterTree } from '../render/perimeter-tree'
@@ -175,6 +175,7 @@ export class GeographicStreamlineVisualiser {
     this.height = height
     this._numParticles = numParticles
     validateTrailScale(options.trailResolutionScale)
+    validateMaxDisplacement(options.maxDisplacement)
     this._options = { ...options }
     this.onProgramsReady = onProgramsReady
     this.programs = new GeographicProgramCache(
@@ -254,7 +255,7 @@ export class GeographicStreamlineVisualiser {
 
     this.transformFeedback = gl.createTransformFeedback()
     this.resetParticleStorage()
-    this.resetTrailTexture()
+    this.updateTrailTexture()
     this.setColorMap(colormap)
     this.particleTexture = createParticleTexture(gl, this._options)
     this.particleKey = particleTextureKey(this._options)
@@ -337,11 +338,16 @@ export class GeographicStreamlineVisualiser {
   }
 
   setDimensions(width: number, height: number): void {
-    if (this.width === width && this.height === height) return
+    if (this.width === width && this.height === height) {
+      // Browser zoom can change only the device pixel ratio.
+      if (this.isInitialised) this.updateTrailTexture()
+      this.dtMin = this.computeMinimumTimeStep()
+      return
+    }
     this.width = width
     this.height = height
     if (this.isInitialised) {
-      this.resetTrailTexture()
+      this.updateTrailTexture()
       this.releaseMagnitudeCache()
     }
     this.isInflowTreeStale = true
@@ -435,6 +441,7 @@ export class GeographicStreamlineVisualiser {
     const gl = this.gl
     const previous = this._options
     validateTrailScale(options.trailResolutionScale)
+    validateMaxDisplacement(options.maxDisplacement)
     this._options = { ...previous, ...options }
     this.invalidateRenderTargets(previous)
     const wasDensityActive = !!(
@@ -490,11 +497,7 @@ export class GeographicStreamlineVisualiser {
   }
 
   private invalidateRenderTargets(previous: StreamlineVisualiserOptions): void {
-    const scaleChanged =
-      (previous.trailResolutionScale ?? 1) !== (this._options.trailResolutionScale ?? 1)
-    if (this.trailTexture && scaleChanged) {
-      this.resetTrailTexture()
-    }
+    if (this.trailTexture) this.updateTrailTexture()
     if (previous.boundaryOverlay !== this._options.boundaryOverlay) {
       this.invalidateMagnitudeCache()
     }
@@ -663,8 +666,10 @@ export class GeographicStreamlineVisualiser {
     this.fadeRenderer!.render(this.computeFadeAmount(dt))
 
     const needSubstepping = dt > this.dtMin
+    // Round up, so that steps stay within the maximum displacement; the
+    // tolerance absorbs rounding errors.
     const numSubSteps = needSubstepping
-      ? Math.min(Math.floor(dt / this.dtMin), this.MAX_NUM_SUBSTEPS)
+      ? Math.min(Math.ceil(dt / this.dtMin - 1e-3), this.MAX_NUM_SUBSTEPS)
       : 1
 
     const dtSub = needSubstepping ? dt / numSubSteps : dt
@@ -1233,17 +1238,11 @@ export class GeographicStreamlineVisualiser {
     const [maxU, maxV] =
       this.fieldMeta.maxVelocity ??
       (this.colormap ? [this.colormap.end, 0] : [0, 0])
-    const maxSpeed = Math.hypot(maxU, maxV)
-    // Clip units per second, as in the propagation shader; one clip unit is
-    // half the drawing buffer's height in pixels.
-    const curve = this.speedCurve
-    const clipSpeed =
-      curve.exponent === 0
-        ? curve.baseFactor
-        : curve.factor * Math.pow(maxSpeed, curve.exponent)
-    const pixelsPerSecond = clipSpeed * 0.5 * this.height
-    if (Number.isNaN(pixelsPerSecond) || pixelsPerSecond <= 0) return Infinity
-    return this._options.maxDisplacement / pixelsPerSecond
+    return this.speedCurve.minimumTimeStep(
+      Math.hypot(maxU, maxV),
+      this.height,
+      this._options.maxDisplacement
+    )
   }
 
   private computeFadeAmount(dt: number): number {
@@ -1290,19 +1289,13 @@ export class GeographicStreamlineVisualiser {
     this.outputBuffers = input
   }
 
-  private resetTrailTexture(): void {
-    // Only allocate storage; attaching it to the fade renderer's framebuffer
-    // clears it.
-    this.trail = trailSize(this.width, this.height, this._options.trailResolutionScale)
-    this.gl.deleteTexture(this.trailTexture)
-    this.trailTexture = createTexture(
-      this.gl,
-      this.gl.LINEAR,
-      null,
-      this.trail.width,
-      this.trail.height
-    )
-    this.fadeRenderer?.setTrailTexture(this.trailTexture)
+  private updateTrailTexture(): void {
+    const trail = trailSize(this.width, this.height, this._options)
+    const texture = resizeTrailTexture(this.gl, this.trailTexture, this.trail, trail)
+    if (texture === this.trailTexture) return
+    this.trail = trail
+    this.trailTexture = texture
+    this.fadeRenderer?.setTrailTexture(texture)
   }
 
   private uploadSpawnTable(table: SpawnTable): void {

@@ -1156,3 +1156,191 @@ test('handles zero, negative, and non-finite dt safely in StreamlineVisualiser',
   }
   expect(gl.getError()).toBe(gl.NO_ERROR)
 })
+
+/** Renders frames of a particle moving right at `speed` CSS pixels per frame. */
+async function renderTrail(dpr: number, speed: number, particleSize: number) {
+  vi.stubGlobal('devicePixelRatio', dpr)
+  const [width, height] = [256 * dpr, 32 * dpr]
+  const gl = createWebGl2Context()
+  const { visualiser, internals } = await createVisualiser(gl, {
+    width,
+    height,
+    numParticles: 1,
+    velocityImage: createConstantVelocityImage(4, 4, 1, 0),
+    options: {
+      particleSize,
+      speedFactor: (speed * 60) / 16, // One clip unit is 16 CSS pixels high.
+      speedExponent: 1,
+      fadeAmountPerSecond: 0,
+      growthRate: 1000,
+      maxAge: 100
+    }
+  })
+  internals.particlePropagator.buffers.initialise(
+    new Float32Array([-0.9, 0.01, 1, 0]),
+    new Float32Array([1])
+  )
+  visualiser.start()
+  const update = vi.spyOn(internals.particlePropagator, 'update')
+  const frames = Math.ceil(160 / speed)
+  for (let i = 0; i < frames; i++) visualiser.renderFrame(1 / 60)
+
+  const pixels = readTexture(gl, internals.trailTexture, width, height)
+  let weakest = 255
+  for (let x = width / 4; x < width / 2; x++) {
+    let peak = 0
+    for (let y = 0; y < height; y++) {
+      peak = Math.max(peak, pixels[4 * (y * width + x) + 3]!)
+    }
+    weakest = Math.min(weakest, peak)
+  }
+  expect(gl.getError()).toBe(gl.NO_ERROR)
+  return { substeps: update.mock.calls.length / frames, weakest }
+}
+
+test.each([2, 3, 4, 6])('substeps match and trails have no gaps at DPR 1 and 2 for %i px particles', async particleSize => {
+  try {
+    for (const [speed, substeps] of [[1, 1], [1.5, 2], [1.95, 2], [8, 8]] as const) {
+      for (const dpr of [1, 2]) {
+        const trail = await renderTrail(dpr, speed, particleSize)
+        expect(trail.substeps).toBe(substeps)
+        // Gaps are 0; a 1 px dot between two pixels is about half as strong.
+        expect(trail.weakest).toBeGreaterThan(64)
+      }
+    }
+  } finally {
+    vi.unstubAllGlobals()
+  }
+})
+
+test('a new device pixel ratio changes the time step without a resize', async () => {
+  const { visualiser, internals } = await createVisualiser(createWebGl2Context())
+  const before = internals.dtMin
+  try {
+    vi.stubGlobal('devicePixelRatio', globalThis.devicePixelRatio * 2)
+    visualiser.setDimensions(16, 16)
+    expect(internals.dtMin).toBeCloseTo(2 * before, 6)
+  } finally {
+    vi.unstubAllGlobals()
+  }
+})
+
+test("trailResolutionScale 'auto' follows the device pixel ratio and particle size", async () => {
+  const gl = createWebGl2Context()
+  try {
+    vi.stubGlobal('devicePixelRatio', 1)
+    const { visualiser, internals } = await createVisualiser(gl, {
+      options: { particleSize: 4, trailResolutionScale: 'auto' }
+    })
+    expect(internals.trail).toEqual({ width: 16, height: 16 })
+
+    vi.stubGlobal('devicePixelRatio', 2)
+    visualiser.setDimensions(16, 16)
+    expect(internals.trail).toEqual({ width: 8, height: 8 })
+
+    // The same texture size keeps the trails.
+    const texture = internals.trailTexture
+    fillTrailTexture(gl, internals, [1, 1, 1, 1])
+    const before = readTexture(gl, texture, 8, 8)
+    expect(before.some(value => value > 0)).toBe(true)
+    visualiser.setDimensions(16, 16)
+    await visualiser.updateOptions({ particleSize: 8 })
+    await visualiser.updateOptions({ trailResolutionScale: 0.5 })
+    await visualiser.updateOptions({ trailResolutionScale: 'auto' })
+    expect(internals.trailTexture).toBe(texture)
+    expect(readTexture(gl, texture, 8, 8)).toEqual(before)
+
+    await visualiser.updateOptions({ particleSize: 2 })
+    expect(internals.trail).toEqual({ width: 16, height: 16 })
+    expect(gl.isTexture(texture)).toBe(false)
+    expect(gl.getError()).toBe(gl.NO_ERROR)
+  } finally {
+    vi.unstubAllGlobals()
+  }
+})
+
+test.each([
+  [2, 2],
+  [3, 2],
+  [4, 2],
+  [8, 4]
+])('draws %i px particles %i trail texels wide at DPR 2 and automatic scale', async (particleSize, texels) => {
+  const gl = createWebGl2Context()
+  try {
+    vi.stubGlobal('devicePixelRatio', 2)
+    const { visualiser, internals } = await createVisualiser(gl, {
+      width: 64,
+      height: 64,
+      numParticles: 1,
+      velocityImage: createConstantVelocityImage(4, 4, 1, 0),
+      options: {
+        particleSize,
+        trailResolutionScale: 'auto',
+        speedFactor: 1e-6,
+        growthRate: 1000,
+        maxAge: 100
+      }
+    })
+    internals.particlePropagator.buffers.initialise(
+      new Float32Array([0, 0, 1, 0]),
+      new Float32Array([1])
+    )
+    visualiser.start()
+    visualiser.renderFrame(1e-3)
+    const { width, height } = internals.trail
+    const pixels = readTexture(gl, internals.trailTexture, width, height)
+    const columns = new Set<number>()
+    for (let i = 0; i < width * height; i++) {
+      if (pixels[4 * i + 3]! > 0) columns.add(i % width)
+    }
+    expect(columns.size).toBe(texels)
+    expect(gl.getError()).toBe(gl.NO_ERROR)
+  } finally {
+    vi.unstubAllGlobals()
+  }
+})
+
+test('the time step follows the speed curve', async () => {
+  const { visualiser, internals } = await createVisualiser(createWebGl2Context(), {
+    velocityImage: createConstantVelocityImage(4, 4, 0.25, 0),
+    options: { speedFactor: 1, speedExponent: 1, maxDisplacement: 1 }
+  })
+  const linear = internals.dtMin
+  // The curves meet at the end of the colormap, so slow flow is faster below it.
+  const { end } = createColormap()
+  const ratio = (exponent: number) => Math.pow(0.25 / end, exponent - 1)
+  for (const exponent of [0.5, 2]) {
+    await visualiser.updateOptions({ speedExponent: exponent })
+    expect(internals.dtMin * ratio(exponent)).toBeCloseTo(linear, 6)
+  }
+  await visualiser.updateOptions({ speedExponent: 0 })
+  expect(internals.dtMin).toBeCloseTo(0.25 * linear, 6)
+})
+
+test('the time step limits the distance in every direction', async () => {
+  const dtMin = async (u: number, v: number) => {
+    const { internals } = await createVisualiser(createWebGl2Context(), {
+      width: 32,
+      velocityImage: createConstantVelocityImage(4, 4, u, v),
+      options: { speedFactor: 1, speedExponent: 1 }
+    })
+    return internals.dtMin
+  }
+  const straight = await dtMin(1, 0)
+  expect(await dtMin(0, 1)).toBeCloseTo(straight, 6)
+  expect(await dtMin(1, 1)).toBeCloseTo(straight / Math.SQRT2, 6)
+})
+
+test('an undefined maxDisplacement is the default of 1 CSS pixel', async () => {
+  const { visualiser, internals } = await createVisualiser(createWebGl2Context(), {
+    options: { maxDisplacement: 1 }
+  })
+  const before = internals.dtMin
+  await visualiser.updateOptions({ maxDisplacement: undefined })
+  expect(internals.dtMin).toBe(before)
+})
+
+test.each([0, -1, Number.NaN])('rejects a maxDisplacement of %s', async maxDisplacement => {
+  const { visualiser } = await createVisualiser(createWebGl2Context())
+  await expect(visualiser.updateOptions({ maxDisplacement })).rejects.toThrow(RangeError)
+})

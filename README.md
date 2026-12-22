@@ -160,6 +160,28 @@ when the layer is added again. Set a field with a new texture then, as the old
 one is lost with its context. Velocity fields that are uploaded by the library,
 such as `RegularVelocityChunk`, need no special care.
 
+### Trail resolution
+
+Trails are drawn into a texture as large as the drawing buffer. On high-DPI
+screens a smaller texture saves GPU time and memory. Both visualisers and both
+layers accept `trailResolutionScale`, a number in (0, 1] or `'auto'`:
+
+```ts
+await layer.setVisualiserOptions({ trailResolutionScale: 'auto' })
+```
+
+- `1` (the default) draws trails at device resolution, for the sharpest result.
+- `'auto'` uses `min(1, 1 / devicePixelRatio)`: one trail texel per CSS pixel.
+  At a device pixel ratio of 2 this takes a quarter of the memory. Trails look
+  softer, with less smooth edges. The rest of the image stays sharp.
+
+A particle is drawn half its `particleSize` wide, in CSS pixels. `'auto'` keeps
+at least two texels across it, or across the short side of a rectangle, so it
+lowers the resolution less for particles smaller than 4. At a ratio of 2, a
+`particleSize` of 3 gives a scale of 0.67, and 2 or less stays at full
+resolution. The scale follows changes of the particle size and the device pixel
+ratio. Trails are cleared when the texture size changes.
+
 ### Adaptive particle density
 
 Both visualisers accept two independent options, off by default. Try them in
