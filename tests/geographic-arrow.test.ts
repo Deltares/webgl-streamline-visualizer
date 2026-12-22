@@ -22,6 +22,7 @@ import {
   type VelocityTextureField
 } from '@/geographic/regular-velocity-chunk'
 import { Colormap } from '@/utils/colormap'
+import { globalField as globalFieldOf } from './utils/geographic'
 
 const WIDTH = 256
 const HEIGHT = 256
@@ -99,27 +100,7 @@ function globalField(
   f: (lon: number, lat: number) => [number, number],
   spacing = 5
 ): RegularVelocityChunk {
-  const nx = Math.round(360 / spacing)
-  const ny = Math.round(180 / spacing) + 1
-  const grid: RegularGrid = {
-    crs: 'EPSG:4326',
-    nx,
-    ny,
-    x0: -180 + spacing / 2,
-    y0: 90,
-    dx: spacing,
-    dy: -spacing
-  }
-  const u = new Float32Array(nx * ny)
-  const v = new Float32Array(nx * ny)
-  for (let row = 0; row < ny; row++) {
-    for (let col = 0; col < nx; col++) {
-      const [ui, vi] = f(grid.x0 + col * spacing, grid.y0 - row * spacing)
-      u[row * nx + col] = ui
-      v[row * nx + col] = vi
-    }
-  }
-  return RegularVelocityChunk.fromComponents(grid, u, v)
+  return globalFieldOf(f, spacing)
 }
 
 function readPixels(
