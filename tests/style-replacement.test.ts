@@ -236,8 +236,13 @@ for (const { name, create } of layerTypes) {
     for (const event of ['styledataloading', 'remove'] as const) {
       const [first, second] = [await createMap(), await createMap()]
       const layer = create()
-      // Runs before the layer's own listener for the same event.
-      first.on(event, () => second.addLayer(layer))
+      // Runs before the layer's own listener for the same event, unlike a
+      // listener of once(). The clean-up of the test fires `remove` again.
+      const moveLayer = () => {
+        first.off(event, moveLayer)
+        second.addLayer(layer)
+      }
+      first.on(event, moveLayer)
       first.addLayer(layer)
       await initialise(layer)
       if (event === 'remove') first.remove()
