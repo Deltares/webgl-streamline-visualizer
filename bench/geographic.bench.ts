@@ -12,7 +12,7 @@ import {
   createColormap,
   createContext,
   createOptions,
-  globalField,
+  globalLandField,
   measure,
   mercatorShaderData,
   report,
@@ -44,10 +44,10 @@ for (const [name, numParticles, options] of cases) {
     )
     await visualiser.initialise(createColormap())
     await visualiser.prepare(mercatorShaderData)
-    visualiser.setVelocityField(globalField(), true)
+    visualiser.setVelocityField(globalLandField(), true)
     visualiser.start()
 
-    const spawnTable = worldSpawnTable()
+    const spawnTable = worldSpawnTable(32)
     const view = (cameraChanged: boolean, offset = 0): GeographicView => ({
       shaderData: mercatorShaderData,
       projectionData: worldProjection(offset),

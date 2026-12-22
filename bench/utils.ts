@@ -1,16 +1,13 @@
-import {
-  RegularVelocityChunk,
-  type RegularGrid
-} from '@/geographic/regular-velocity-chunk'
+import type { RegularVelocityChunk } from '@/geographic/regular-velocity-chunk'
 import type {
   ProjectionShaderData,
   ProjectionUniformData
 } from '@/geographic/programs'
-import type { SpawnTable } from '@/geographic/visualiser'
 import { StreamlineStyle } from '@/render'
 import { Colormap } from '@/utils/colormap'
 import { VelocityImage } from '@/utils/velocity-image'
 import type { StreamlineVisualiserOptions } from '@/visualiser'
+import { globalField, worldSpawnTable } from '../tests/utils/geographic'
 
 /** Drawing-buffer size; defaults to a 4K (or 1920 × 1080 CSS px at DPR 2) screen. */
 export const WIDTH = Number(import.meta.env['VITE_BENCH_WIDTH'] ?? 3840)
@@ -173,55 +170,17 @@ export function worldProjection(offset = 0): ProjectionUniformData {
   }
 }
 
-export function worldSpawnTable(size = 32): SpawnTable {
-  const data = new Float32Array(4 * size * size)
-  for (let row = 0; row < size; row++) {
-    for (let column = 0; column < size; column++) {
-      const x = (column + 0.5) / size
-      const y = (row + 0.5) / size
-      const lon = (x - 0.5) * 2 * Math.PI
-      const lat = Math.atan(Math.sinh(Math.PI * (1 - 2 * y)))
-      data.set(
-        [
-          Math.cos(lat) * Math.cos(lon),
-          Math.cos(lat) * Math.sin(lon),
-          Math.sin(lat),
-          1
-        ],
-        4 * (row * size + column)
-      )
-    }
-  }
-  return { width: size, height: size, data }
+/** A global field with land patches, on a grid of `spacing` degrees. */
+export function globalLandField(spacing = 0.5): RegularVelocityChunk {
+  return globalField((lon, lat) => {
+    const land = Math.sin(lon * 0.05) * Math.cos(lat * 0.07) > 0.6
+    return land
+      ? [Number.NaN, Number.NaN]
+      : [
+          10 * Math.cos((lat * Math.PI) / 90),
+          4 * Math.sin((lon * Math.PI) / 45)
+        ]
+  }, spacing)
 }
 
-/** A global field with land patches, on a grid of `spacing` degrees. */
-export function globalField(spacing = 0.5): RegularVelocityChunk {
-  const nx = Math.round(360 / spacing)
-  const ny = Math.round(180 / spacing) + 1
-  const grid: RegularGrid = {
-    crs: 'EPSG:4326',
-    nx,
-    ny,
-    x0: -180 + spacing / 2,
-    y0: 90,
-    dx: spacing,
-    dy: -spacing
-  }
-  const u = new Float32Array(nx * ny)
-  const v = new Float32Array(nx * ny)
-  for (let row = 0; row < ny; row++) {
-    for (let column = 0; column < nx; column++) {
-      const lon = grid.x0 + column * spacing
-      const lat = 90 - row * spacing
-      const land = Math.sin(lon * 0.05) * Math.cos(lat * 0.07) > 0.6
-      u[row * nx + column] = land
-        ? Number.NaN
-        : 10 * Math.cos((lat * Math.PI) / 90)
-      v[row * nx + column] = land
-        ? Number.NaN
-        : 4 * Math.sin((lon * Math.PI) / 45)
-    }
-  }
-  return RegularVelocityChunk.fromComponents(grid, u, v)
-}
+export { worldSpawnTable }

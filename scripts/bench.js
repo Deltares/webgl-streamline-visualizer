@@ -10,13 +10,15 @@
 import { spawnSync } from 'node:child_process'
 import {
   cpSync,
+  mkdirSync,
   mkdtempSync,
   readFileSync,
   symlinkSync,
   writeFileSync
 } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { dirname, extname, join, resolve, sep } from 'node:path'
+import process from 'node:process'
 import { parseArgs } from 'node:util'
 
 const { values } = parseArgs({
@@ -29,6 +31,39 @@ const { values } = parseArgs({
 })
 
 const root = resolve(import.meta.dirname, '..')
+const vp = join(root, 'node_modules', 'vite-plus', 'bin', 'vp')
+// Shared fixtures outside bench/ that the benchmarks import.
+const sharedFiles = ['vitest.bench.config.ts', 'tests/utils/geographic.ts']
+
+/** A JSON file inside the working directory, as given on the command line. */
+function jsonPath(value) {
+  const cwd = process.cwd()
+  const path = resolve(cwd, value)
+  if (!path.startsWith(cwd + sep) || extname(path) !== '.json') {
+    throw new Error('Expected a .json file inside the working directory.')
+  }
+  return path
+}
+
+/** The full hash of the commit a ref names, rejecting anything option-like. */
+function commitOf(ref) {
+  if (!/^\w[\w./@^~{}-]*$/.test(ref)) throw new Error('Invalid git ref.')
+  const hash = git(
+    root,
+    'rev-parse',
+    '--verify',
+    '--end-of-options',
+    `${ref}^{commit}`
+  )
+  if (!/^[0-9a-f]{40,64}$/.test(hash)) throw new Error('Invalid git ref.')
+  return hash
+}
+
+function shortHash(value) {
+  return typeof value === 'string' && /^[0-9a-f]{7,64}$/.test(value)
+    ? value.slice(0, 7)
+    : 'unknown'
+}
 
 function git(cwd, ...args) {
   const result = spawnSync('git', args, { cwd, encoding: 'utf8' })
@@ -38,15 +73,15 @@ function git(cwd, ...args) {
 
 function run(cwd) {
   const args = [
-    'vp',
+    vp,
     'test',
     'run',
     '--config',
     'vitest.bench.config.ts',
     '--silent=false'
   ]
-  if (values.filter) args.push('-t', values.filter)
-  const result = spawnSync('npx', args, {
+  if (values.filter) args.push(`--testNamePattern=${values.filter}`)
+  const result = spawnSync(process.execPath, args, {
     cwd,
     encoding: 'utf8',
     maxBuffer: 64 * 1024 * 1024
@@ -66,16 +101,16 @@ function run(cwd) {
 }
 
 function runAt(ref) {
-  const commit = git(root, 'rev-parse', '--short', ref)
+  const commit = commitOf(ref)
   const dir = mkdtempSync(join(tmpdir(), 'streamline-bench-'))
   git(root, 'worktree', 'add', '--detach', dir, commit)
   try {
     symlinkSync(join(root, 'node_modules'), join(dir, 'node_modules'))
     cpSync(join(root, 'bench'), join(dir, 'bench'), { recursive: true })
-    cpSync(
-      join(root, 'vitest.bench.config.ts'),
-      join(dir, 'vitest.bench.config.ts')
-    )
+    for (const file of sharedFiles) {
+      mkdirSync(dirname(join(dir, file)), { recursive: true })
+      cpSync(join(root, file), join(dir, file))
+    }
     return { commit, results: run(dir) }
   } finally {
     git(root, 'worktree', 'remove', '--force', dir)
@@ -120,16 +155,22 @@ function printTable(results, base) {
   }
 }
 
+// Check the file arguments before the (long) benchmark run.
+const outPath = values.out ? jsonPath(values.out) : null
+const base = values.compare
+  ? JSON.parse(readFileSync(jsonPath(values.compare), 'utf8'))
+  : null
+
 const { commit, results } = values.ref
   ? runAt(values.ref)
-  : { commit: git(root, 'rev-parse', '--short', 'HEAD'), results: run(root) }
+  : { commit: git(root, 'rev-parse', 'HEAD'), results: run(root) }
 
 const report = { commit, date: new Date().toISOString(), results }
-if (values.out)
-  writeFileSync(values.out, `${JSON.stringify(report, null, 2)}\n`)
+if (outPath) writeFileSync(outPath, `${JSON.stringify(report, null, 2)}\n`)
 
-const base = values.compare
-  ? JSON.parse(readFileSync(values.compare, 'utf8'))
-  : null
-if (base) console.log(`Comparing ${commit} against ${base.commit}.`)
+if (base) {
+  console.log(
+    `Comparing ${shortHash(commit)} against ${shortHash(base.commit)}.`
+  )
+}
 printTable(results, base?.results)
