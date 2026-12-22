@@ -1,5 +1,5 @@
 import { WMSOverlay } from './render/wms-overlay'
-import { validateTrailScale } from './render/fade'
+import { validateMaxDisplacement, validateTrailScale } from './render/fade'
 import { debounce } from './utils/debounce'
 import {
   type CustomLayerInterface,
@@ -123,6 +123,7 @@ export class WMSStreamlineLayer implements CustomLayerInterface {
   private removed = false
   private listening = false
   private scalingDirty = true
+  private dimensions?: [number, number]
 
   private createReadyPromise(): Promise<boolean> {
     return new Promise(resolve => {
@@ -160,6 +161,7 @@ export class WMSStreamlineLayer implements CustomLayerInterface {
 
   constructor(id: string, options: WMSStreamlineLayerOptions) {
     validateTrailScale(options.trailResolutionScale)
+    validateMaxDisplacement(options.maxDisplacement)
     const fps = options.overlayMaxFps
     if (fps !== undefined && (!Number.isFinite(fps) || fps <= 0)) {
       throw new RangeError('overlayMaxFps must be positive and finite.')
@@ -287,6 +289,10 @@ export class WMSStreamlineLayer implements CustomLayerInterface {
       )
       this.scalingDirty = false
     }
+
+    // The size only changes with the velocity field, but the device pixel ratio
+    // can change on its own, e.g. when the window moves to another screen.
+    if (this.dimensions) this._visualiser.setDimensions(...this.dimensions)
 
     // Determine time elapsed between this frame and the previous frame.
     const now = performance.now()
@@ -546,6 +552,7 @@ export class WMSStreamlineLayer implements CustomLayerInterface {
     options: Partial<StreamlineVisualiserOptions>
   ): Promise<void> {
     validateTrailScale(options.trailResolutionScale)
+    validateMaxDisplacement(options.maxDisplacement)
     if ('trailResolutionScale' in options) {
       this.options.trailResolutionScale = options.trailResolutionScale
     }
@@ -658,6 +665,7 @@ export class WMSStreamlineLayer implements CustomLayerInterface {
     // if the size has not changed.
     const [width, height] = this.size
     this._visualiser?.setDimensions(width, height)
+    this.dimensions = [width, height]
     // Restart animation after setting the dimensions, so we can still show
     // some animation after resizing the canvas, with the old velocity field.
     this._visualiser?.start()

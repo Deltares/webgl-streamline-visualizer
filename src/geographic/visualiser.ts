@@ -1,4 +1,4 @@
-import { trailSize, validateTrailScale } from '../render/fade'
+import { trailSize, validateMaxDisplacement, validateTrailScale } from '../render/fade'
 import { clampFrameDt } from '../utils/frame-time'
 import { DensityGrid, bindDensity } from '../render/density'
 import { PERIMETER_BINS, PerimeterTree } from '../render/perimeter-tree'
@@ -171,6 +171,7 @@ export class GeographicStreamlineVisualiser {
     this.height = height
     this._numParticles = numParticles
     validateTrailScale(options.trailResolutionScale)
+    validateMaxDisplacement(options.maxDisplacement)
     this._options = { ...options }
     this.onProgramsReady = onProgramsReady
     this.programs = new GeographicProgramCache(
@@ -435,6 +436,7 @@ export class GeographicStreamlineVisualiser {
     const gl = this.gl
     const previous = this._options
     validateTrailScale(options.trailResolutionScale)
+    validateMaxDisplacement(options.maxDisplacement)
     this._options = { ...previous, ...options }
     this.invalidateRenderTargets(previous)
     const wasDensityActive = !!(

@@ -15,6 +15,12 @@ export function validateTrailScale(scale: number | 'auto' = 1): void {
   }
 }
 
+export function validateMaxDisplacement(maxDisplacement = 1): void {
+  if (!(maxDisplacement > 0)) {
+    throw new RangeError('maxDisplacement must be positive.')
+  }
+}
+
 /**
  * Returns one trail texel per CSS pixel, or more if the particles would
  * otherwise be less than two texels wide. Never exceeds the device resolution.

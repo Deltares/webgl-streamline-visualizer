@@ -1299,3 +1299,25 @@ test.each([
     vi.unstubAllGlobals()
   }
 })
+
+test('the time step follows the speed curve', async () => {
+  const { visualiser, internals } = await createVisualiser(createWebGl2Context(), {
+    velocityImage: createConstantVelocityImage(4, 4, 0.25, 0),
+    options: { speedFactor: 1, speedExponent: 1, maxDisplacement: 1 }
+  })
+  const linear = internals.dtMin
+  // The curves meet at the end of the colormap, so slow flow is faster below it.
+  const { end } = createColormap()
+  const ratio = (exponent: number) => Math.pow(0.25 / end, exponent - 1)
+  for (const exponent of [0.5, 2]) {
+    await visualiser.updateOptions({ speedExponent: exponent })
+    expect(internals.dtMin * ratio(exponent)).toBeCloseTo(linear, 6)
+  }
+  await visualiser.updateOptions({ speedExponent: 0 })
+  expect(internals.dtMin).toBeCloseTo(0.25 * linear, 6)
+})
+
+test.each([0, -1, Number.NaN])('rejects a maxDisplacement of %s', async maxDisplacement => {
+  const { visualiser } = await createVisualiser(createWebGl2Context())
+  await expect(visualiser.updateOptions({ maxDisplacement })).rejects.toThrow(RangeError)
+})
