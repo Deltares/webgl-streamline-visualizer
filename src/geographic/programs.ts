@@ -5,7 +5,7 @@ import perimeterFragmentSource from '../shaders/geo_perimeter.frag.glsl'
 import renderVertexBody from '../shaders/geo_render.vert.glsl'
 import finalVertexBody from '../shaders/geo_final.vert.glsl'
 import placeholderFragmentSource from '../shaders/placeholder.frag.glsl'
-import renderFragmentSource from '../shaders/geo_render.frag.glsl'
+import renderFragmentSource from '../shaders/render.frag.glsl'
 import finalFragmentSource from '../shaders/geo_final.frag.glsl'
 import magnitudeFragmentSource from '../shaders/geo_magnitude.frag.glsl'
 

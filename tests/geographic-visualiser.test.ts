@@ -3090,7 +3090,7 @@ test('renders the final particle directly from a non-square particle count', asy
   const draw = vi.spyOn(gl, 'drawArraysInstanced')
   const upload = vi.spyOn(gl, 'texSubImage2D')
   internals.drawParticles(programs, false)
-  expect(draw).toHaveBeenCalledWith(gl.POINTS, 0, 1, numParticles)
+  expect(draw).toHaveBeenCalledWith(gl.TRIANGLE_STRIP, 0, 4, numParticles)
 
   expect(upload).not.toHaveBeenCalled()
   const pixels = new Uint8Array(WIDTH * HEIGHT * 4)
