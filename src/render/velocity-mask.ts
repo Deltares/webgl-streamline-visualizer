@@ -37,6 +37,7 @@ export class VelocityMask {
     const colorMask: ColorMask = gl.getParameter(gl.COLOR_WRITEMASK)
     const vertexArray = gl.getParameter(gl.VERTEX_ARRAY_BINDING)
     const program = gl.getParameter(gl.CURRENT_PROGRAM)
+    const texture = gl.getParameter(gl.TEXTURE_BINDING_2D)
     const enabled = [
       gl.BLEND,
       gl.SCISSOR_TEST,
@@ -71,7 +72,7 @@ export class VelocityMask {
     gl.viewport(0, 0, width, height)
     gl.bindVertexArray(this.vertexArray)
     this.program.use()
-    // Sample from the active unit; like any upload, this leaves it unbound.
+    // Sample from the active unit.
     gl.uniform1i(
       this.program.getUniformLocation('u_raw'),
       gl.getParameter(gl.ACTIVE_TEXTURE) - gl.TEXTURE0
@@ -79,7 +80,8 @@ export class VelocityMask {
     gl.bindTexture(gl.TEXTURE_2D, raw)
     gl.drawArrays(gl.TRIANGLES, 0, 3)
 
-    gl.bindTexture(gl.TEXTURE_2D, null)
+    // Skip a texture that this update has replaced.
+    gl.bindTexture(gl.TEXTURE_2D, gl.isTexture(texture) ? texture : null)
     gl.useProgram(program)
     gl.bindVertexArray(vertexArray)
     gl.viewport(...viewport)

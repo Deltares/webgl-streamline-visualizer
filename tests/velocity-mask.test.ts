@@ -33,7 +33,7 @@ test.each([
   [4, [0, 1, 127, 128, 254, 255], false],
   [4, [0, 1, 127, 128, 254, 255], true]
 ] as const)(
-  'the GPU mask equals the CPU mask for %i channels, alphas %j, premultiply %s',
+  'the GPU mask equals the CPU mask for %i channels, alphas %j, premultiply and flip %s',
   async (channels, alphas, premultiply) => {
     const gl = createWebGl2Context()
     const image = exhaustiveImage(channels, [...alphas])
@@ -46,6 +46,7 @@ test.each([
     const { visualiser, internals } = await createVisualiser(gl)
     // MapLibre leaves this on after uploading its own images.
     gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, premultiply)
+    gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, premultiply)
     visualiser.setVelocityImage(image, false)
     const actual = readTexture(gl, internals.velocityTexture, width, height)
 
@@ -53,6 +54,7 @@ test.each([
     expect(withoutBlue(actual).findIndex((v, i) => v !== expected[i])).toBe(-1)
     expect(bytes(image).findIndex((v, i) => v !== original[i])).toBe(-1)
     expect(gl.getParameter(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL)).toBe(premultiply)
+    expect(gl.getParameter(gl.UNPACK_FLIP_Y_WEBGL)).toBe(premultiply)
     gl.bindTexture(gl.TEXTURE_2D, internals.velocityTexture)
     for (const filter of [gl.TEXTURE_MIN_FILTER, gl.TEXTURE_MAG_FILTER]) {
       expect(gl.getTexParameter(gl.TEXTURE_2D, filter)).toBe(gl.LINEAR)
@@ -107,12 +109,14 @@ test('the mask pass works in and restores arbitrary WebGL state', async () => {
   gl.bindFramebuffer(gl.READ_FRAMEBUFFER, read)
   gl.bindVertexArray(vertexArray)
   gl.activeTexture(gl.TEXTURE5)
+  gl.bindTexture(gl.TEXTURE_2D, gl.createTexture())
   const names = [
     gl.DRAW_FRAMEBUFFER_BINDING,
     gl.READ_FRAMEBUFFER_BINDING,
     gl.VERTEX_ARRAY_BINDING,
     gl.CURRENT_PROGRAM,
     gl.ACTIVE_TEXTURE,
+    gl.TEXTURE_BINDING_2D,
     gl.VIEWPORT,
     gl.SCISSOR_BOX,
     gl.COLOR_WRITEMASK,
@@ -184,4 +188,15 @@ test('an unsupported image leaves the current velocity in place', async () => {
   expect(() => visualiser.setVelocityImage(invalid, false)).toThrow(/RGB/)
   expect(internals.velocityTexture).toBe(texture)
   expect(readTexture(gl, texture, 16, 16)).toEqual(contents)
+})
+
+test('ignores a velocity image that arrives after destruction', async () => {
+  const gl = createWebGl2Context()
+  const { visualiser } = await createVisualiser(gl)
+  visualiser.destruct()
+  const resources = trackResources(gl)
+  visualiser.setVelocityImage(createVelocityImage(16, 16), false)
+  expect(resources.textures).toHaveLength(0)
+  expect(gl.getParameter(gl.FRAMEBUFFER_BINDING)).toBeNull()
+  expect(gl.getError()).toBe(gl.NO_ERROR)
 })

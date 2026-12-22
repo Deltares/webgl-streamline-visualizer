@@ -834,6 +834,8 @@ export class StreamlineVisualiser {
     source: VelocityImage | { texture: WebGLTexture; encoding: PlanarVelocityEncoding },
     doResetParticles: boolean
   ): void {
+    // A late response must not touch a context that may still be in use.
+    if (this.isDestroyed) return
     if (!this.particlePropagator || !this.finalRenderer || !this.velocityMask) {
       throw new Error('Cannot set velocity image for uninitialised visualiser.')
     }
