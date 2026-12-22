@@ -37,6 +37,12 @@ test.each([
   expect(autoWidth(dpr, particleSize)).toBe(width)
 })
 
+test('automatic trail size rounds fractional dimensions to the nearest texel', () => {
+  vi.stubGlobal('devicePixelRatio', 2)
+  expect(trailSize(64, 65, { particleSize: 3, trailResolutionScale: 'auto' }))
+    .toEqual({ width: 43, height: 43 })
+})
+
 test('the automatic scale uses the short side of rectangular particles', () => {
   expect(autoWidth(2, 8, 1)).toBe(600)
   expect(autoWidth(2, 8, 4)).toBe(1200)
