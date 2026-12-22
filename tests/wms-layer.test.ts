@@ -3,6 +3,7 @@ import { Evented, LngLatBounds, type Map } from 'maplibre-gl'
 import { WMSStreamlineLayer } from '@/layer'
 import { StreamlineStyle } from '@/render/final'
 import { createWebGl2Context } from './utils'
+import { createConstantVelocityImage } from './utils/velocity'
 
 afterEach(() => vi.restoreAllMocks())
 
@@ -180,4 +181,24 @@ test('overlay requires a positive finite frame rate', () => {
 test('passes maxDisplacement to the visualiser, 1 CSS pixel by default', () => {
   expect(setup().layer.visualiser!.options.maxDisplacement).toBe(1)
   expect(setup(false, undefined, 2).layer.visualiser!.options.maxDisplacement).toBe(2)
+})
+
+test('follows a device pixel ratio change without loading a velocity field', async () => {
+  const { layer } = setup()
+  metadata()
+  await layer.initialise()
+  const visualiser = layer.visualiser!
+  visualiser.setVelocityImage(createConstantVelocityImage(4, 4, 1, 0), false)
+  const { width, height } = visualiser as unknown as { width: number; height: number }
+  Object.assign(layer, { boundingBoxWMS: [0, 0, 100, 100], dimensions: [width, height] })
+  const internals = visualiser as unknown as { dtMin: number }
+  const before = internals.dtMin
+  try {
+    vi.stubGlobal('devicePixelRatio', 2 * globalThis.devicePixelRatio)
+    layer.render()
+    expect(internals.dtMin).toBeCloseTo(2 * before, 6)
+  } finally {
+    vi.unstubAllGlobals()
+    layer.onRemove()
+  }
 })
