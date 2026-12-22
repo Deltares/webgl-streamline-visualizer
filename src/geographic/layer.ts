@@ -152,14 +152,20 @@ export class GeographicStreamlineLayer implements CustomLayerInterface {
     map.on('resize', this.cacheCanvasSize)
     const { numParticles, colormap, visualiserOptions } = this.options
     if (this.options.overlay) {
-      this.overlay = new AnimationOverlay(
-        map,
-        () => {
-          if (this.camera) this.drawFrame(this.camera)
-        },
-        this.styleWatch,
-        this.options.overlayMaxFps ?? this.options.maxFps
-      )
+      try {
+        this.overlay = new AnimationOverlay(
+          map,
+          () => {
+            if (this.camera) this.drawFrame(this.camera)
+          },
+          this.styleWatch,
+          this.options.overlayMaxFps ?? this.options.maxFps
+        )
+      } catch (error) {
+        // There is no WebGL2 context for the overlay.
+        this.onRemove()
+        throw error
+      }
     }
     this.gl = this.overlay?.gl ?? gl
     const visualiser = new GeographicStreamlineVisualiser(

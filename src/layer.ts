@@ -230,7 +230,13 @@ export class WMSStreamlineLayer implements CustomLayerInterface {
     this.map = map
     this.styleWatch = new StyleWatch(map, () => this.onRemove())
     if (this.options.overlay) {
-      this.overlay = new AnimationOverlay(map, () => this.drawFrame(), this.styleWatch, this.options.overlayMaxFps)
+      try {
+        this.overlay = new AnimationOverlay(map, () => this.drawFrame(), this.styleWatch, this.options.overlayMaxFps)
+      } catch (error) {
+        // There is no WebGL2 context for the overlay.
+        this.onRemove()
+        throw error
+      }
     }
     this.gl = this.overlay?.gl ?? gl
     this._visualiser = this.createVisualiser(this.gl, this.options)

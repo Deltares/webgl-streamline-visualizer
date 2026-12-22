@@ -72,7 +72,7 @@ function mockWms(): void {
   })
 }
 
-function createWmsLayer(spriteUrl?: URL): WMSStreamlineLayer {
+function createWmsLayer(spriteUrl?: URL, overlay = false): WMSStreamlineLayer {
   return new WMSStreamlineLayer('test', {
     baseUrl: 'https://wms.test/wms',
     layer: 'velocity',
@@ -81,7 +81,8 @@ function createWmsLayer(spriteUrl?: URL): WMSStreamlineLayer {
     particleSize: 2,
     speedFactor: 0.1,
     fadeAmountPerSecond: 3,
-    spriteUrl
+    spriteUrl,
+    overlay
   })
 }
 
@@ -284,6 +285,23 @@ for (const { name, create } of layerTypes) {
     resources.expectDeleted()
   })
 }
+
+test('a layer whose overlay has no WebGL2 context leaves nothing behind', async () => {
+  const map = await createMap()
+  await settle(map)
+  const gl = mapContext(map)
+  const listeners = countListeners(map)
+  const countIntervals = trackIntervals()
+  vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(null)
+  for (const layer of [
+    createWmsLayer(undefined, true),
+    createLayer('test', { overlay: true })
+  ]) {
+    expect(() => layer.onAdd(map, gl)).toThrow('WebGL2 is required')
+    expect(countListeners(map)).toEqual(listeners)
+    expect(countIntervals()).toBe(0)
+  }
+})
 
 test('a style that is replaced while the sprite loads leaves no trail texture', async () => {
   mockWms()
