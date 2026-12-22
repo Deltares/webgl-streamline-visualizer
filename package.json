@@ -30,6 +30,7 @@
     "tag": "alpha"
   },
   "scripts": {
+    "bench": "node scripts/bench.js",
     "check:bundle": "node scripts/check-bundle.js",
     "dev": "vp dev --config vite-examples.config.ts",
     "build": "vp build --config vite-library.config.ts && tsc -p tsconfig.build.json",
