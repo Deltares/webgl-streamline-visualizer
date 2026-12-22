@@ -15,7 +15,6 @@ import {
   particleTextureKey,
   SpriteTextureLoader,
   determineDoRotateParticles,
-  TrailParticleShape,
   parseCssColor
 } from '../utils/particle-texture'
 import { FragmentShader, VertexShader } from '../utils/shader'
@@ -127,7 +126,6 @@ export class GeographicStreamlineVisualiser {
   private meshBuffers: WebGLBuffer[] = []
   private meshVertexArray: WebGLVertexArrayObject | null = null
   private meshIndexCount = 0
-  private readonly maxPointSize: number
 
   private trail = { width: 1, height: 1 }
   private trailTexture: WebGLTexture | null = null
@@ -169,7 +167,6 @@ export class GeographicStreamlineVisualiser {
     onProgramsReady?: () => void
   ) {
     this.gl = gl
-    this.maxPointSize = gl.getParameter(gl.ALIASED_POINT_SIZE_RANGE)[1]
     this.width = width
     this.height = height
     this._numParticles = numParticles
@@ -920,33 +917,6 @@ export class GeographicStreamlineVisualiser {
     }
   }
 
-  private canDrawPoints(rotate: boolean, diameter: number): boolean {
-    return (
-      !rotate &&
-      diameter <= this.maxPointSize &&
-      this._options.trailParticleOptions?.shape !== TrailParticleShape.Rectangle
-    )
-  }
-
-  private setParticleSizeUniforms(
-    program: ShaderProgram,
-    points: boolean,
-    diameter: number,
-    pointDiameter: number
-  ): void {
-    const gl = this.gl
-    gl.uniform1i(program.getUniformLocation('u_points'), points ? 1 : 0)
-    gl.uniform1f(
-      program.getUniformLocation('u_particle_size'),
-      points ? pointDiameter : diameter
-    )
-    gl.uniform2f(
-      program.getUniformLocation('u_viewport_size'),
-      points ? this.trail.width : this.width,
-      points ? this.trail.height : this.height
-    )
-  }
-
   private drawParticles(programs: GeographicPrograms, isSprite: boolean, firstStep = true): void {
     const gl = this.gl
     const program = programs.render
@@ -960,15 +930,19 @@ export class GeographicStreamlineVisualiser {
     this.setParticleBlending(isSprite)
     const diameter = 0.5 * this._options.particleSize * (globalThis.devicePixelRatio ?? 1)
     const rotate = isSprite || determineDoRotateParticles(this._options)
-    // Quads already use clip-space offsets. Points use framebuffer pixels.
-    const pointDiameter = diameter * this.trail.width / this.width
-    const points = this.canDrawPoints(rotate, pointDiameter)
     gl.bindVertexArray(this.outputBuffers.renderVertexArray)
     if (firstStep) {
       bindTexture(program, 'u_particle_texture', 5, texture)
       setProjectionUniforms(program, view.projectionData)
 
-      this.setParticleSizeUniforms(program, points, diameter, pointDiameter)
+      // Quads are extruded in clip space, so a smaller trail texture keeps
+      // the particles' size relative to the screen.
+      gl.uniform1f(program.getUniformLocation('u_particle_size'), diameter)
+      gl.uniform2f(
+        program.getUniformLocation('u_viewport_size'),
+        this.width,
+        this.height
+      )
       const metresPerPixel = program.findUniformLocation('u_metres_per_pixel')
       if (metresPerPixel) gl.uniform1f(metresPerPixel, view.metresPerPixel)
       gl.uniform1i(
@@ -984,8 +958,7 @@ export class GeographicStreamlineVisualiser {
     const worldOffset = program.getUniformLocation('u_world_offset')
     for (let copy = view.worldCopies[0]; copy <= view.worldCopies[1]; copy++) {
       gl.uniform1f(worldOffset, copy)
-      if (points) gl.drawArraysInstanced(gl.POINTS, 0, 1, this._numParticles)
-      else gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, this._numParticles)
+      gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, this._numParticles)
     }
   }
 
