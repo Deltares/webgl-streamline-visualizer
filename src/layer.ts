@@ -1,4 +1,4 @@
-import { WMSOverlay } from './render/wms-overlay'
+import { AnimationOverlay } from './render/animation-overlay'
 import { validateMaxDisplacement, validateTrailScale } from './render/fade'
 import { debounce } from './utils/debounce'
 import {
@@ -93,7 +93,7 @@ export class WMSStreamlineLayer implements CustomLayerInterface {
   public readonly renderingMode = '2d'
   public readonly type = 'custom'
 
-  private overlay?: WMSOverlay
+  private overlay?: AnimationOverlay
   private readonly _id: string
 
   private map: Map | null
@@ -220,12 +220,14 @@ export class WMSStreamlineLayer implements CustomLayerInterface {
   }
 
   onAdd(map: Map, gl: WebGL2RenderingContext) {
+    // MapLibre does not call onRemove() when it replaces the whole style.
+    if (this.overlay) this.onRemove()
     if (this.removed) this.ready = this.createReadyPromise()
     this.removed = false
     this.startup = undefined
     this.map = map
     if (this.options.overlay) {
-      this.overlay = new WMSOverlay(map, () => this.drawFrame(), this.options.overlayMaxFps)
+      this.overlay = new AnimationOverlay(map, () => this.drawFrame(), () => this.onRemove(), this.options.overlayMaxFps)
     }
     this.gl = this.overlay?.gl ?? gl
     this._visualiser = this.createVisualiser(this.gl, this.options)

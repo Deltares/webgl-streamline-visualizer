@@ -123,6 +123,43 @@ npm run bench -- --compare before.json
 
 Results vary by a few percent between runs; treat smaller differences as noise.
 
+### Overlay and frame-rate limit
+
+By default, `GeographicStreamlineLayer` makes MapLibre redraw the whole map in
+every animation frame. Two options reduce that cost:
+
+```ts
+const layer = new GeographicStreamlineLayer('wind', {
+  numParticles: 12000,
+  colormap,
+  visualiserOptions,
+  overlay: true, // animate on a separate canvas
+  maxFps: 30 // limit the frame rate, with or without the overlay
+})
+```
+
+- `overlay` draws the particles on their own canvas. The map is only redrawn
+  when it changes itself. The canvas lies above **all** map layers, whatever the
+  position of the layer in the style, so labels end up below the particles.
+  Leave it off if the labels must stay on top.
+- `maxFps` limits the frame rate of the animation. Without `overlay`, it limits
+  how often the layer makes MapLibre redraw the map, and labels stay on top.
+- `overlayMaxFps` limits the frame rate in overlay mode only, as it does for
+  `WMSStreamlineLayer`, and takes precedence over `maxFps` there.
+
+While the camera moves, the particles are drawn with every frame of the map,
+regardless of the limit, so that they do not lag behind it. Low limits interact
+with two other options: time steps longer than `maxDt` (0.1 seconds by default)
+are shortened, so particles slow down below 10 frames per second, and particle
+ages are redistributed if a frame takes more than a tenth of `maxAge`.
+
+The overlay has its own WebGL context, and textures cannot be shared between
+contexts. The texture of a `VelocityTextureField` must therefore be created in
+`layer.context`, which is available once the layer is on the map and changes
+when the layer is added again. Set a field with a new texture then, as the old
+one is lost with its context. Velocity fields that are uploaded by the library,
+such as `RegularVelocityChunk`, need no special care.
+
 ### Trail resolution
 
 Trails are drawn into a texture as large as the drawing buffer. On high-DPI
