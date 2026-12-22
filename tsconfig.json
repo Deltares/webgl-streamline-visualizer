@@ -29,5 +29,5 @@
 
     "types": ["vite-plugin-glsl/ext", "vite/client"]
   },
-  "include": ["examples", "src", "tests", "*.config.ts"]
+  "include": ["bench", "examples", "src", "tests", "*.config.ts"]
 }
