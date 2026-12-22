@@ -269,11 +269,18 @@ describe('planar', () => {
     gl.clear(gl.COLOR_BUFFER_BIT)
     for (let i = 0; i < 6; i++) visualiser.renderFrame(DT)
     const pixels = new Uint8Array(4 * SIZE * SIZE)
-    gl.readPixels(0, 0, SIZE, SIZE, gl.RGBA, gl.UNSIGNED_BYTE, pixels)
+    const read = () => gl.readPixels(0, 0, SIZE, SIZE, gl.RGBA, gl.UNSIGNED_BYTE, pixels)
+    read()
     const at = (x: number, y: number) => [...pixels.subarray(4 * (y * SIZE + x), 4 * (y * SIZE + x) + 4)]
     // The trail runs from column 64 to 106. The colormap is white at speed 1.
     for (let x = 66; x < 104; x++) expect(at(x, SIZE / 2)).toEqual([150, 60, 20, 255])
     expect(at(200, SIZE / 2)).toEqual([255, 255, 255, 255])
+
+    // Earlier colours do not mix with a new one.
+    await visualiser.updateOptions({ particleColor: 'blue' })
+    visualiser.renderFrame(DT)
+    read()
+    for (let x = 66; x < 104; x++) expect(at(x, SIZE / 2)).toEqual([0, 0, 255, 255])
   })
 
   test('draws sprites once per frame', async () => {
