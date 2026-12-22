@@ -5,6 +5,7 @@ import type {
 } from 'maplibre-gl'
 
 import type { Colormap } from '../utils/colormap'
+import { StyleWatch } from '../utils/style-watch'
 import type { MercatorBounds } from './domain-mesh'
 import { visibleWorldCopies } from './layer'
 import {
@@ -55,6 +56,7 @@ export class GeographicArrowLayer implements CustomLayerInterface {
   readonly renderingMode = '2d'
 
   private map: Map | null = null
+  private styleWatch: StyleWatch | null = null
   private _visualiser: GeographicArrowVisualiser | null = null
   private field: GeographicVelocityField | null = null
   private colormap: Colormap | undefined
@@ -86,7 +88,9 @@ export class GeographicArrowLayer implements CustomLayerInterface {
   }
 
   onAdd(map: Map, gl: WebGL2RenderingContext): void {
-    this.map = map
+    // MapLibre does not call onRemove() when it replaces the whole style.
+    if (this.map) this.onRemove()
+    // Throws if the options are invalid, so nothing may be registered yet.
     const visualiser = new GeographicArrowVisualiser(
       gl,
       gl.drawingBufferWidth,
@@ -94,6 +98,8 @@ export class GeographicArrowLayer implements CustomLayerInterface {
       this.arrowOptions,
       () => map.triggerRepaint()
     )
+    this.map = map
+    this.styleWatch = new StyleWatch(map, () => this.onRemove())
     this._visualiser = visualiser
     this.isViewStale = true
 
@@ -107,6 +113,8 @@ export class GeographicArrowLayer implements CustomLayerInterface {
   }
 
   onRemove(): void {
+    this.styleWatch?.stop()
+    this.styleWatch = null
     this._visualiser?.destruct()
     this._visualiser = null
     this.map = null

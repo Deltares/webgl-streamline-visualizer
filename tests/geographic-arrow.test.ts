@@ -775,6 +775,8 @@ test('GeographicArrowLayer has no idle repaint loop and repaints on updates with
 
   const mockMap = {
     triggerRepaint,
+    on: vi.fn(),
+    off: vi.fn(),
     getZoom: () => 0,
     getCanvas: () => ({ clientWidth: WIDTH, clientHeight: HEIGHT }),
     unproject,
@@ -899,6 +901,8 @@ test('GeographicArrowLayer replays setOptions and setColorMap called before init
   const triggerRepaint = vi.fn()
   const mockMap = {
     triggerRepaint,
+    on: vi.fn(),
+    off: vi.fn(),
     getZoom: () => 0,
     getCanvas: () => ({ clientWidth: WIDTH, clientHeight: HEIGHT }),
     unproject: ([x, y]: [number, number]) => ({
