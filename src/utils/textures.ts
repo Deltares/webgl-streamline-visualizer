@@ -132,10 +132,15 @@ function uploadRows(
   const stride = data.byteLength / height
   const alignment = stride % 8 === 0 || height === 1 ? 1 : gl.getParameter(gl.UNPACK_ALIGNMENT)
   const adjust = stride % alignment !== 0
+  // MapLibre may leave premultiplication on, which would scale velocities by
+  // a partial alpha and hide missing pixels.
+  const premultiply = gl.getParameter(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL)
+  gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false)
   if (adjust) gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1)
   try {
     gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, width, height, format, type, data)
   } finally {
     if (adjust) gl.pixelStorei(gl.UNPACK_ALIGNMENT, alignment)
+    gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, premultiply)
   }
 }
