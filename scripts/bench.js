@@ -66,7 +66,7 @@ function shortHash(value) {
 }
 
 function git(cwd, ...args) {
-  const result = spawnSync('git', args, { cwd, encoding: 'utf8' })
+  const result = spawnSync('git', args, { cwd, encoding: 'utf8' }) // NOSONAR - developer-only script: git's location differs per machine, so it comes from the developer's own PATH
   if (result.status !== 0) throw new Error(result.stderr.trim())
   return result.stdout.trim()
 }
