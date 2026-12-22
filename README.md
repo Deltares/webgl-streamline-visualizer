@@ -104,6 +104,25 @@ Run all tests, listening for change in the source:
 npm run test
 ```
 
+Run the GPU benchmarks in [bench](bench). They draw at 3840 × 2160 in headless
+Chromium on the hardware GPU and report milliseconds per frame, GPU work
+included. Set `VITE_BENCH_WIDTH` and `VITE_BENCH_HEIGHT` for another size, or
+`BENCH_SOFTWARE_GL=1` to use SwiftShader.
+
+```bash
+npm run bench -- --out after.json
+```
+
+To measure a change, benchmark the commit before it with the same `bench/`
+files, then compare on the same machine:
+
+```bash
+npm run bench -- --ref main --out before.json
+npm run bench -- --compare before.json
+```
+
+Results vary by a few percent between runs; treat smaller differences as noise.
+
 ### Adaptive particle density
 
 Both visualisers accept two independent options, off by default. Try them in
