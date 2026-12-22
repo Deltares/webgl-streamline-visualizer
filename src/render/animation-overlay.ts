@@ -1,0 +1,121 @@
+import type { Map } from 'maplibre-gl'
+
+/** A separate canvas above the map, below DOM markers and controls. */
+export class AnimationOverlay {
+  readonly gl: WebGL2RenderingContext
+  private readonly canvas = document.createElement('canvas')
+  private frame?: number
+  private visibleThisFrame = false
+  private drawWithMap = false
+  private skipNextTick = false
+  private lastDraw?: number
+
+  constructor(
+    private readonly map: Map,
+    private readonly draw: () => void,
+    private readonly maxFps?: number
+  ) {
+    const gl = this.canvas.getContext('webgl2', {
+      alpha: true,
+      premultipliedAlpha: true,
+      antialias: false
+    })
+    if (!gl) throw new Error('WebGL2 is required for the overlay.')
+    this.gl = gl
+    this.canvas.style.cssText =
+      'position:absolute;inset:0;width:100%;height:100%;pointer-events:none'
+    this.canvas.hidden = true
+    this.resize()
+    map.getCanvas().after(this.canvas)
+    map.on('render', this.syncVisibility)
+    map.on('remove', this.onMapRemove)
+  }
+
+  /** Whether the overlay is shown and draws its own frames. */
+  get isAnimating(): boolean {
+    return this.frame !== undefined
+  }
+
+  /** Matches the map canvas; returns whether the size changed. */
+  resize(): boolean {
+    const { width, height } = this.map.getCanvas()
+    const { canvas } = this
+    if (canvas.width === width && canvas.height === height) return false
+    if (canvas.width !== width) canvas.width = width
+    if (canvas.height !== height) canvas.height = height
+    return true
+  }
+
+  /**
+   * Keeps the overlay visible after the current map frame. MapLibre skips the
+   * custom layer callback outside its zoom/visibility range.
+   *
+   * @param drawWithMap draw as part of this map frame, regardless of the
+   *   frame-rate limit, so that the overlay does not lag behind the map.
+   */
+  markVisible(drawWithMap = false): void {
+    this.visibleThisFrame = true
+    this.drawWithMap = drawWithMap
+  }
+
+  // MapLibre does not call onRemove() of its custom layers in map.remove().
+  private readonly onMapRemove = () => this.destruct()
+
+  private readonly syncVisibility = () => {
+    if (!this.visibleThisFrame) {
+      this.hide()
+      return
+    }
+    this.visibleThisFrame = false
+    if (this.frame === undefined) {
+      this.canvas.hidden = false
+      this.frame = requestAnimationFrame(this.tick)
+    }
+    if (this.drawWithMap) {
+      this.drawWithMap = false
+      // While the camera moves, the map draws in the next frame as well; do
+      // not also draw the outdated camera there.
+      this.skipNextTick = true
+      this.drawFrame(performance.now())
+    }
+  }
+
+  private readonly tick = (now: number) => {
+    const interval = this.maxFps ? 1000 / this.maxFps : 0
+    if (this.skipNextTick) {
+      this.skipNextTick = false
+    } else if (
+      this.lastDraw === undefined ||
+      now - this.lastDraw >= interval - 0.1
+    ) {
+      this.drawFrame(now)
+    }
+    this.frame = requestAnimationFrame(this.tick)
+  }
+
+  private drawFrame(now: number): void {
+    this.lastDraw = now
+    const gl = this.gl
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null)
+    gl.clearColor(0, 0, 0, 0)
+    gl.clear(gl.COLOR_BUFFER_BIT)
+    this.draw()
+  }
+
+  hide(): void {
+    this.visibleThisFrame = false
+    this.drawWithMap = false
+    this.skipNextTick = false
+    this.canvas.hidden = true
+    if (this.frame !== undefined) cancelAnimationFrame(this.frame)
+    this.frame = undefined
+    this.lastDraw = undefined
+  }
+
+  destruct(): void {
+    this.hide()
+    this.map.off('render', this.syncVisibility)
+    this.map.off('remove', this.onMapRemove)
+    this.canvas.remove()
+  }
+}

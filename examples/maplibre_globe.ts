@@ -27,7 +27,13 @@ controls.forEach(input => {
 })
 map.setProjection({ type: 'globe' })
 
+// Try `?overlay`, `?maxFps=30`, or `?overlay&maxFps=30` in the URL.
+const search = new URLSearchParams(location.search)
+const maxFps = Number(search.get('maxFps')) || undefined
+
 const layer = new GeographicStreamlineLayer('wind', {
+  overlay: search.has('overlay'),
+  maxFps,
   numParticles: 12000,
   colormap: createWindColormap(),
   visualiserOptions: {
@@ -44,7 +50,7 @@ const layer = new GeographicStreamlineLayer('wind', {
   }
 })
 
-// Draw the wind below the labels.
+// Draw the wind below the labels; an overlay lies above them regardless.
 const firstSymbolLayer = map
   .getStyle()
   .layers.find(styleLayer => styleLayer.type === 'symbol')
