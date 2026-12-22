@@ -60,6 +60,8 @@ test('without the new options, the layer draws in the map and repaints it direct
   await layer.waitForInitialisation()
   expect(map.getCanvasContainer().querySelectorAll('canvas')).toHaveLength(1)
   expect(layer.context).toBe(map.painter.context.gl)
+  // Read before spying: it repaints the map itself.
+  const defaultProjectionData = projectionData(map)
   const repaint = vi.spyOn(map, 'triggerRepaint')
   const timer = vi.spyOn(globalThis, 'setTimeout')
   layer.render(layer.context!, {
@@ -68,7 +70,7 @@ test('without the new options, the layer draws in the map and repaints it direct
       vertexShaderPrelude: '',
       define: ''
     },
-    defaultProjectionData: projectionData(map)
+    defaultProjectionData
   } as CustomRenderMethodInput)
   expect(repaint).toHaveBeenCalledOnce()
   expect(timer).not.toHaveBeenCalled()
