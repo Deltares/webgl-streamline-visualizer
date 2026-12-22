@@ -9,6 +9,7 @@ import { createVelocityImage } from './velocity'
 
 export interface VisualiserInternals {
   dtMin: number
+  trail: { width: number; height: number }
   trailTexture: WebGLTexture
   velocityTexture: WebGLTexture
 

@@ -61,8 +61,13 @@ export interface StreamlineVisualiserOptions {
   particleSize: number
   speedFactor: number
   fadeAmountPerSecond: number
-  /** Trail texture scale in (0, 1], default 1. Changing it clears existing trails. */
-  trailResolutionScale?: number
+  /**
+   * Trail texture size relative to the drawing buffer: a number in (0, 1], 1 by
+   * default, or `'auto'`. Lower values render faster but give softer trails.
+   * `'auto'` is `min(1, 1 / devicePixelRatio)`, raised where needed to keep
+   * particles at least two trail texels wide. A new texture size clears the trails.
+   */
+  trailResolutionScale?: number | 'auto'
   /**
    * Maximum distance in CSS pixels that a particle moves between two stamps of
    * its trail. Faster flow takes more substeps per frame, up to a limit of 32.
@@ -294,7 +299,7 @@ export class StreamlineVisualiser {
 
     // Create a texture to render the particle trails into, and attach it to the
     // fade renderer's frame buffer.
-    this.resetTrailTexture()
+    this.updateTrailTexture()
   }
 
   start(): void {
@@ -343,6 +348,7 @@ export class StreamlineVisualiser {
     }
     if (this.width === width && this.height === height) {
       // Browser zoom can change only the device pixel ratio.
+      this.updateTrailTexture()
       if (this.velocityImage) this.dtMin = this.computeMinimumTimeStep()
       return
     }
@@ -350,7 +356,7 @@ export class StreamlineVisualiser {
     this.width = width
     this.height = height
 
-    this.resetTrailTexture()
+    this.updateTrailTexture()
 
     this.particlePropagator.setDimensions(width, height)
     this.particleRenderer.setDimensions(width, height)
@@ -441,9 +447,7 @@ export class StreamlineVisualiser {
     const previous = this._options
     validateTrailScale(options.trailResolutionScale)
     this._options = { ...previous, ...options }
-    if (this.trailTexture && (previous.trailResolutionScale ?? 1) !== (this._options.trailResolutionScale ?? 1)) {
-      this.resetTrailTexture()
-    }
+    this.updateTrailTexture()
     const wasDensityActive = !!(
       previous.adaptiveDensity || previous.densityHeatmap
     )
@@ -816,11 +820,20 @@ export class StreamlineVisualiser {
     this.fadeRenderer?.clear()
   }
 
-  private resetTrailTexture(): void {
+  private updateTrailTexture(): void {
+    // Recreating the texture clears the trails, so keep it if the size still fits.
+    const trail = trailSize(this.width, this.height, this._options)
+    if (
+      this.trailTexture &&
+      trail.width === this.trail.width &&
+      trail.height === this.trail.height
+    ) {
+      return
+    }
     // Replace the particle trail texture with a new one of the current size.
     // Only allocate its storage; attaching it to the fade renderer's frame
     // buffer clears it, which avoids uploading a screen-sized array of zeros.
-    this.trail = trailSize(this.width, this.height, this._options.trailResolutionScale)
+    this.trail = trail
     this.gl.deleteTexture(this.trailTexture)
     this.trailTexture = createTexture(
       this.gl,

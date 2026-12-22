@@ -249,7 +249,7 @@ export class GeographicStreamlineVisualiser {
 
     this.transformFeedback = gl.createTransformFeedback()
     this.resetParticleStorage()
-    this.resetTrailTexture()
+    this.updateTrailTexture()
     this.setColorMap(colormap)
     this.particleTexture = createParticleTexture(gl, this._options)
     this.particleKey = particleTextureKey(this._options)
@@ -334,13 +334,14 @@ export class GeographicStreamlineVisualiser {
   setDimensions(width: number, height: number): void {
     if (this.width === width && this.height === height) {
       // Browser zoom can change only the device pixel ratio.
+      if (this.isInitialised) this.updateTrailTexture()
       this.dtMin = this.computeMinimumTimeStep()
       return
     }
     this.width = width
     this.height = height
     if (this.isInitialised) {
-      this.resetTrailTexture()
+      this.updateTrailTexture()
       this.releaseMagnitudeCache()
     }
     this.isInflowTreeStale = true
@@ -489,11 +490,7 @@ export class GeographicStreamlineVisualiser {
   }
 
   private invalidateRenderTargets(previous: StreamlineVisualiserOptions): void {
-    const scaleChanged =
-      (previous.trailResolutionScale ?? 1) !== (this._options.trailResolutionScale ?? 1)
-    if (this.trailTexture && scaleChanged) {
-      this.resetTrailTexture()
-    }
+    if (this.trailTexture) this.updateTrailTexture()
     if (previous.boundaryOverlay !== this._options.boundaryOverlay) {
       this.invalidateMagnitudeCache()
     }
@@ -1294,10 +1291,19 @@ export class GeographicStreamlineVisualiser {
     this.outputBuffers = input
   }
 
-  private resetTrailTexture(): void {
+  private updateTrailTexture(): void {
+    // Recreating the texture clears the trails, so keep it if the size still fits.
+    const trail = trailSize(this.width, this.height, this._options)
+    if (
+      this.trailTexture &&
+      trail.width === this.trail.width &&
+      trail.height === this.trail.height
+    ) {
+      return
+    }
     // Only allocate storage; attaching it to the fade renderer's framebuffer
     // clears it.
-    this.trail = trailSize(this.width, this.height, this._options.trailResolutionScale)
+    this.trail = trail
     this.gl.deleteTexture(this.trailTexture)
     this.trailTexture = createTexture(
       this.gl,

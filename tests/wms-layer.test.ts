@@ -181,3 +181,13 @@ test('passes maxDisplacement to the visualiser, 1 CSS pixel by default', () => {
   expect(setup().layer.visualiser!.options.maxDisplacement).toBe(1)
   expect(setup(false, undefined, 2).layer.visualiser!.options.maxDisplacement).toBe(2)
 })
+
+test('passes an automatic trail resolution scale to the visualiser', async () => {
+  const { layer, add } = setup()
+  metadata()
+  await layer.initialise()
+  await layer.setVisualiserOptions({ trailResolutionScale: 'auto' })
+  layer.onRemove()
+  add()
+  expect(layer.visualiser!.options.trailResolutionScale).toBe('auto')
+})

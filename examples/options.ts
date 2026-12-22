@@ -386,6 +386,7 @@ export class VisualiserOptionsControl extends HTMLElement {
       | 'boundaryOverlay'
       | 'adaptiveDensity'
       | 'densityHeatmap'
+      | 'trailResolutionScale'
     >,
     step: number,
     defaultValue: number = 0
