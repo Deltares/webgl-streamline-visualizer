@@ -1,7 +1,7 @@
 import { gzipSync } from 'node:zlib'
 import { build } from 'esbuild'
 
-// The core consumer measured 17,717 bytes when this budget was introduced.
+// The core consumer measured 18,528 bytes when this budget was last raised.
 const budget = 19 * 1024
 const { outputFiles } = await build({
   stdin: {

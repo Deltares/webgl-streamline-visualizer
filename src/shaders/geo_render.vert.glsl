@@ -7,76 +7,72 @@ precision highp float;
 precision highp int;
 
 #include sphere;
+#include particle_quad;
 
 layout(location = 0) in vec2 a_position;
 layout(location = 1) in vec4 particle_data;
 layout(location = 2) in float particle_age;
+// Start and end of the last step, equal if the particle was respawned. The
+// start may lie beyond the antimeridian, to stay close to the end.
+layout(location = 3) in vec4 particle_segment;
 
-// Side of the particle's quad and size of the viewport, in device pixels.
-uniform float u_particle_size;
+// Size of the viewport, in device pixels, like the particle size.
 uniform vec2 u_viewport_size;
 uniform float u_metres_per_pixel;
 
-uniform lowp int u_do_rotate_particles;
+uniform bool u_do_rotate_particles;
+// Draw the segment of the last step instead of a stamp at the position.
+uniform bool u_draw_segments;
 uniform float u_world_offset;
-
-uniform float u_max_age;
-uniform float u_growth_rate;
-
-out vec2 v_tex_coord;
 
 // Distance ahead used to find the direction of a particle on screen.
 const float HEADING_DISTANCE_PIXELS = 4.0;
-
-float compute_particle_size(float age) {
-    const float shrink_time = 0.1;
-    // Grow up to the particle size, until the last 100 ms, in which we shrink
-    // down to 0 again to make vanishing particles seem more natural.
-    float shrink_start_age = u_max_age - shrink_time;
-    if (age > shrink_start_age) {
-        float start_size = min(shrink_start_age * u_growth_rate * u_particle_size, u_particle_size);
-        float shrink_factor = 1.0 - (age - shrink_start_age) / shrink_time;
-        return start_size * shrink_factor;
-    }
-    return min(age * u_growth_rate * u_particle_size, u_particle_size);
-}
+// Shorter segments do not give an accurate direction.
+const float MIN_HEADING_LENGTH_PIXELS = 1.0;
 
 void main() {
-    vec2 particle_position = particle_data.xy;
+    vec2 start = u_draw_segments ? particle_segment.xy : particle_data.xy;
+    vec2 end = u_draw_segments ? particle_segment.zw : particle_data.xy;
     vec2 particle_velocity = particle_data.zw;
+    float size = compute_particle_size(particle_age);
 
-    v_tex_coord = vec2(0.5 + a_position.x, 0.5 - a_position.y);
-
-    if (particle_velocity.x == 0.0 && particle_velocity.y == 0.0) {
+    if (size <= 0.0 || (particle_velocity == vec2(0.0) && start == end)) {
         // Dormant particle: give all vertices the same position, so the
-        // triangles are degenerate and nothing is drawn.
+        // triangles are degenerate and nothing is drawn. Still draw the segment
+        // of a particle that just moved to where there is no velocity.
         gl_Position = vec4(0.0, 0.0, 2.0, 1.0);
         return;
     }
 
     vec2 offset = vec2(u_world_offset, 0.0);
-    vec2 mercator = to_mercator(particle_position);
+    vec2 mercator = to_mercator(end);
     vec4 centre = projectTile(mercator + offset);
 
-    float size = compute_particle_size(particle_age);
-    vec2 corner = a_position;
-    if (u_do_rotate_particles == 1) {
+    vec2 direction = vec2(0.0, 1.0);
+    float segment_length = 0.0;
+    if (start != end) {
+        vec4 tail = projectTile(to_mercator(start) + offset);
+        // The start may be behind a pitched camera.
+        if (tail.w > 0.0 && centre.w > 0.0) {
+            vec2 delta = (centre.xy / centre.w - tail.xy / tail.w) * 0.5 * u_viewport_size;
+            segment_length = length(delta);
+            if (segment_length > 0.0) direction = delta / segment_length;
+        }
+    }
+    if (u_do_rotate_particles && segment_length < MIN_HEADING_LENGTH_PIXELS &&
+        particle_velocity != vec2(0.0)) {
         // Direction on screen: project a point a few pixels ahead along the
         // velocity. Mercator's derivative is exact, so this does not depend on
         // the accuracy of sin and cos at the point ahead.
-        vec2 ahead_mercator = mercator + mercator_rate(particle_position, normalize(particle_velocity))
+        vec2 ahead_mercator = mercator + mercator_rate(end, normalize(particle_velocity))
             * (HEADING_DISTANCE_PIXELS * u_metres_per_pixel);
         vec4 ahead = projectTile(ahead_mercator + offset);
         vec2 delta = (ahead.xy / ahead.w - centre.xy / centre.w) * u_viewport_size;
-        vec2 direction = length(delta) > 0.0 ? normalize(delta) : vec2(0.0, 1.0);
-        // Take the direction as the local y-axis, and the vector perpendicular
-        // to it as the local x-axis.
-        mat2 transformation = mat2(vec2(-direction.y, direction.x), direction);
-        corner = transformation * corner;
+        direction = length(delta) > 0.0 ? normalize(delta) : vec2(0.0, 1.0);
     }
 
     // Extrude the quad in pixels, so particles have the same size everywhere
     // on screen.
-    corner *= size;
+    vec2 corner = stretch_quad(a_position, size, direction, segment_length);
     gl_Position = centre + vec4(corner * 2.0 / u_viewport_size * centre.w, 0.0, 0.0);
 }

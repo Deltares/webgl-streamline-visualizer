@@ -20,15 +20,20 @@ import {
   worldSpawnTable
 } from './utils'
 
+const MODERATE_SPEED = 0.0418
+
 const cases: [string, number, Partial<StreamlineVisualiserOptions>][] = [
   ['geo 10k LightParticlesOnMagnitude', 10_000, {}],
   ['geo 100k LightParticlesOnMagnitude', 100_000, {}],
+  // About 8 pixels per frame at most, against 39 in the other cases.
+  ['geo 100k moderate speed', 100_000, { speedFactor: MODERATE_SPEED }],
   [
     'geo 100k MagnitudeColoredParticles',
     100_000,
     { style: StreamlineStyle.MagnitudeColoredParticles }
   ],
   ['geo 500k LightParticlesOnMagnitude', 500_000, {}],
+  ['geo 500k moderate speed', 500_000, { speedFactor: MODERATE_SPEED }],
   ['geo 100k boundaryOverlay', 100_000, { boundaryOverlay: true }]
 ]
 

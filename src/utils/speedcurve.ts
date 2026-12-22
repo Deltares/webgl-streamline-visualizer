@@ -41,7 +41,7 @@ export class SpeedCurve {
    * @param height height of the drawing buffer in pixels.
    * @param maxDisplacement maximum distance in CSS pixels.
    */
-  minimumTimeStep(maxSpeed: number, height: number, maxDisplacement = 1): number {
+  minimumTimeStep(maxSpeed: number, height: number, maxDisplacement: number): number {
     const clipSpeed =
       this._exponent === 0
         ? this._baseFactor

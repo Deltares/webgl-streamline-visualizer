@@ -19,14 +19,14 @@ vec4 composite_style(vec4 magnitude_color, vec4 particle_color) {
         // Particles coloured by velocity magnitude on a transparent background.
         return vec4(magnitude_color.rgb, particle_color.a * u_particle_opacity);
     } else if (u_style == 3) {
-        // Coloured particles on velocity magnitude.
+        // Coloured particles on velocity magnitude. The colour comes from the
+        // option, since the trail texture keeps earlier colours.
         vec4 color = magnitude_color;
-        color.rgb = mix(magnitude_color.rgb, particle_color.rgb, particle_color.a);
+        color.rgb = mix(magnitude_color.rgb, u_particle_color, particle_color.a);
         return color;
     } else if (u_style == 4) {
         // Particles in the particle colour on a transparent background, for
-        // maps that draw the magnitude themselves. The colour comes from the
-        // option, since additive blending saturates the trail texture's.
+        // maps that draw the magnitude themselves.
         return vec4(u_particle_color, particle_color.a * u_particle_opacity);
     }
     // Invalid style, render transparent pixels.

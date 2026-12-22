@@ -15,6 +15,8 @@ export default defineConfig({
     }
   },
   test: {
+    // Compiling shaders without a GPU, or on a busy machine, can take long.
+    testTimeout: 60_000,
     browser: {
       enabled: true,
       screenshotFailures: false,

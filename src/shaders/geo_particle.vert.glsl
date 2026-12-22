@@ -43,6 +43,9 @@ in float a_particle_age;
 
 out vec4 v_new_particle_data;
 out float v_new_particle_age;
+// Start and end of the trail segment to draw for this step, equal (a dot) if
+// the particle was respawned instead of moved.
+out vec4 v_new_particle_segment;
 
 const int MAX_SPAWN_ATTEMPTS = 8;
 const float SPAWN_WEIGHT_SCALE = 120.0;
@@ -207,6 +210,8 @@ void main() {
     bool behind = buffer_active && distance_before < 0.0;
     bool visible = !behind && is_visible(position);
     bool do_spawn;
+    bool is_moved = false;
+    vec4 segment;
     float new_age;
     if (a_particle_age > u_max_age) {
         // Too old: start again at age 0.
@@ -224,7 +229,12 @@ void main() {
         new_age = 0.0;
     } else {
         do_spawn = false;
+        segment.xy = position;
         position = step_midpoint(position, velocity);
+        segment.zw = position;
+        // Continue across the antimeridian instead of around the world.
+        segment.x += 2.0 * PI * round((segment.z - segment.x) / (2.0 * PI));
+        is_moved = true;
         new_age = a_particle_age + u_dt;
         if (buffer_active && distance_before > 0.0 && distance_before < 0.75*(1.0+u_spawn_plane.w)) {
             // The projected area of a surface patch shrinks to zero at the
@@ -261,4 +271,6 @@ void main() {
 
     v_new_particle_data = vec4(position, new_velocity);
     v_new_particle_age = new_age;
+    // A particle recycled after leaving the domain still draws its way out.
+    v_new_particle_segment = is_moved ? segment : position.xyxy;
 }

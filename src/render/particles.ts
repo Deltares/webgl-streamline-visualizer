@@ -13,6 +13,8 @@ export interface ParticleRendererOptions {
   maxAge: number
   growthRate: number
   doRotateParticles: boolean
+  /** Draw the segments of the last step instead of stamps at the positions. */
+  doDrawSegments: boolean
 }
 
 export class ParticleRenderer {
@@ -27,6 +29,7 @@ export class ParticleRenderer {
   private particleTexture: WebGLTexture
   private readonly isSpriteRenderer: boolean
   private doRotateParticles: boolean
+  public doDrawSegments: boolean
 
   constructor(program: ShaderProgram, options: ParticleRendererOptions) {
     this.program = program
@@ -42,6 +45,7 @@ export class ParticleRenderer {
 
     this.isSpriteRenderer = options.isSpriteRenderer
     this.doRotateParticles = options.doRotateParticles
+    this.doDrawSegments = options.doDrawSegments
   }
 
   destruct(doDeleteSharedResources: boolean = false): void {
@@ -93,11 +97,9 @@ export class ParticleRenderer {
       applyBlend(gl)
 
     } else {
-      // We keep the current state of the frame buffer and render the particles on
-      // top of it, ignoring alpha for this blending as it has already been taken
-      // care of in the texture render.
-      gl.blendEquationSeparate(gl.FUNC_ADD, gl.MAX)
-      gl.blendFunc(gl.ONE, gl.ONE)
+      // Keep the maximum of the trails and the particles, so that overlapping
+      // particles and segments have the same colour as a single one.
+      gl.blendEquation(gl.MAX)
     }
 
     gl.bindVertexArray(particleBuffers.renderVertexArray)
@@ -107,6 +109,10 @@ export class ParticleRenderer {
       this.bindUniforms(scaling)
     }
     gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, this.numParticles)
+    if (!this.isSpriteRenderer) {
+      // blendCanvas relies on this: an opaque canvas stays opaque.
+      gl.blendEquationSeparate(gl.FUNC_ADD, gl.MAX)
+    }
 
     gl.bindVertexArray(null)
     gl.disable(gl.BLEND)
@@ -132,6 +138,10 @@ export class ParticleRenderer {
     gl.uniform1i(
       this.program.getUniformLocation('u_do_rotate_particles'),
       this.doRotateParticles ? 1 : 0
+    )
+    gl.uniform1i(
+      this.program.getUniformLocation('u_draw_segments'),
+      this.doDrawSegments ? 1 : 0
     )
 
     // Scaling parameters for the bounding box.

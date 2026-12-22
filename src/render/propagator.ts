@@ -12,6 +12,8 @@ export class ParticleBuffers {
   private readonly gl: WebGL2RenderingContext
   readonly data: WebGLBuffer
   readonly age: WebGLBuffer
+  /** Start and end of the last step, equal if the particle was respawned. */
+  readonly segment: WebGLBuffer
   private readonly corners: WebGLBuffer
   readonly renderVertexArray: WebGLVertexArrayObject
   readonly vertexArray: WebGLVertexArrayObject
@@ -20,6 +22,7 @@ export class ParticleBuffers {
     this.gl = gl
     this.data = ParticleBuffers.createBuffer(gl, 4, numParticlesAllocate)
     this.age = ParticleBuffers.createBuffer(gl, 1, numParticlesAllocate)
+    this.segment = ParticleBuffers.createBuffer(gl, 4, numParticlesAllocate)
     this.vertexArray = gl.createVertexArray()
     gl.bindVertexArray(this.vertexArray)
     bindAttribute(gl, this.data, dataLocation, 4)
@@ -38,6 +41,8 @@ export class ParticleBuffers {
     gl.vertexAttribDivisor(1, 1)
     bindAttribute(gl, this.age, 2, 1)
     gl.vertexAttribDivisor(2, 1)
+    bindAttribute(gl, this.segment, 3, 4)
+    gl.vertexAttribDivisor(3, 1)
     gl.bindVertexArray(null)
   }
 
@@ -47,6 +52,7 @@ export class ParticleBuffers {
     this.gl.deleteBuffer(this.corners)
     this.gl.deleteBuffer(this.data)
     this.gl.deleteBuffer(this.age)
+    this.gl.deleteBuffer(this.segment)
   }
 
   initialise(
@@ -60,6 +66,13 @@ export class ParticleBuffers {
 
     gl.bindBuffer(gl.ARRAY_BUFFER, this.age)
     gl.bufferSubData(gl.ARRAY_BUFFER, 0, initialAges)
+
+    // Particles have not moved yet: their segments are dots.
+    const segments = initialCoordinates.map(
+      (_, i) => initialCoordinates[i - (i % 4) + (i % 2)]!
+    )
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.segment)
+    gl.bufferSubData(gl.ARRAY_BUFFER, 0, segments)
 
     gl.bindBuffer(gl.ARRAY_BUFFER, null)
   }
@@ -259,6 +272,7 @@ export class ParticlePropagator {
     gl.bindTransformFeedback(gl.TRANSFORM_FEEDBACK, this.transformFeedback)
     gl.bindBufferBase(gl.TRANSFORM_FEEDBACK_BUFFER, 0, this.outputBuffers.data)
     gl.bindBufferBase(gl.TRANSFORM_FEEDBACK_BUFFER, 1, this.outputBuffers.age)
+    gl.bindBufferBase(gl.TRANSFORM_FEEDBACK_BUFFER, 2, this.outputBuffers.segment)
 
     // Do not run the fragment shader; we do the particle updates in the vertex
     // shader only.
@@ -272,6 +286,7 @@ export class ParticlePropagator {
     gl.disable(gl.RASTERIZER_DISCARD)
     gl.bindBufferBase(gl.TRANSFORM_FEEDBACK_BUFFER, 0, null)
     gl.bindBufferBase(gl.TRANSFORM_FEEDBACK_BUFFER, 1, null)
+    gl.bindBufferBase(gl.TRANSFORM_FEEDBACK_BUFFER, 2, null)
     gl.bindTransformFeedback(gl.TRANSFORM_FEEDBACK, null)
     gl.bindVertexArray(null)
   }

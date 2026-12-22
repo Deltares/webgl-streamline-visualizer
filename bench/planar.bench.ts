@@ -39,6 +39,8 @@ async function createVisualiser(
 const frameCases: [string, number, Partial<StreamlineVisualiserOptions>][] = [
   ['planar 10k LightParticlesOnMagnitude', 10_000, {}],
   ['planar 100k LightParticlesOnMagnitude', 100_000, {}],
+  // About 7 pixels per frame at most, against 5 in the other cases.
+  ['planar 100k moderate speed', 100_000, { speedFactor: 0.32 }],
   [
     'planar 100k MagnitudeColoredParticles',
     100_000,
