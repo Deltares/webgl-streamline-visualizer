@@ -1156,3 +1156,71 @@ test('handles zero, negative, and non-finite dt safely in StreamlineVisualiser',
   }
   expect(gl.getError()).toBe(gl.NO_ERROR)
 })
+
+/** Renders frames of a particle moving right at `speed` CSS pixels per frame. */
+async function renderTrail(dpr: number, speed: number, particleSize: number) {
+  vi.stubGlobal('devicePixelRatio', dpr)
+  const [width, height] = [256 * dpr, 32 * dpr]
+  const gl = createWebGl2Context()
+  const { visualiser, internals } = await createVisualiser(gl, {
+    width,
+    height,
+    numParticles: 1,
+    velocityImage: createConstantVelocityImage(4, 4, 1, 0),
+    options: {
+      particleSize,
+      speedFactor: (speed * 60) / 16, // One clip unit is 16 CSS pixels high.
+      speedExponent: 1,
+      fadeAmountPerSecond: 0,
+      growthRate: 1000,
+      maxAge: 100
+    }
+  })
+  internals.particlePropagator.buffers.initialise(
+    new Float32Array([-0.9, 0.01, 1, 0]),
+    new Float32Array([1])
+  )
+  visualiser.start()
+  const update = vi.spyOn(internals.particlePropagator, 'update')
+  const frames = Math.ceil(160 / speed)
+  for (let i = 0; i < frames; i++) visualiser.renderFrame(1 / 60)
+
+  const pixels = readTexture(gl, internals.trailTexture, width, height)
+  let weakest = 255
+  for (let x = width / 4; x < width / 2; x++) {
+    let peak = 0
+    for (let y = 0; y < height; y++) {
+      peak = Math.max(peak, pixels[4 * (y * width + x) + 3]!)
+    }
+    weakest = Math.min(weakest, peak)
+  }
+  expect(gl.getError()).toBe(gl.NO_ERROR)
+  return { substeps: update.mock.calls.length / frames, weakest }
+}
+
+test.each([2, 3, 4, 6])('substeps match and trails have no gaps at DPR 1 and 2 for %i px particles', async particleSize => {
+  try {
+    for (const [speed, substeps] of [[1, 1], [1.5, 2], [1.95, 2], [8, 8]] as const) {
+      for (const dpr of [1, 2]) {
+        const trail = await renderTrail(dpr, speed, particleSize)
+        expect(trail.substeps).toBe(substeps)
+        // Gaps are 0; a 1 px dot between two pixels is about half as strong.
+        expect(trail.weakest).toBeGreaterThan(64)
+      }
+    }
+  } finally {
+    vi.unstubAllGlobals()
+  }
+})
+
+test('a new device pixel ratio changes the time step without a resize', async () => {
+  const { visualiser, internals } = await createVisualiser(createWebGl2Context())
+  const before = internals.dtMin
+  try {
+    vi.stubGlobal('devicePixelRatio', globalThis.devicePixelRatio * 2)
+    visualiser.setDimensions(16, 16)
+    expect(internals.dtMin).toBeCloseTo(2 * before, 6)
+  } finally {
+    vi.unstubAllGlobals()
+  }
+})

@@ -332,7 +332,11 @@ export class GeographicStreamlineVisualiser {
   }
 
   setDimensions(width: number, height: number): void {
-    if (this.width === width && this.height === height) return
+    if (this.width === width && this.height === height) {
+      // Browser zoom can change only the device pixel ratio.
+      this.dtMin = this.computeMinimumTimeStep()
+      return
+    }
     this.width = width
     this.height = height
     if (this.isInitialised) {
@@ -658,8 +662,10 @@ export class GeographicStreamlineVisualiser {
     this.fadeRenderer!.render(this.computeFadeAmount(dt))
 
     const needSubstepping = dt > this.dtMin
+    // Round up, so that steps stay within the maximum displacement; the
+    // tolerance absorbs rounding errors.
     const numSubSteps = needSubstepping
-      ? Math.min(Math.floor(dt / this.dtMin), this.MAX_NUM_SUBSTEPS)
+      ? Math.min(Math.ceil(dt / this.dtMin - 1e-3), this.MAX_NUM_SUBSTEPS)
       : 1
 
     const dtSub = needSubstepping ? dt / numSubSteps : dt
@@ -1238,7 +1244,10 @@ export class GeographicStreamlineVisualiser {
         : curve.factor * Math.pow(maxSpeed, curve.exponent)
     const pixelsPerSecond = clipSpeed * 0.5 * this.height
     if (Number.isNaN(pixelsPerSecond) || pixelsPerSecond <= 0) return Infinity
-    return this._options.maxDisplacement / pixelsPerSecond
+    // The maximum displacement is in CSS pixels.
+    const maxDisplacement =
+      this._options.maxDisplacement * (globalThis.devicePixelRatio ?? 1)
+    return maxDisplacement / pixelsPerSecond
   }
 
   private computeFadeAmount(dt: number): number {

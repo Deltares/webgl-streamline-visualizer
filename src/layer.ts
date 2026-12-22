@@ -37,6 +37,12 @@ export interface WMSStreamlineLayerOptions {
   speedFactor: number
   fadeAmountPerSecond: number
   downsampleFactorWMS?: number
+  /**
+   * Maximum distance in CSS pixels that a particle moves between two stamps of
+   * its trail; 1 by default. Larger values render faster, but can leave gaps in
+   * the trails of small particles.
+   */
+  maxDisplacement?: number
   maxAge?: number
   /**
    * Maximum frame time step in seconds used for particle propagation, trail
@@ -78,8 +84,6 @@ function convertMapBoundsToEpsg3857BoundingBox(
 }
 
 export class WMSStreamlineLayer implements CustomLayerInterface {
-  private static readonly MAX_PARTICLE_DISPLACEMENT = 1
-
   public readonly renderingMode = '2d'
   public readonly type = 'custom'
 
@@ -727,7 +731,7 @@ export class WMSStreamlineLayer implements CustomLayerInterface {
       particleSize: options.particleSize,
       speedFactor: options.speedFactor,
       fadeAmountPerSecond: options.fadeAmountPerSecond,
-      maxDisplacement: WMSStreamlineLayer.MAX_PARTICLE_DISPLACEMENT,
+      maxDisplacement: options.maxDisplacement ?? 1,
       maxAge: options.maxAge ?? 1.0,
       maxDt: options.maxDt,
       trailResolutionScale: options.trailResolutionScale,

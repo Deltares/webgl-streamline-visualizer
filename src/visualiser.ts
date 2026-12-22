@@ -63,6 +63,12 @@ export interface StreamlineVisualiserOptions {
   fadeAmountPerSecond: number
   /** Trail texture scale in (0, 1], default 1. Changing it clears existing trails. */
   trailResolutionScale?: number
+  /**
+   * Maximum distance in CSS pixels that a particle moves between two stamps of
+   * its trail. Faster flow takes more substeps per frame, up to a limit of 32.
+   * Larger values render faster, but can leave gaps in the trails of small
+   * particles.
+   */
   maxDisplacement: number
   maxAge: number
   /**
@@ -335,7 +341,11 @@ export class StreamlineVisualiser {
     if (!this.particlePropagator || !this.particleRenderer) {
       throw new Error('Cannot set dimensions for uninitialised visualiser.')
     }
-    if (this.width === width && this.height === height) return
+    if (this.width === width && this.height === height) {
+      // Browser zoom can change only the device pixel ratio.
+      if (this.velocityImage) this.dtMin = this.computeMinimumTimeStep()
+      return
+    }
 
     this.width = width
     this.height = height
@@ -591,9 +601,10 @@ export class StreamlineVisualiser {
 
     // Check whether we need to do any substepping.
     const needSubstepping = clampedDt > this.dtMin
-    // Never do more than a certain number of substeps.
+    // Never do more than a certain number of substeps. Round up, so that steps
+    // stay within the maximum displacement; the tolerance absorbs rounding errors.
     const numSubSteps = needSubstepping
-      ? Math.min(Math.floor(clampedDt / this.dtMin), this.MAX_NUM_SUBSTEPS)
+      ? Math.min(Math.ceil(clampedDt / this.dtMin - 1e-3), this.MAX_NUM_SUBSTEPS)
       : 1
     const dtSub = needSubstepping ? clampedDt / numSubSteps : clampedDt
     for (let i = 0; i < numSubSteps; i++) {
@@ -758,11 +769,13 @@ export class StreamlineVisualiser {
         'Cannot compute minimum time step if velocity image was not set.'
       )
     }
-    // Convert maximum displacement from pixels to clip coordinates in x- and
-    // y-direction. Note that clip coordinates run from -1 to 1, hence the
-    // factor 2.
-    const maxDisplacementX = (this._options.maxDisplacement / this.width) * 2
-    const maxDisplacementY = (this._options.maxDisplacement / this.height) * 2
+    // Convert maximum displacement from CSS pixels to drawing buffer pixels,
+    // and then to clip coordinates in x- and y-direction. Note that clip
+    // coordinates run from -1 to 1, hence the factor 2.
+    const maxDisplacement =
+      this._options.maxDisplacement * (globalThis.devicePixelRatio ?? 1)
+    const maxDisplacementX = (maxDisplacement / this.width) * 2
+    const maxDisplacementY = (maxDisplacement / this.height) * 2
 
     // Convert the maximum velocity from physical units to clip coordinates,
     // similar to how it is done in the particle propagator shader.

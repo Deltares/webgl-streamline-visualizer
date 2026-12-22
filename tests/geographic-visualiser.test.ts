@@ -3571,3 +3571,34 @@ test('geographic visualiser destructs in-flight lazy DensityGrid and count shade
 
   await expectPendingDensityCleanup(gl, v)
 })
+
+test('takes the same number of substeps at DPR 1 and 2 for the same CSS size', async () => {
+  const gl = createContext()
+  // One clip unit (128 pixels) per second is 8 pixels per 1/16 s frame.
+  const visualiser = await createFrameTimingVisualiser(gl, 16, {
+    maxAge: 10,
+    speedFactor: 0.1
+  })
+  const internals = visualiser as unknown as VisualiserInternals
+  const propagate = vi.spyOn(internals, 'propagate')
+  const substeps = () => {
+    propagate.mockClear()
+    visualiser.renderFrame(1 / 16)
+    return propagate.mock.calls.length
+  }
+  try {
+    vi.stubGlobal('devicePixelRatio', 1)
+    visualiser.setDimensions(WIDTH, HEIGHT)
+    expect(substeps()).toBe(8)
+    // Only the ratio changes: half as many CSS pixels per second.
+    vi.stubGlobal('devicePixelRatio', 2)
+    visualiser.setDimensions(WIDTH, HEIGHT)
+    expect(substeps()).toBe(4)
+    visualiser.setDimensions(2 * WIDTH, 2 * HEIGHT)
+    expect(substeps()).toBe(8)
+    expect(gl.getError()).toBe(gl.NO_ERROR)
+  } finally {
+    vi.unstubAllGlobals()
+    visualiser.destruct()
+  }
+})

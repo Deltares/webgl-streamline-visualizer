@@ -6,7 +6,11 @@ import { createWebGl2Context } from './utils'
 
 afterEach(() => vi.restoreAllMocks())
 
-function setup(overlay = false, overlayMaxFps?: number) {
+function setup(
+  overlay = false,
+  overlayMaxFps?: number,
+  maxDisplacement?: number
+) {
   const canvas = document.createElement('canvas')
   const container = document.createElement('div')
   container.append(canvas)
@@ -19,6 +23,7 @@ function setup(overlay = false, overlayMaxFps?: number) {
   const layer = new WMSStreamlineLayer('test', {
     overlay,
     overlayMaxFps,
+    maxDisplacement,
     baseUrl: 'https://example.test/wms',
     layer: 'velocity',
     streamlineStyle: StreamlineStyle.ColoredParticles,
@@ -170,4 +175,9 @@ test('overlay follows map visibility and movement without repainting the map', a
 test('overlay requires a positive finite frame rate', () => {
   expect(() => setup(true, 0)).toThrow(RangeError)
   expect(() => setup(true, Infinity)).toThrow(RangeError)
+})
+
+test('passes maxDisplacement to the visualiser, 1 CSS pixel by default', () => {
+  expect(setup().layer.visualiser!.options.maxDisplacement).toBe(1)
+  expect(setup(false, undefined, 2).layer.visualiser!.options.maxDisplacement).toBe(2)
 })
