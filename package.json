@@ -1,6 +1,6 @@
 {
   "name": "@deltares/webgl-streamline-visualizer",
-  "version": "5.3.0",
+  "version": "5.4.0",
   "private": false,
   "description": "Particle-based flow field visualiser based on WebGL",
   "homepage": "https://deltares.github.io/webgl-streamline-visualizer/",
