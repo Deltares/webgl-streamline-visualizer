@@ -47,7 +47,97 @@ const TYPE_BYTE_SIZES: Record<number, number> = {
   12: 8 // DOUBLE
 }
 
-const DICT = new Int32Array(4096) // offset << 12 | length: entries point into the output strip
+const DICT = new Int32Array(4097) // offset << 12 | length: entries point into the output strip; index 4096 is scratch
+
+const CODE_WIDTH = new Uint8Array(4097)
+const CODE_MASK = new Uint16Array(4097)
+for (let i = 0; i <= 4096; i++) {
+  let w = 12
+  if (i < 511) w = 9
+  else if (i < 1023) w = 10
+  else if (i < 2047) w = 11
+  CODE_WIDTH[i] = w
+  CODE_MASK[i] = (1 << w) - 1
+}
+
+function copyBytes(out: Uint8Array, o: number, p: number, l: number): void {
+  if (l > 16) {
+    out.copyWithin(o, p, p + l)
+    return
+  }
+  if (l <= 4) {
+    out[o] = out[p]!
+    if (l > 1) out[o + 1] = out[p + 1]!
+    if (l > 2) out[o + 2] = out[p + 2]!
+    if (l > 3) out[o + 3] = out[p + 3]!
+    return
+  }
+  for (let i = 0; i < l; i++) out[o + i] = out[p + i]!
+}
+
+function emitSmallCode(
+  code: number,
+  next: number,
+  prevO: number,
+  prevL: number,
+  out: Uint8Array,
+  o: number,
+  oEnd: number,
+  dict: Int32Array
+): number {
+  if (code < 256) {
+    out[o] = code
+    return 1
+  }
+  if (code < next) {
+    const entry = dict[code]!
+    const p = entry >>> 12
+    const l = entry & 4095
+    if (o + l > oEnd) return -2
+    copyBytes(out, o, p, l)
+    return l
+  }
+  if (code === next && prevO >= 0) {
+    const l = prevL + 1
+    if (o + l > oEnd) return -2
+    copyBytes(out, o, prevO, prevL)
+    out[o + prevL] = out[o]!
+    return l
+  }
+  return -3
+}
+
+function emitLargeCode(
+  code: number,
+  next: number,
+  prevO: number,
+  prevL: number,
+  out: Uint8Array,
+  o: number,
+  oEnd: number,
+  off: Int32Array,
+  len: Int32Array
+): number {
+  if (code < 256) {
+    out[o] = code
+    return 1
+  }
+  if (code < next) {
+    const p = off[code]!
+    const l = len[code]!
+    if (o + l > oEnd) return -2
+    out.copyWithin(o, p, p + l)
+    return l
+  }
+  if (code === next && prevO >= 0) {
+    const l = prevL + 1
+    if (o + l > oEnd) return -2
+    out.copyWithin(o, prevO, prevO + prevL)
+    out[o + prevL] = out[o]!
+    return l
+  }
+  return -3
+}
 
 /**
  * Decodes a TIFF LZW-compressed strip into `out`.
@@ -71,96 +161,41 @@ export function lzw(
   let prevL = 0
   let o = 0
   while (o < oEnd) {
-    if (nb < width) {
-      if (s + 2 < end) {
-        if (nb <= 8) {
-          bits = (bits << 24) | (src[s]! << 16) | (src[s + 1]! << 8) | src[s + 2]!
-          s += 3
-          nb += 24
-        } else {
-          bits = (bits << 16) | (src[s]! << 8) | src[s + 1]!
-          s += 2
-          nb += 16
-        }
-      } else if (s + 1 < end) {
-        bits = (bits << 16) | (src[s]! << 8) | src[s + 1]!
-        s += 2
-        nb += 16
-      } else if (s < end) {
-        bits = (bits << 8) | src[s++]!
-        nb += 8
-        if (nb < width) return -1
-      } else {
-        return -1
-      }
+    if (nb <= 8 && s + 2 < end) {
+      bits = (bits << 24) | (src[s]! << 16) | (src[s + 1]! << 8) | src[s + 2]!
+      s += 3
+      nb += 24
+    }
+    while (nb < width) {
+      if (s >= end) return -1
+      bits = (bits << 8) | src[s++]!
+      nb += 8
     }
     nb -= width
     const code = (bits >>> nb) & mask
-    if (code > 257) {
-      const start = o
-      let l: number
-      if (code < next) {
-        const entry = dict[code]!
-        let p = entry >>> 12
-        l = entry & 4095
-        if (o + l > oEnd) return -2
-        if (l <= 4) {
-          out[o] = out[p]!
-          out[o + 1] = out[p + 1]!
-          if (l > 2) {
-            out[o + 2] = out[p + 2]!
-            if (l > 3) out[o + 3] = out[p + 3]!
-          }
-          o += l
-        } else if (l > 16) {
-          out.copyWithin(o, p, p + l)
-          o += l
-        } else {
-          for (const e = p + l; p < e; ) out[o++] = out[p++]!
-        }
-      } else if (code === next && prevO >= 0) {
-        let p = prevO
-        l = prevL + 1
-        if (o + l > oEnd) return -2
-        if (prevL > 16) {
-          out.copyWithin(o, p, p + prevL)
-          o += prevL
-        } else {
-          for (const e = p + prevL; p < e; ) out[o++] = out[p++]!
-        }
-        out[o++] = out[start]!
-      } else {
-        return -3
-      }
-      if (prevO >= 0 && next < 4096) {
-        dict[next++] = (prevO << 12) | (prevL + 1)
-        if (next === mask && width < 12) {
-          width++
-          mask = (mask << 1) | 1
-        }
-      }
-      prevO = start
-      prevL = l
-    } else if (code < 256) {
-      const start = o
-      out[o++] = code
-      if (prevO >= 0 && next < 4096) {
-        dict[next++] = (prevO << 12) | (prevL + 1)
-        if (next === mask && width < 12) {
-          width++
-          mask = (mask << 1) | 1
-        }
-      }
-      prevO = start
-      prevL = 1
-    } else if (code === 256) {
-      width = 9
-      mask = 511
-      next = 258
-      prevO = -1
-    } else {
-      break
+    switch (code) {
+      case 256:
+        width = 9
+        mask = 511
+        next = 258
+        prevO = -1
+        continue
+      case 257:
+        return o
+      default:
+        break
     }
+    const l = emitSmallCode(code, next, prevO, prevL, out, o, oEnd, dict)
+    if (l < 0) return l
+    if (prevO >= 0) {
+      dict[next] = (prevO << 12) | (prevL + 1)
+      next = Math.min(next + 1, 4096)
+      width = CODE_WIDTH[next]!
+      mask = CODE_MASK[next]!
+    }
+    prevO = o
+    prevL = l
+    o += l
   }
   return o
 }
@@ -174,8 +209,8 @@ function lzwLarge(
   o: number,
   oEnd: number
 ): number {
-  const off = new Int32Array(4096)
-  const len = new Int32Array(4096)
+  const off = new Int32Array(4097)
+  const len = new Int32Array(4097)
   let bits = 0
   let nb = 0
   let width = 9
@@ -191,45 +226,30 @@ function lzwLarge(
     }
     nb -= width
     const code = (bits >>> nb) & mask
-    if (code === 256) {
-      width = 9
-      mask = 511
-      next = 258
-      prevO = -1
-      continue
+    switch (code) {
+      case 256:
+        width = 9
+        mask = 511
+        next = 258
+        prevO = -1
+        continue
+      case 257:
+        return o
+      default:
+        break
     }
-    if (code === 257) break
-    const start = o
-    let l: number
-    if (code < 256) {
-      l = 1
-      out[o++] = code
-    } else if (code < next && code >= 258) {
-      const p = off[code]!
-      l = len[code]!
-      if (o + l > oEnd) return -2
-      out.copyWithin(o, p, p + l)
-      o += l
-    } else if (code === next && prevO >= 0) {
-      l = prevL + 1
-      if (o + l > oEnd) return -2
-      out.copyWithin(o, prevO, prevO + prevL)
-      o += prevL
-      out[o++] = out[start]!
-    } else {
-      return -3
-    }
-    if (prevO >= 0 && next < 4096) {
+    const l = emitLargeCode(code, next, prevO, prevL, out, o, oEnd, off, len)
+    if (l < 0) return l
+    if (prevO >= 0) {
       off[next] = prevO
       len[next] = prevL + 1
-      next++
-      if (next === mask && width < 12) {
-        width++
-        mask = (mask << 1) | 1
-      }
+      next = Math.min(next + 1, 4096)
+      width = CODE_WIDTH[next]!
+      mask = CODE_MASK[next]!
     }
-    prevO = start
+    prevO = o
     prevL = l
+    o += l
   }
   return o
 }
@@ -337,7 +357,7 @@ function readAscii(
   }
   let text = ''
   for (let i = offset; i < end; i++) {
-    text += String.fromCharCode(bytes[i]!)
+    text += String.fromCodePoint(bytes[i]!)
   }
   return text
 }
@@ -354,18 +374,57 @@ function parseNoData(raw: string): number {
   return value
 }
 
-/**
- * Decodes a FEWS `convertVectortoRG=true` classic TIFF (big- or little-endian,
- * uncompressed or LZW, chunky 8-bit RGB or RGBA) into a {@link VelocityImage}.
- */
-export function decodeFewsTiff(buffer: ArrayBuffer): VelocityImage {
-  const byteLength = buffer.byteLength
+interface TiffHeader {
+  littleEndian: boolean
+  ifdOffset: number
+  entryCount: number
+}
+
+interface ParsedIfdTags {
+  imageWidth?: number
+  imageLength?: number
+  bitsPerSample?: number[]
+  compression: number
+  photometricInterpretation?: number
+  fillOrder: number
+  stripOffsets?: number[]
+  samplesPerPixel?: number
+  rowsPerStrip?: number
+  stripByteCounts?: number[]
+  planarConfiguration: number
+  predictor: number
+  extraSamples?: number[]
+  sampleFormat?: number[]
+  modelPixelScale?: number[]
+  modelTiepoint?: number[]
+  hasModelTransformation: boolean
+  geoKeyDirectory?: number[]
+  noDataTag?: string
+}
+
+interface ValidatedFewsTiff {
+  imageWidth: number
+  imageLength: number
+  samplesPerPixel: number
+  compression: number
+  rowsPerStrip: number
+  stripOffsets: number[]
+  stripByteCounts: number[]
+  modelTiepointX: number
+  modelTiepointY: number
+  modelPixelScaleX: number
+  modelPixelScaleY: number
+  noData: number | null
+}
+
+function parseTiffHeader(
+  bytes: Uint8Array,
+  view: DataView,
+  byteLength: number
+): TiffHeader {
   if (byteLength < 8) {
     throw new Error('Invalid TIFF: file is truncated.')
   }
-
-  const bytes = new Uint8Array(buffer)
-  const view = new DataView(buffer)
 
   let littleEndian: boolean
   if (bytes[0] === 0x49 && bytes[1] === 0x49) {
@@ -377,7 +436,9 @@ export function decodeFewsTiff(buffer: ArrayBuffer): VelocityImage {
   }
 
   if (view.getUint16(2, littleEndian) !== 42) {
-    throw new Error('Invalid TIFF: unsupported magic number (expected classic TIFF 42).')
+    throw new Error(
+      'Invalid TIFF: unsupported magic number (expected classic TIFF 42).'
+    )
   }
 
   const ifdOffset = view.getUint32(4, littleEndian)
@@ -391,25 +452,22 @@ export function decodeFewsTiff(buffer: ArrayBuffer): VelocityImage {
     throw new Error('Invalid TIFF: IFD extends beyond end of file.')
   }
 
-  let imageWidth: number | undefined
-  let imageLength: number | undefined
-  let bitsPerSample: number[] | undefined
-  let compression = 1
-  let photometricInterpretation: number | undefined
-  let fillOrder = 1
-  let stripOffsets: number[] | undefined
-  let samplesPerPixel: number | undefined
-  let rowsPerStrip: number | undefined
-  let stripByteCounts: number[] | undefined
-  let planarConfiguration = 1
-  let predictor = 1
-  let extraSamples: number[] | undefined
-  let sampleFormat: number[] | undefined
-  let modelPixelScale: number[] | undefined
-  let modelTiepoint: number[] | undefined
-  let hasModelTransformation = false
-  let geoKeyDirectory: number[] | undefined
-  let noDataTag: string | undefined
+  return { littleEndian, ifdOffset, entryCount }
+}
+
+function readIfdTags(
+  bytes: Uint8Array,
+  view: DataView,
+  header: TiffHeader
+): ParsedIfdTags {
+  const { littleEndian, ifdOffset, entryCount } = header
+  const tags: ParsedIfdTags = {
+    compression: 1,
+    fillOrder: 1,
+    planarConfiguration: 1,
+    predictor: 1,
+    hasModelTransformation: false
+  }
 
   for (let i = 0; i < entryCount; i++) {
     const pos = ifdOffset + 2 + i * 12
@@ -419,19 +477,19 @@ export function decodeFewsTiff(buffer: ArrayBuffer): VelocityImage {
 
     switch (tag) {
       case TAG_IMAGE_WIDTH:
-        imageWidth = readSingleUint(view, pos, type, count, littleEndian, true)
+        tags.imageWidth = readSingleUint(view, pos, type, count, littleEndian, true)
         break
       case TAG_IMAGE_LENGTH:
-        imageLength = readSingleUint(view, pos, type, count, littleEndian, true)
+        tags.imageLength = readSingleUint(view, pos, type, count, littleEndian, true)
         break
       case TAG_BITS_PER_SAMPLE:
-        bitsPerSample = readUintArray(view, pos, type, count, littleEndian, false)
+        tags.bitsPerSample = readUintArray(view, pos, type, count, littleEndian, false)
         break
       case TAG_COMPRESSION:
-        compression = readSingleUint(view, pos, type, count, littleEndian, false)
+        tags.compression = readSingleUint(view, pos, type, count, littleEndian, false)
         break
       case TAG_PHOTOMETRIC_INTERPRETATION:
-        photometricInterpretation = readSingleUint(
+        tags.photometricInterpretation = readSingleUint(
           view,
           pos,
           type,
@@ -441,13 +499,13 @@ export function decodeFewsTiff(buffer: ArrayBuffer): VelocityImage {
         )
         break
       case TAG_FILL_ORDER:
-        fillOrder = readSingleUint(view, pos, type, count, littleEndian, false)
+        tags.fillOrder = readSingleUint(view, pos, type, count, littleEndian, false)
         break
       case TAG_STRIP_OFFSETS:
-        stripOffsets = readUintArray(view, pos, type, count, littleEndian, true)
+        tags.stripOffsets = readUintArray(view, pos, type, count, littleEndian, true)
         break
       case TAG_SAMPLES_PER_PIXEL:
-        samplesPerPixel = readSingleUint(
+        tags.samplesPerPixel = readSingleUint(
           view,
           pos,
           type,
@@ -457,13 +515,13 @@ export function decodeFewsTiff(buffer: ArrayBuffer): VelocityImage {
         )
         break
       case TAG_ROWS_PER_STRIP:
-        rowsPerStrip = readSingleUint(view, pos, type, count, littleEndian, true)
+        tags.rowsPerStrip = readSingleUint(view, pos, type, count, littleEndian, true)
         break
       case TAG_STRIP_BYTE_COUNTS:
-        stripByteCounts = readUintArray(view, pos, type, count, littleEndian, true)
+        tags.stripByteCounts = readUintArray(view, pos, type, count, littleEndian, true)
         break
       case TAG_PLANAR_CONFIGURATION:
-        planarConfiguration = readSingleUint(
+        tags.planarConfiguration = readSingleUint(
           view,
           pos,
           type,
@@ -473,7 +531,7 @@ export function decodeFewsTiff(buffer: ArrayBuffer): VelocityImage {
         )
         break
       case TAG_PREDICTOR:
-        predictor = readSingleUint(view, pos, type, count, littleEndian, false)
+        tags.predictor = readSingleUint(view, pos, type, count, littleEndian, false)
         break
       case TAG_TILE_WIDTH:
       case TAG_TILE_LENGTH:
@@ -481,35 +539,123 @@ export function decodeFewsTiff(buffer: ArrayBuffer): VelocityImage {
       case TAG_TILE_BYTE_COUNTS:
         throw new Error('Tiled TIFFs are not supported for FEWS velocity fields.')
       case TAG_EXTRA_SAMPLES:
-        extraSamples = readUintArray(view, pos, type, count, littleEndian, false)
+        tags.extraSamples = readUintArray(view, pos, type, count, littleEndian, false)
         break
       case TAG_SAMPLE_FORMAT:
-        sampleFormat = readUintArray(view, pos, type, count, littleEndian, false)
+        tags.sampleFormat = readUintArray(view, pos, type, count, littleEndian, false)
         break
       case TAG_MODEL_PIXEL_SCALE:
-        modelPixelScale = readDoubleArray(view, pos, type, count, littleEndian)
+        tags.modelPixelScale = readDoubleArray(view, pos, type, count, littleEndian)
         break
       case TAG_MODEL_TIEPOINT:
-        modelTiepoint = readDoubleArray(view, pos, type, count, littleEndian)
+        tags.modelTiepoint = readDoubleArray(view, pos, type, count, littleEndian)
         break
       case TAG_MODEL_TRANSFORMATION:
-        hasModelTransformation = true
+        tags.hasModelTransformation = true
         break
       case TAG_GEO_KEY_DIRECTORY:
-        geoKeyDirectory = readUintArray(view, pos, type, count, littleEndian, false)
+        tags.geoKeyDirectory = readUintArray(view, pos, type, count, littleEndian, false)
         break
       case TAG_GDAL_NODATA:
-        noDataTag = readAscii(bytes, view, pos, type, count, littleEndian)
+        tags.noDataTag = readAscii(bytes, view, pos, type, count, littleEndian)
         break
       default:
         break
     }
   }
 
-  const modelPixelScaleX = modelPixelScale?.[0]
-  const modelPixelScaleY = modelPixelScale?.[1]
-  const modelTiepointX = modelTiepoint?.[0]
-  const modelTiepointY = modelTiepoint?.[1]
+  return tags
+}
+
+function validateBandLayout(tags: ParsedIfdTags, bitsPerSample: number[]): number {
+  if (!bitsPerSample.every(numBits => numBits === 8)) {
+    throw new Error(
+      'Fetched GeoTIFF does not have the expected 8 bits bitdepth per channel.'
+    )
+  }
+
+  const spp = tags.samplesPerPixel
+  const validSpp = spp === 3 || spp === 4
+  const validSampleFormat =
+    tags.sampleFormat === undefined ||
+    (tags.sampleFormat.length === spp &&
+      tags.sampleFormat.every(format => format === 1))
+  const validExtraSamples =
+    spp === 3
+      ? (tags.extraSamples?.length ?? 0) === 0
+      : tags.extraSamples?.length === 1 && tags.extraSamples[0] === 2
+
+  if (
+    !validSpp ||
+    bitsPerSample.length !== spp ||
+    tags.photometricInterpretation !== 2 ||
+    !validSampleFormat ||
+    !validExtraSamples
+  ) {
+    throw new Error(
+      'Expected FEWS unsigned 8-bit RGB velocity bands (R=U, G=V), optionally with unassociated alpha.'
+    )
+  }
+
+  return spp
+}
+
+function validateEncodingTags(tags: ParsedIfdTags): void {
+  if (tags.compression !== 1 && tags.compression !== 5) {
+    throw new Error(
+      `Unsupported TIFF compression ${tags.compression} (expected 1 uncompressed or 5 LZW).`
+    )
+  }
+  if (tags.planarConfiguration !== 1) {
+    throw new Error(
+      `Unsupported TIFF PlanarConfiguration ${tags.planarConfiguration} (expected 1 chunky).`
+    )
+  }
+  if (tags.fillOrder !== 1) {
+    throw new Error(`Unsupported TIFF FillOrder ${tags.fillOrder} (expected 1).`)
+  }
+  if (tags.predictor !== 1) {
+    throw new Error(`Unsupported TIFF Predictor ${tags.predictor} (expected 1).`)
+  }
+}
+
+function validateVelocityGeoreferencing(
+  tags: ParsedIfdTags,
+  modelTiepointX: number,
+  modelTiepointY: number,
+  modelPixelScaleX: number,
+  modelPixelScaleY: number
+): void {
+  const { modelTiepoint, modelPixelScale, hasModelTransformation, geoKeyDirectory } =
+    tags
+  const validArrays =
+    modelTiepoint?.length === 6 &&
+    modelPixelScale?.length === 3 &&
+    modelTiepoint.every(Number.isFinite) &&
+    modelPixelScale.every(Number.isFinite)
+  const validVelocityOnly =
+    validArrays &&
+    modelTiepoint.slice(2).every(value => value === 0) &&
+    modelPixelScale[2] === 0 &&
+    Number.isFinite(modelPixelScaleX * 255 + modelTiepointX) &&
+    Number.isFinite(modelPixelScaleY * 255 + modelTiepointY)
+  const hasSpatialGeo =
+    hasModelTransformation ||
+    (geoKeyDirectory !== undefined && geoKeyDirectory[3] !== 0)
+
+  if (!validVelocityOnly || hasSpatialGeo) {
+    throw new Error(
+      'Expected FEWS velocity offsets/scales, not spatial GeoTIFF georeferencing.'
+    )
+  }
+}
+
+function validateFewsMetadata(tags: ParsedIfdTags): ValidatedFewsTiff {
+  const { bitsPerSample, imageWidth, imageLength } = tags
+  const modelPixelScaleX = tags.modelPixelScale?.[0]
+  const modelPixelScaleY = tags.modelPixelScale?.[1]
+  const modelTiepointX = tags.modelTiepoint?.[0]
+  const modelTiepointY = tags.modelTiepoint?.[1]
 
   if (
     bitsPerSample === undefined ||
@@ -525,174 +671,184 @@ export function decodeFewsTiff(buffer: ArrayBuffer): VelocityImage {
     )
   }
 
-  if (
-    !Number.isInteger(imageWidth) ||
-    !Number.isInteger(imageLength) ||
-    imageWidth <= 0 ||
-    imageLength <= 0 ||
-    imageWidth > MAX_DIMENSION ||
-    imageLength > MAX_DIMENSION
-  ) {
+  const validDim = (n: number): boolean =>
+    Number.isInteger(n) && n > 0 && n <= MAX_DIMENSION
+  if (!validDim(imageWidth) || !validDim(imageLength)) {
     throw new Error(
       `FEWS velocity TIFF dimensions (${imageWidth}x${imageLength}) are out of supported range.`
     )
   }
 
-  if (!bitsPerSample.every(numBits => numBits === 8)) {
-    throw new Error(
-      'Fetched GeoTIFF does not have the expected 8 bits bitdepth per channel.'
-    )
-  }
+  const samplesPerPixel = validateBandLayout(tags, bitsPerSample)
+  validateEncodingTags(tags)
+  validateVelocityGeoreferencing(
+    tags,
+    modelTiepointX,
+    modelTiepointY,
+    modelPixelScaleX,
+    modelPixelScaleY
+  )
 
-  if (
-    (samplesPerPixel !== 3 && samplesPerPixel !== 4) ||
-    bitsPerSample.length !== samplesPerPixel ||
-    photometricInterpretation !== 2 ||
-    (sampleFormat !== undefined &&
-      (sampleFormat.length !== samplesPerPixel ||
-        !sampleFormat.every(format => format === 1))) ||
-    (samplesPerPixel === 3 && (extraSamples?.length ?? 0) !== 0) ||
-    (samplesPerPixel === 4 &&
-      (extraSamples?.length !== 1 || extraSamples[0] !== 2))
-  ) {
-    throw new Error(
-      'Expected FEWS unsigned 8-bit RGB velocity bands (R=U, G=V), optionally with unassociated alpha.'
-    )
-  }
-
-  if (compression !== 1 && compression !== 5) {
-    throw new Error(
-      `Unsupported TIFF compression ${compression} (expected 1 uncompressed or 5 LZW).`
-    )
-  }
-
-  if (planarConfiguration !== 1) {
-    throw new Error(
-      `Unsupported TIFF PlanarConfiguration ${planarConfiguration} (expected 1 chunky).`
-    )
-  }
-
-  if (fillOrder !== 1) {
-    throw new Error(`Unsupported TIFF FillOrder ${fillOrder} (expected 1).`)
-  }
-
-  if (predictor !== 1) {
-    throw new Error(`Unsupported TIFF Predictor ${predictor} (expected 1).`)
-  }
-
-  if (
-    modelTiepoint?.length !== 6 ||
-    modelPixelScale?.length !== 3 ||
-    !modelTiepoint.every(Number.isFinite) ||
-    !modelPixelScale.every(Number.isFinite) ||
-    !modelTiepoint.slice(2).every(value => value === 0) ||
-    modelPixelScale[2] !== 0 ||
-    !Number.isFinite(modelPixelScaleX * 255 + modelTiepointX) ||
-    !Number.isFinite(modelPixelScaleY * 255 + modelTiepointY) ||
-    hasModelTransformation ||
-    (geoKeyDirectory !== undefined && geoKeyDirectory[3] !== 0)
-  ) {
-    throw new Error(
-      'Expected FEWS velocity offsets/scales, not spatial GeoTIFF georeferencing.'
-    )
-  }
-
-  const noData = noDataTag === undefined ? null : parseNoData(noDataTag)
-
-  const effectiveRowsPerStrip =
-    rowsPerStrip === undefined ? imageLength : Math.min(rowsPerStrip, imageLength)
-  if (!Number.isInteger(effectiveRowsPerStrip) || effectiveRowsPerStrip <= 0) {
+  const noData = tags.noDataTag === undefined ? null : parseNoData(tags.noDataTag)
+  const rowsPerStrip =
+    tags.rowsPerStrip === undefined
+      ? imageLength
+      : Math.min(tags.rowsPerStrip, imageLength)
+  if (!Number.isInteger(rowsPerStrip) || rowsPerStrip <= 0) {
     throw new Error('Invalid TIFF RowsPerStrip.')
   }
 
-  const expectedStrips = Math.ceil(imageLength / effectiveRowsPerStrip)
+  const expectedStrips = Math.ceil(imageLength / rowsPerStrip)
   if (
-    stripOffsets === undefined ||
-    stripByteCounts === undefined ||
-    stripOffsets.length !== expectedStrips ||
-    stripByteCounts.length !== expectedStrips
+    tags.stripOffsets?.length !== expectedStrips ||
+    tags.stripByteCounts?.length !== expectedStrips
   ) {
     throw new Error(
       'Invalid TIFF: StripOffsets and StripByteCounts must cover all rows.'
     )
   }
 
-  const rowBytes = imageWidth * samplesPerPixel
-  const data = new Uint8Array(rowBytes * imageLength)
+  return {
+    imageWidth,
+    imageLength,
+    samplesPerPixel,
+    compression: tags.compression,
+    rowsPerStrip,
+    stripOffsets: tags.stripOffsets,
+    stripByteCounts: tags.stripByteCounts,
+    modelTiepointX,
+    modelTiepointY,
+    modelPixelScaleX,
+    modelPixelScaleY,
+    noData
+  }
+}
 
+function decodeSingleStrip(
+  bytes: Uint8Array,
+  stripIndex: number,
+  stripOffset: number,
+  stripByteCount: number,
+  compression: number,
+  data: Uint8Array,
+  dstOffset: number,
+  expectedStripBytes: number
+): void {
+  if (compression === 1) {
+    if (stripByteCount < expectedStripBytes) {
+      throw new Error(`Invalid TIFF: uncompressed strip ${stripIndex} is truncated.`)
+    }
+    data.set(
+      bytes.subarray(stripOffset, stripOffset + expectedStripBytes),
+      dstOffset
+    )
+    return
+  }
+
+  if (expectedStripBytes <= MAX_SMALL_STRIP_BYTES) {
+    const stripOut = data.subarray(dstOffset, dstOffset + expectedStripBytes)
+    const written = lzw(
+      bytes,
+      stripOffset,
+      stripOffset + stripByteCount,
+      stripOut,
+      expectedStripBytes
+    )
+    if (written !== expectedStripBytes) {
+      throw new Error(
+        `Invalid TIFF: LZW decode failed in strip ${stripIndex} (code ${written}).`
+      )
+    }
+    return
+  }
+
+  const endPos = lzwLarge(
+    bytes,
+    stripOffset,
+    stripOffset + stripByteCount,
+    data,
+    dstOffset,
+    dstOffset + expectedStripBytes
+  )
+  if (endPos !== dstOffset + expectedStripBytes) {
+    throw new Error(
+      `Invalid TIFF: LZW decode failed in strip ${stripIndex} (code ${endPos}).`
+    )
+  }
+}
+
+function decodeStrips(
+  bytes: Uint8Array,
+  byteLength: number,
+  meta: ValidatedFewsTiff
+): Uint8Array {
+  const rowBytes = meta.imageWidth * meta.samplesPerPixel
+  const data = new Uint8Array(rowBytes * meta.imageLength)
   let dstOffset = 0
   let row = 0
-  for (let stripIndex = 0; stripIndex < expectedStrips; stripIndex++) {
-    const stripOffset = stripOffsets[stripIndex]!
-    const stripByteCount = stripByteCounts[stripIndex]!
+
+  for (let stripIndex = 0; stripIndex < meta.stripOffsets.length; stripIndex++) {
+    const stripOffset = meta.stripOffsets[stripIndex]!
+    const stripByteCount = meta.stripByteCounts[stripIndex]!
     if (stripOffset > byteLength || stripByteCount > byteLength - stripOffset) {
       throw new Error(`Invalid TIFF: strip ${stripIndex} exceeds file bounds.`)
     }
-
-    const stripRows = Math.min(effectiveRowsPerStrip, imageLength - row)
+    const stripRows = Math.min(meta.rowsPerStrip, meta.imageLength - row)
     const expectedStripBytes = stripRows * rowBytes
-
-    if (compression === 1) {
-      if (stripByteCount < expectedStripBytes) {
-        throw new Error(`Invalid TIFF: uncompressed strip ${stripIndex} is truncated.`)
-      }
-      data.set(
-        bytes.subarray(stripOffset, stripOffset + expectedStripBytes),
-        dstOffset
-      )
-    } else if (expectedStripBytes <= MAX_SMALL_STRIP_BYTES) {
-      const stripOut = data.subarray(dstOffset, dstOffset + expectedStripBytes)
-      const written = lzw(
-        bytes,
-        stripOffset,
-        stripOffset + stripByteCount,
-        stripOut,
-        expectedStripBytes
-      )
-      if (written !== expectedStripBytes) {
-        throw new Error(
-          `Invalid TIFF: LZW decode failed in strip ${stripIndex} (code ${written}).`
-        )
-      }
-    } else {
-      const endPos = lzwLarge(
-        bytes,
-        stripOffset,
-        stripOffset + stripByteCount,
-        data,
-        dstOffset,
-        dstOffset + expectedStripBytes
-      )
-      if (endPos !== dstOffset + expectedStripBytes) {
-        throw new Error(
-          `Invalid TIFF: LZW decode failed in strip ${stripIndex} (code ${endPos}).`
-        )
-      }
-    }
-
+    decodeSingleStrip(
+      bytes,
+      stripIndex,
+      stripOffset,
+      stripByteCount,
+      meta.compression,
+      data,
+      dstOffset,
+      expectedStripBytes
+    )
     dstOffset += expectedStripBytes
     row += stripRows
   }
 
-  if (samplesPerPixel === 4 || noData !== null) {
-    for (let i = 0; i < data.length; i += samplesPerPixel) {
-      const masked = samplesPerPixel === 4 && data[i + 3] === 0
-      const missing =
-        noData !== null && (data[i] === noData || data[i + 1] === noData)
-      if (masked || missing) {
-        data[i] = 255
-        data[i + 1] = 255
-      }
+  return data
+}
+
+function applyMissingMask(
+  data: Uint8Array,
+  samplesPerPixel: number,
+  noData: number | null
+): void {
+  if (samplesPerPixel !== 4 && noData === null) return
+  for (let i = 0; i < data.length; i += samplesPerPixel) {
+    const masked = samplesPerPixel === 4 && data[i + 3] === 0
+    const missing =
+      noData !== null && (data[i] === noData || data[i + 1] === noData)
+    if (masked || missing) {
+      data[i] = 255
+      data[i + 1] = 255
     }
   }
+}
+
+/**
+ * Decodes a FEWS `convertVectortoRG=true` classic TIFF (big- or little-endian,
+ * uncompressed or LZW, chunky 8-bit RGB or RGBA) into a {@link VelocityImage}.
+ */
+export function decodeFewsTiff(buffer: ArrayBuffer): VelocityImage {
+  const bytes = new Uint8Array(buffer)
+  const view = new DataView(buffer)
+  const header = parseTiffHeader(bytes, view, buffer.byteLength)
+  const tags = readIfdTags(bytes, view, header)
+  const meta = validateFewsMetadata(tags)
+  const data = decodeStrips(bytes, buffer.byteLength, meta)
+  applyMissingMask(data, meta.samplesPerPixel, meta.noData)
 
   return new VelocityImage(
     data,
-    imageWidth,
-    imageLength,
-    modelTiepointX,
-    modelTiepointY,
-    modelPixelScaleX * 255,
-    modelPixelScaleY * 255
+    meta.imageWidth,
+    meta.imageLength,
+    meta.modelTiepointX,
+    meta.modelTiepointY,
+    meta.modelPixelScaleX * 255,
+    meta.modelPixelScaleY * 255
   )
 }
