@@ -2,11 +2,8 @@ import './maplibre_basic.css'
 import 'maplibre-gl/dist/maplibre-gl.css'
 
 import { Map } from 'maplibre-gl'
-import {
-  StreamlineStyle,
-  WMSStreamlineLayer,
-  type WMSStreamlineLayerOptions
-} from '@/index'
+import { StreamlineStyle } from '@/index'
+import { WMSStreamlineLayer, type WMSStreamlineLayerOptions } from '@/wms'
 
 const defaultCentre: [number, number] = [0, 0]
 const defaultZoom = 0.2

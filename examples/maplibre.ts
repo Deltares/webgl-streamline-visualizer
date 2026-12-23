@@ -4,12 +4,8 @@ import workerUrl from 'maplibre-gl/dist/maplibre-gl-worker.mjs?worker&url'
 
 import { Map, setWorkerUrl } from 'maplibre-gl'
 
-import type { WMSStreamlineLayerOptions } from '@/layer'
-import {
-  StreamlineStyle,
-  WMSStreamlineLayer,
-  type StreamlineVisualiserOptions
-} from '@/index'
+import { StreamlineStyle, type StreamlineVisualiserOptions } from '@/index'
+import { WMSStreamlineLayer, type WMSStreamlineLayerOptions } from '@/wms'
 
 import { VisualiserOptionsControl } from './options'
 import './wms.ts'

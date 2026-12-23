@@ -9,12 +9,12 @@ import {
   Colormap,
   CurvilinearGrid,
   CurvilinearVelocityField,
-  GeographicStreamlineLayer,
   NestedVelocityField,
   RegularVelocityChunk,
   StreamlineStyle,
   type VelocityField
 } from '@/index'
+import { GeographicStreamlineLayer } from '@/maplibre'
 
 // A synthetic model along a curved coast: rows run out to sea, cells shrink
 // towards the shore, and the land has no coordinates. The flow follows the

@@ -314,7 +314,7 @@ To check with FEWS:
 | `GeographicStreamlineVisualiser.setView(view)` | Per-frame input: MapLibre's `shaderData` and `defaultProjectionData`, `metresPerPixel`, spawn table, world copies, and whether the camera changed. The counterpart of `setScaling` |
 | `GeographicStreamlineLayer` | MapLibre custom layer: builds the view input each frame, owns the spawn table, takes a velocity field (a `VelocityFieldSource` from step 4), and forwards options, colour map and particle count |
 
-All of it is additive: minor releases from 5.2.0. Export everything from `src/index.ts`, as types only where possible (see `FINDINGS-5.1.0.md`, issue 3).
+All of it is additive: minor releases from 5.2.0. Export everything from `src/index.ts`, except map layers, which belong in `src/maplibre.ts`, as types only where possible (see `FINDINGS-5.1.0.md`, issue 3).
 
 ## Steps
 

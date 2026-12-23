@@ -9,6 +9,68 @@ velocity field and visualize their tracks. Both the propagation and the
 visualization is powered by the user's GPU, allowing the visualization to run
 with thousands of particles at high FPS, even on mobile phones.
 
+## Installation and entry points
+
+The package has three entry points. Install only the peer dependencies of the
+ones you use; all of them are optional, so npm does not install them for you.
+
+| Import from `@deltares/webgl-streamline-visualizer` | Contents | Also install |
+| --- | --- | --- |
+| `.` (the package itself) | Visualisers, velocity fields and images, colormaps, styles | nothing |
+| `./maplibre` | `GeographicStreamlineLayer`, `GeographicArrowLayer`: MapLibre layers for any velocity source | `maplibre-gl` |
+| `./wms` | `WMSStreamlineLayer` and the `fetchWMS…` functions for FEWS WMS | `maplibre-gl`, `geotiff` |
+
+```bash
+# Core only
+npm install @deltares/webgl-streamline-visualizer
+# With ./maplibre
+npm install @deltares/webgl-streamline-visualizer maplibre-gl@^6.16.0
+# With ./wms
+npm install @deltares/webgl-streamline-visualizer maplibre-gl@^6.16.0 geotiff@^3.1.0-beta.0
+```
+
+Specify the `geotiff` version as above: its latest stable release, 3.0, is
+outside the supported range. It is loaded when the first velocity field is
+fetched, not on page load.
+
+The layers take colormaps, styles and velocity fields from the core:
+
+```typescript
+import { Colormap, StreamlineStyle } from '@deltares/webgl-streamline-visualizer'
+import { GeographicStreamlineLayer } from '@deltares/webgl-streamline-visualizer/maplibre'
+```
+
+The package is ESM only. TypeScript needs `moduleResolution` set to `bundler`,
+`node16` or `nodenext` to find the entry points.
+
+### Migrating from 5.x
+
+This is a breaking change: the package itself no longer exports the map layers
+and WMS functions, and no longer installs `maplibre-gl` and `geotiff`.
+
+1. Change the imports of the names below. All others stay where they were, and
+   no API changed apart from the import path.
+
+   | Name | Import from |
+   | --- | --- |
+   | `GeographicStreamlineLayer`, `GeographicStreamlineLayerOptions` | `…/maplibre` |
+   | `GeographicArrowLayer`, `GeographicArrowLayerOptions` | `…/maplibre` |
+   | `WMSStreamlineLayer`, `WMSStreamlineLayerOptions` | `…/wms` |
+   | `fetchWMSAvailableTimesAndElevations`, `fetchWMSColormap` | `…/wms` |
+   | `fetchWMSVelocityField`, `WMSVelocityFieldOptions` | `…/wms` |
+
+   ```diff
+   -import { StreamlineStyle, WMSStreamlineLayer } from '@deltares/webgl-streamline-visualizer'
+   +import { StreamlineStyle } from '@deltares/webgl-streamline-visualizer'
+   +import { WMSStreamlineLayer } from '@deltares/webgl-streamline-visualizer/wms'
+   ```
+
+2. Add `maplibre-gl` and `geotiff` to the dependencies of your application if you
+   use the entry points that need them, in the versions given above.
+   Optional peer dependencies still constrain versions: npm reports a conflict
+   if your application itself depends on `geotiff` 3.0 or an older MapLibre, even
+   if you only use the core.
+
 ## Usage with MapLibre and FEWS WMS
 
 This library has been primarily developed for use with
@@ -18,6 +80,8 @@ Service](https://publicwiki.deltares.nl/display/FEWSDOC/FEWS+Web+Mapping+Service
 It can be added to an existing MapLibre map with:
 
 ```typescript
+import { WMSStreamlineLayer } from '@deltares/webgl-streamline-visualizer/wms'
+
 // Create new animated streamlines layer based on options.
 const layer = new WMSStreamlineLayer('streamlines', options)
 
@@ -91,10 +155,22 @@ Run a production build of the library:
 npm run build
 ```
 
+Then check the bundle sizes, and the packed package in a separate consumer
+project:
+
+```bash
+npm run check:bundle
+npm run check:package
+```
+
+The entry points are `src/index.ts`, `src/maplibre.ts` and `src/wms.ts`. Code
+reachable from the first must not import `maplibre-gl` or `geotiff`, not even
+types.
+
 To build and view the examples run (note you may have to adapt base to '/' in [the examples config](vite-examples.config.ts) )
 
 ```bash
-npm run build:examples
+npm run build-examples
 npm run preview
 ```
 
@@ -129,6 +205,8 @@ By default, `GeographicStreamlineLayer` makes MapLibre redraw the whole map in
 every animation frame. Two options reduce that cost:
 
 ```ts
+import { GeographicStreamlineLayer } from '@deltares/webgl-streamline-visualizer/maplibre'
+
 const layer = new GeographicStreamlineLayer('wind', {
   numParticles: 12000,
   colormap,

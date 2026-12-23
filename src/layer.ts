@@ -9,18 +9,21 @@ import {
   type Map,
   MercatorCoordinate
 } from 'maplibre-gl'
+import type { StreamlineStyle } from './render'
+import type { BoundingBoxScaling } from './render/final'
+import type { Colormap } from './utils/colormap'
 import {
-  type Colormap,
-  type BoundingBoxScaling,
-  type StreamlineVisualiserOptions,
-  type TrailParticleOptions,
-  StreamlineStyle,
-  StreamlineVisualiser,
+  type EnsembleSelection,
+  type TransformRequestFunction,
   fetchWMSAvailableTimesAndElevations,
   fetchWMSColormap,
   fetchWMSVelocityField
-} from '.'
-import type { EnsembleSelection, TransformRequestFunction } from '@/utils/wms'
+} from './utils/wms'
+import {
+  type StreamlineVisualiserOptions,
+  type TrailParticleOptions,
+  StreamlineVisualiser
+} from './visualiser'
 
 export interface WMSStreamlineLayerOptions {
   /** Animate above all map layers on a dedicated canvas. Defaults to false. */

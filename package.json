@@ -22,6 +22,14 @@
     ".": {
       "types": "./dist/index.d.ts",
       "import": "./dist/webgl-streamline-visualizer.js"
+    },
+    "./maplibre": {
+      "types": "./dist/maplibre.d.ts",
+      "import": "./dist/maplibre.js"
+    },
+    "./wms": {
+      "types": "./dist/wms.d.ts",
+      "import": "./dist/wms.js"
     }
   },
   "publishConfig": {
@@ -32,8 +40,9 @@
   "scripts": {
     "bench": "node scripts/bench.js",
     "check:bundle": "node scripts/check-bundle.js",
+    "check:package": "node scripts/check-package.js",
     "dev": "vp dev --config vite-examples.config.ts",
-    "build": "vp build --config vite-library.config.ts && tsc -p tsconfig.build.json",
+    "build": "vp build --config vite-library.config.ts && tsc -p tsconfig.build.json && node scripts/fix-declarations.js",
     "build-examples": "tsc && vp build --config vite-examples.config.ts",
     "lint": "vp lint src examples",
     "preview": "vp preview",
@@ -41,9 +50,17 @@
     "test-once": "vp test run",
     "patch-package": "patch-package"
   },
-  "dependencies": {
+  "peerDependencies": {
     "geotiff": "^3.1.0-beta.0",
     "maplibre-gl": "^6.16.0"
+  },
+  "peerDependenciesMeta": {
+    "geotiff": {
+      "optional": true
+    },
+    "maplibre-gl": {
+      "optional": true
+    }
   },
   "devDependencies": {
     "@deltares/fews-wms-requests": "^4.3.0",
@@ -51,6 +68,8 @@
     "@types/node": "^24.19.2",
     "@vitest/browser-playwright": "5.1.2",
     "esbuild": "0.28.2",
+    "geotiff": "^3.1.0-beta.0",
+    "maplibre-gl": "^6.16.0",
     "patch-package": "^8.0.1",
     "playwright": "^1.64.1",
     "typescript": "^6.0.3",

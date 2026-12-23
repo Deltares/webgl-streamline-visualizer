@@ -1,6 +1,5 @@
-import type { WMSStreamlineLayer } from '@/layer'
-import { StreamlineStyle } from '@/render'
-import type { StreamlineVisualiserOptions } from '@/visualiser'
+import { StreamlineStyle, type StreamlineVisualiserOptions } from '@/index'
+import type { WMSStreamlineLayer } from '@/wms'
 import type {
   GetCapabilitiesResponse,
   Layer as FewsWmsLayer
