@@ -22,15 +22,12 @@ ones you use; all of them are optional, so npm does not install them for you.
 
 ```bash
 # Core only
-npm install @deltares/webgl-streamline-visualizer@alpha
+npm install @deltares/webgl-streamline-visualizer
 # With ./maplibre
-npm install @deltares/webgl-streamline-visualizer@alpha maplibre-gl@^6.16.0
+npm install @deltares/webgl-streamline-visualizer maplibre-gl@^6.16.0
 # With ./wms
-npm install @deltares/webgl-streamline-visualizer@alpha maplibre-gl@^6.16.0 geotiff@^3.1.0-beta.0
+npm install @deltares/webgl-streamline-visualizer maplibre-gl@^6.16.0 geotiff@^3.1.0-beta.0
 ```
-
-Releases are published under the `alpha` tag; without it, npm installs an older
-version that lacks these entry points.
 
 Specify the `geotiff` version as above: its latest stable release, 3.0, is
 outside the supported range. It is loaded when the first velocity field is

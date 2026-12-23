@@ -19,4 +19,6 @@ jobs:
       - run: npm ci --ignore-scripts
       - run: npm run patch-package
       - run: npm run build
+      - run: npm run check:bundle
+      - run: npm run check:package
       - run: npm publish

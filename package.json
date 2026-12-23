@@ -34,8 +34,7 @@
   },
   "publishConfig": {
     "access": "public",
-    "registry": "https://registry.npmjs.org",
-    "tag": "alpha"
+    "registry": "https://registry.npmjs.org"
   },
   "scripts": {
     "bench": "node scripts/bench.js",
