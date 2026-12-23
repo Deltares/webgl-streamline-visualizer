@@ -176,7 +176,7 @@ function declarationGraph(file, seen = new Set()) {
   if (seen.has(file)) return seen
   seen.add(file)
   const source = readFileSync(file, 'utf8')
-  for (const [, specifier] of source.matchAll(/(?:from |import\()['"]([^'"]+)/g)) {
+  for (const [, specifier] of source.matchAll(/(?:from |import\(|import )['"]([^'"]+)/g)) {
     if (specifier.startsWith('.')) {
       declarationGraph(
         join(dirname(file), specifier.replace(/\.js$/, '.d.ts')),
@@ -190,6 +190,7 @@ function declarationGraph(file, seen = new Set()) {
 }
 
 try {
+  // npm 12 returns an object keyed by package name, older versions an array.
   const packed = JSON.parse(
     run(
       'npm',
@@ -197,11 +198,12 @@ try {
       root
     )
   )
+  const [{ filename }] = Object.values(packed)
   const installed = join(modules, name)
   mkdirSync(installed, { recursive: true })
   run('tar', [
     '-xzf',
-    packed[0].filename,
+    filename,
     '-C',
     join('node_modules', name),
     '--strip-components=1'

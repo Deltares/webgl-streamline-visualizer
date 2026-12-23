@@ -22,12 +22,15 @@ ones you use; all of them are optional, so npm does not install them for you.
 
 ```bash
 # Core only
-npm install @deltares/webgl-streamline-visualizer
+npm install @deltares/webgl-streamline-visualizer@alpha
 # With ./maplibre
-npm install @deltares/webgl-streamline-visualizer maplibre-gl@^6.16.0
+npm install @deltares/webgl-streamline-visualizer@alpha maplibre-gl@^6.16.0
 # With ./wms
-npm install @deltares/webgl-streamline-visualizer maplibre-gl@^6.16.0 geotiff@^3.1.0-beta.0
+npm install @deltares/webgl-streamline-visualizer@alpha maplibre-gl@^6.16.0 geotiff@^3.1.0-beta.0
 ```
+
+Releases are published under the `alpha` tag; without it, npm installs an older
+version that lacks these entry points.
 
 Specify the `geotiff` version as above: its latest stable release, 3.0, is
 outside the supported range. It is loaded when the first velocity field is
@@ -66,7 +69,9 @@ and WMS functions, and no longer installs `maplibre-gl` and `geotiff`.
    ```
 
 2. Add `maplibre-gl` and `geotiff` to the dependencies of your application if you
-   use the entry points that need them, in the versions given above.
+   use the entry points that need them, in the versions given above. Do not rely
+   on the build to report a missing `geotiff`: some bundlers, such as Vite, only
+   make it fail when the first velocity field is fetched.
    Optional peer dependencies still constrain versions: npm reports a conflict
    if your application itself depends on `geotiff` 3.0 or an older MapLibre, even
    if you only use the core.
