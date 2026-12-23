@@ -34,7 +34,10 @@ import {
   type GeographicView,
   type SpawnTable
 } from '@/geographic/visualiser'
-import { NestedVelocityField } from '@/geographic/velocity-field'
+import {
+  NestedVelocityField,
+  type VelocityField
+} from '@/geographic/velocity-field'
 import { StreamlineStyle } from '@/render'
 import type { ParticleRenderer } from '@/render/particles'
 import type { ParticleBuffers } from '@/render/propagator'
@@ -4024,4 +4027,120 @@ test('a failed upload keeps the previous field in the visualiser and the layer',
   } finally {
     layer.onRemove()
   }
+})
+
+test('the boundary overlay does not look past edge cells smaller than a lookup texel', async () => {
+  const gl = createContext()
+  const v = await createVisualiser(
+    gl,
+    16,
+    createOptions({ boundaryOverlay: true }),
+    createColormap()
+  )
+  // Longitudes -100..0, latitudes -45..45. The outer cells are 0.05° wide;
+  // half a texel of the 256-texel lookup is 0.2°.
+  const n = 10
+  const spread = (i: number, low: number, high: number) => {
+    if (i === 0) return low
+    if (i === n - 1) return high
+    return low + 0.05 + ((i - 1) * (high - low - 0.1)) / (n - 3)
+  }
+  type Cells = (column: number, row: number) => boolean
+  const isEdge: Cells = (column, row) => column % 9 === 0 || row % 9 === 0
+  // Without the cells halfway each edge, where the overlay is read. The bounds
+  // stay the same, but the mesh starts 0.05° further in.
+  const isHole: Cells = (column, row) => {
+    const isMiddle = (i: number) => i > 2 && i < 7
+    return (
+      (column % 9 === 0 && isMiddle(row)) || (row % 9 === 0 && isMiddle(column))
+    )
+  }
+  const createField = (
+    flowAt: (column: number, row: number) => [number, number],
+    hasCoordinates: Cells = () => true
+  ) => {
+    const array = (f: (column: number, row: number) => number) =>
+      Float64Array.from({ length: n * n }, (_, i) =>
+        f(i % n, Math.floor(i / n))
+      )
+    const grid = new CurvilinearGrid(
+      n,
+      n,
+      array((column, row) =>
+        hasCoordinates(column, row) ? spread(column, -100, 0) : NaN
+      ),
+      array((_, row) => spread(row, -45, 45)),
+      { lookupSize: 256 }
+    )
+    return new CurvilinearVelocityField(
+      grid,
+      array((column, row) => flowAt(column, row)[0]),
+      array((column, row) => flowAt(column, row)[1])
+    )
+  }
+
+  const bounds = mercatorBoundsOf(createField(() => [1, 0]))
+  const x = 0.5 * (bounds.west + bounds.east) * WIDTH
+  const y = (1 - 0.5 * (bounds.north + bounds.south)) * HEIGHT
+  // Just inside each edge; readPixels counts rows from the south.
+  const pixels = {
+    west: [bounds.west * WIDTH + 1, y],
+    east: [bounds.east * WIDTH - 1, y],
+    south: [x, (1 - bounds.south) * HEIGHT + 1],
+    north: [x, (1 - bounds.north) * HEIGHT - 1]
+  } as const
+  type Side = keyof typeof pixels
+  const GREEN = [0, 224, 89]
+  const RED = [255, 31, 31]
+  const GREY = [140, 140, 140]
+  v.setVelocityField(createField(() => [10, 0]), true)
+  await v.prepare(mercatorShaderData)
+  v.setView(worldView(5000))
+  v.start()
+
+  for (const [inlet, outlet, flow] of [
+    ['west', 'east', [10, 0]],
+    ['east', 'west', [-10, 0]],
+    ['south', 'north', [0, 10]],
+    ['north', 'south', [0, -10]]
+  ] as [Side, Side, [number, number]][]) {
+    const opposite: [number, number] = [-flow[0], -flow[1]]
+    const missing: [number, number] = [NaN, NaN]
+    const masked = createField((...cell) => (isEdge(...cell) ? missing : flow))
+    const hole = createField(() => flow, (...cell) => !isHole(...cell))
+    const below = createField(() => opposite)
+    const cases: [string, VelocityField, number[], number[]][] = [
+      ['valid', createField(() => flow), GREEN, RED],
+      [
+        'only the edge cells flow this way',
+        createField((...cell) => (isEdge(...cell) ? flow : opposite)),
+        GREEN,
+        RED
+      ],
+      ['masked', masked, GREY, GREY],
+      ['no coordinates', hole, GREY, GREY],
+      ['masked, nested', new NestedVelocityField([masked, below]), RED, GREEN],
+      ['no coordinates, nested', new NestedVelocityField([hole, below]), RED, GREEN]
+    ]
+    for (const [name, field, inletColor, outletColor] of cases) {
+      v.setVelocityField(field, true)
+      v.renderFrame(1 / 60)
+      for (const [side, color] of [
+        [inlet, inletColor],
+        [outlet, outletColor]
+      ] as const) {
+        const pixel = new Uint8Array(4)
+        gl.readPixels(
+          Math.floor(pixels[side][0]),
+          Math.floor(pixels[side][1]),
+          1, 1, gl.RGBA, gl.UNSIGNED_BYTE, pixel
+        )
+        expect
+          .soft(Array.from(pixel.slice(0, 3)), `${name}, ${side} edge`)
+          .toEqual(color)
+      }
+    }
+  }
+  expect(gl.getError()).toBe(gl.NO_ERROR)
+  v.destruct()
 })

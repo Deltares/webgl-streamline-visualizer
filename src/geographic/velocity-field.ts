@@ -185,7 +185,7 @@ export class VelocityFieldTextures {
         throw new Error('Prepare the velocity field before binding it.')
       }
       bindTexture(program, `u_field_lookup_${index}`, unit++, textures.lookup)
-      // The composite does not use the corners, so the compiler removes them.
+      // A shader that only samples coarsely does not use the corners.
       if (program.findUniformLocation(`u_field_corners_${index}`)) {
         bindTexture(
           program,
