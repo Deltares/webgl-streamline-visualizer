@@ -75,16 +75,28 @@ function copyBytes(out: Uint8Array, o: number, p: number, l: number): void {
   for (let i = 0; i < l; i++) out[o + i] = out[p + i]!
 }
 
+interface SmallLzwTarget {
+  out: Uint8Array
+  oEnd: number
+  dict: Int32Array
+}
+
+interface LargeLzwTarget {
+  out: Uint8Array
+  oEnd: number
+  off: Int32Array
+  len: Int32Array
+}
+
 function emitSmallCode(
   code: number,
   next: number,
   prevO: number,
   prevL: number,
-  out: Uint8Array,
   o: number,
-  oEnd: number,
-  dict: Int32Array
+  target: SmallLzwTarget
 ): number {
+  const { out, oEnd, dict } = target
   if (code < 256) {
     out[o] = code
     return 1
@@ -112,12 +124,10 @@ function emitLargeCode(
   next: number,
   prevO: number,
   prevL: number,
-  out: Uint8Array,
   o: number,
-  oEnd: number,
-  off: Int32Array,
-  len: Int32Array
+  target: LargeLzwTarget
 ): number {
+  const { out, oEnd, off, len } = target
   if (code < 256) {
     out[o] = code
     return 1
@@ -152,6 +162,7 @@ export function lzw(
   oEnd: number,
   dict: Int32Array = DICT
 ): number {
+  const target: SmallLzwTarget = { out, oEnd, dict }
   let bits = 0
   let nb = 0
   let width = 9
@@ -185,7 +196,7 @@ export function lzw(
       default:
         break
     }
-    const l = emitSmallCode(code, next, prevO, prevL, out, o, oEnd, dict)
+    const l = emitSmallCode(code, next, prevO, prevL, o, target)
     if (l < 0) return l
     if (prevO >= 0) {
       dict[next] = (prevO << 12) | (prevL + 1)
@@ -211,6 +222,7 @@ function lzwLarge(
 ): number {
   const off = new Int32Array(4097)
   const len = new Int32Array(4097)
+  const target: LargeLzwTarget = { out, oEnd, off, len }
   let bits = 0
   let nb = 0
   let width = 9
@@ -238,7 +250,7 @@ function lzwLarge(
       default:
         break
     }
-    const l = emitLargeCode(code, next, prevO, prevL, out, o, oEnd, off, len)
+    const l = emitLargeCode(code, next, prevO, prevL, o, target)
     if (l < 0) return l
     if (prevO >= 0) {
       off[next] = prevO
@@ -724,39 +736,35 @@ function validateFewsMetadata(tags: ParsedIfdTags): ValidatedFewsTiff {
   }
 }
 
+interface StripDescriptor {
+  index: number
+  offset: number
+  byteCount: number
+  expectedBytes: number
+}
+
 function decodeSingleStrip(
   bytes: Uint8Array,
-  stripIndex: number,
-  stripOffset: number,
-  stripByteCount: number,
-  compression: number,
   data: Uint8Array,
   dstOffset: number,
-  expectedStripBytes: number
+  compression: number,
+  strip: StripDescriptor
 ): void {
+  const { index, offset, byteCount, expectedBytes } = strip
   if (compression === 1) {
-    if (stripByteCount < expectedStripBytes) {
-      throw new Error(`Invalid TIFF: uncompressed strip ${stripIndex} is truncated.`)
+    if (byteCount < expectedBytes) {
+      throw new Error(`Invalid TIFF: uncompressed strip ${index} is truncated.`)
     }
-    data.set(
-      bytes.subarray(stripOffset, stripOffset + expectedStripBytes),
-      dstOffset
-    )
+    data.set(bytes.subarray(offset, offset + expectedBytes), dstOffset)
     return
   }
 
-  if (expectedStripBytes <= MAX_SMALL_STRIP_BYTES) {
-    const stripOut = data.subarray(dstOffset, dstOffset + expectedStripBytes)
-    const written = lzw(
-      bytes,
-      stripOffset,
-      stripOffset + stripByteCount,
-      stripOut,
-      expectedStripBytes
-    )
-    if (written !== expectedStripBytes) {
+  if (expectedBytes <= MAX_SMALL_STRIP_BYTES) {
+    const stripOut = data.subarray(dstOffset, dstOffset + expectedBytes)
+    const written = lzw(bytes, offset, offset + byteCount, stripOut, expectedBytes)
+    if (written !== expectedBytes) {
       throw new Error(
-        `Invalid TIFF: LZW decode failed in strip ${stripIndex} (code ${written}).`
+        `Invalid TIFF: LZW decode failed in strip ${index} (code ${written}).`
       )
     }
     return
@@ -764,15 +772,15 @@ function decodeSingleStrip(
 
   const endPos = lzwLarge(
     bytes,
-    stripOffset,
-    stripOffset + stripByteCount,
+    offset,
+    offset + byteCount,
     data,
     dstOffset,
-    dstOffset + expectedStripBytes
+    dstOffset + expectedBytes
   )
-  if (endPos !== dstOffset + expectedStripBytes) {
+  if (endPos !== dstOffset + expectedBytes) {
     throw new Error(
-      `Invalid TIFF: LZW decode failed in strip ${stripIndex} (code ${endPos}).`
+      `Invalid TIFF: LZW decode failed in strip ${index} (code ${endPos}).`
     )
   }
 }
@@ -795,16 +803,12 @@ function decodeStrips(
     }
     const stripRows = Math.min(meta.rowsPerStrip, meta.imageLength - row)
     const expectedStripBytes = stripRows * rowBytes
-    decodeSingleStrip(
-      bytes,
-      stripIndex,
-      stripOffset,
-      stripByteCount,
-      meta.compression,
-      data,
-      dstOffset,
-      expectedStripBytes
-    )
+    decodeSingleStrip(bytes, data, dstOffset, meta.compression, {
+      index: stripIndex,
+      offset: stripOffset,
+      byteCount: stripByteCount,
+      expectedBytes: expectedStripBytes
+    })
     dstOffset += expectedStripBytes
     row += stripRows
   }
