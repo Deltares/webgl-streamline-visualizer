@@ -1,4 +1,4 @@
-import { expect, test, vi } from 'vite-plus/test'
+import { describe, expect, test, vi } from 'vite-plus/test'
 import { CurvilinearLookupBuilder } from '@/geographic/curvilinear-lookup'
 import {
   CurvilinearGrid,
@@ -556,7 +556,124 @@ test('coarse sampling keeps quads much narrower than a lookup texel', async () =
     (i + 1) / 100
   ])
   const samples = await sampleOnGpu(field, positions, true)
-  samples.forEach(sample => expect(sample).toEqual([70, 0]))
+  samples.forEach(sample => {
+    expect(sample![0]).toBeCloseTo(70, 3)
+    expect(sample![1]).toBe(0)
+  })
+})
+
+/**
+ * A strip one quad wide between two wider ones, apart from both. It runs along
+ * the rows, or along the columns if `isTransposed`.
+ *
+ * @param centre where the strip's centre lies across it, for 0..1 along it.
+ * @param extent number of cells along the strip.
+ */
+function stripField(
+  isTransposed: boolean,
+  width: number,
+  centre: (along: number) => number,
+  extent: number,
+  stripValue = 70
+): CurvilinearVelocityField {
+  const nx = isTransposed ? extent : 8
+  const ny = isTransposed ? 8 : extent
+  const lon = new Float64Array(nx * ny)
+  const lat = new Float64Array(nx * ny)
+  const u = new Float32Array(nx * ny)
+  for (let i = 0; i < nx * ny; i++) {
+    const column = i % nx
+    const row = Math.floor(i / nx)
+    const across = isTransposed ? row : column
+    const along = (isTransposed ? column : row) / (extent - 1)
+    const middle = centre(along)
+    const x = [
+      0, 0.1, NaN, middle - 0.5 * width, middle + 0.5 * width, NaN, 0.9, 1
+    ][across]!
+    lon[i] = isTransposed ? along : x
+    lat[i] = isTransposed ? x : along
+    u[i] = across === 3 || across === 4 ? stripValue : 5
+  }
+  return new CurvilinearVelocityField(
+    new CurvilinearGrid(nx, ny, lon, lat, { lookupSize: 128 }),
+    u,
+    new Float32Array(nx * ny)
+  )
+}
+
+describe.each([
+  ['the last column', false],
+  ['the last row', true]
+] as const)('a strip narrower than a lookup texel, seeded on %s', (_, isTransposed) => {
+  const outer = RegularVelocityChunk.fromComponents(
+    { crs: 'EPSG:4326', nx: 4, ny: 4, x0: -1, y0: -1, dx: 1, dy: 1 },
+    new Float32Array(16).fill(2),
+    new Float32Array(16)
+  )
+  const across = (x: number, count = 99) =>
+    Array.from({ length: count }, (_, i): [number, number] => {
+      const along = (i + 1) / (count + 1)
+      return isTransposed ? [along, x] : [x, along]
+    })
+  // Renormalised weights leave rounding errors.
+  const valueOf = (sample: [number, number] | null) =>
+    sample && Math.round(sample[0] * 1000) / 1000
+  const valuesOf = (samples: ([number, number] | null)[]) =>
+    new Set(samples.map(valueOf))
+
+  // About 1e-3 texels wide.
+  test.each([2, 12])('is found, and nothing beside it, %s cells long', async extent => {
+    const width = 1e-5
+    const x = 0.502
+    const strip = stripField(isTransposed, width, () => x, extent)
+    const masked = stripField(isTransposed, width, () => x, extent, NaN)
+    const inside = across(x)
+    const beside = [-2, 2, -1000, 1000].flatMap(k => across(x + k * width))
+    expect(valuesOf(inside.map(p => strip.sample(...p)))).toEqual(new Set([70]))
+    expect(valuesOf(beside.map(p => strip.sample(...p)))).toEqual(new Set([null]))
+
+    // On its own, and as either slot of a nested field.
+    const other = stripField(isTransposed, width, () => 0.3, extent)
+    for (const [field, fallback] of [
+      [strip, null],
+      [new NestedVelocityField([strip, outer]), 2],
+      [new NestedVelocityField([other, strip]), null]
+    ] as const) {
+      expect(valuesOf(await sampleOnGpu(field, inside))).toEqual(new Set([70]))
+      expect(valuesOf(await sampleOnGpu(field, beside))).toEqual(
+        new Set([fallback])
+      )
+    }
+    // A strip without values is found too, and stays missing.
+    expect(valuesOf(await sampleOnGpu(masked, inside))).toEqual(new Set([null]))
+    expect(
+      valuesOf(await sampleOnGpu(new NestedVelocityField([masked, outer]), inside))
+    ).toEqual(new Set([2]))
+  })
+
+  // 0.12 texels wide, so walks must follow the bends.
+  test('is found where it bends', async () => {
+    const width = 1e-3
+    const extent = 200
+    const centre = (along: number) => 0.5 + 0.2 * Math.sin(6 * along)
+    const field = stripField(isTransposed, width, centre, extent)
+    const positions = Array.from({ length: 10000 }, (_, i): [number, number] => {
+      const position = ((Math.floor(i / 5) + 0.5) / 2000) * (extent - 1)
+      const k = Math.floor(position)
+      const middle =
+        centre(k / (extent - 1)) * (k + 1 - position) +
+        centre((k + 1) / (extent - 1)) * (position - k)
+      // Three inside the strip, and one width beside it on both sides.
+      const x = middle + [-1.5, -0.3, 0, 0.3, 1.5][i % 5]! * width
+      const along = position / (extent - 1)
+      return isTransposed ? [along, x] : [x, along]
+    })
+    const samples = await sampleOnGpu(field, positions)
+    samples.forEach((sample, i) => {
+      const isInside = i % 5 > 0 && i % 5 < 4
+      expect(valueOf(sample), `sample ${i}`).toBe(isInside ? 70 : null)
+    })
+  })
 })
 
 test.each([0, -256, 8, 256.5, NaN, Infinity])(

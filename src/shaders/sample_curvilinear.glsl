@@ -72,11 +72,15 @@ bool curvilinear_is_in_lookup(CurvilinearGrid grid, ivec2 texel) {
 // Walks from a seed in the lookup texture to the quad holding a position: Newton
 // steps within a quad, then on to the quad the fractions point to. Returns false
 // if the walk ends at the grid's edge or at a quad without coordinates.
+//
+// Far outside a quad of a narrow, curved strip, the fractions can point off the
+// strip. If `follows_strip`, the walk then tries a step along each axis alone.
 bool curvilinear_walk(
     sampler2D corners,
     CurvilinearGrid grid,
     vec2 local,
     vec2 seed,
+    bool follows_strip,
     out ivec2 quad,
     out vec2 f
 ) {
@@ -86,13 +90,29 @@ bool curvilinear_walk(
     quad = clamp(ivec2(floor(seed)), ivec2(0), last);
     f = clamp(seed - vec2(quad), 0.0, 1.0);
 
+    ivec2 previous = quad;
+    ivec2 other = quad;
+    int turns = 0;
     for (int walk = 0; walk < CURVILINEAR_MAX_WALK_STEPS; walk++) {
         vec2 a = texelFetch(corners, quad, 0).rg;
         vec2 b = texelFetch(corners, quad + ivec2(1, 0), 0).rg;
         vec2 c = texelFetch(corners, quad + ivec2(0, 1), 0).rg;
         vec2 d = texelFetch(corners, quad + ivec2(1, 1), 0).rg;
         // Cells without coordinates have neither.
-        if (min(min(a.x, b.x), min(c.x, d.x)) < MISSING_FLOAT_THRESHOLD) return false;
+        if (min(min(a.x, b.x), min(c.x, d.x)) < MISSING_FLOAT_THRESHOLD) {
+            if (!follows_strip || turns == 2) return false;
+            if (turns == 1) {
+                quad = other;
+            } else {
+                // A step along one axis has no other way to go.
+                if (any(equal(quad, previous))) return false;
+                other = ivec2(quad.x, previous.y);
+                quad.x = previous.x;
+            }
+            turns++;
+            continue;
+        }
+        turns = 0;
         vec2 q = local - a;
         b -= a;
         c -= a;
@@ -126,6 +146,7 @@ bool curvilinear_walk(
             last
         );
         if (next == quad) return false;
+        previous = quad;
         quad = next;
         f = vec2(0.5);
     }
@@ -161,7 +182,8 @@ bool curvilinear_locate(
             if (i == 0) return false;
             continue;
         }
-        if (curvilinear_walk(corners, grid, local, seed, quad, f)) return true;
+        // Following strips from every seed finds hardly more, at a higher cost.
+        if (curvilinear_walk(corners, grid, local, seed, i == 0, quad, f)) return true;
     }
     return false;
 }

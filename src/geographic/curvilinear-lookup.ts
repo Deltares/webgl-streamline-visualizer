@@ -165,7 +165,7 @@ export class CurvilinearLookupBuilder {
       0,
       1
     ])
-    this.drawMesh(grid, corners, lookupOrigin, lookupScale)
+    this.drawMesh(grid, corners, cornersTexture, lookupOrigin, lookupScale)
 
     gl.useProgram(this.dilateProgram.program)
     const emptyVertexArray = gl.createVertexArray()
@@ -201,6 +201,7 @@ export class CurvilinearLookupBuilder {
   private drawMesh(
     grid: CurvilinearGrid,
     corners: Float32Array,
+    cornersTexture: WebGLTexture,
     lookupOrigin: [number, number],
     lookupScale: [number, number]
   ): void {
@@ -216,6 +217,7 @@ export class CurvilinearLookupBuilder {
       lookupSize
     )
     gl.uniform1i(program.getUniformLocation('u_num_columns'), nx)
+    bindTexture(program, 'u_corners', 0, cornersTexture)
 
     const vertexArray = gl.createVertexArray()
     gl.bindVertexArray(vertexArray)
