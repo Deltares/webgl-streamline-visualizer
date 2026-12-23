@@ -3,7 +3,7 @@ import 'maplibre-gl/dist/maplibre-gl.css'
 
 import { Map, setWorkerUrl } from 'maplibre-gl'
 import maplibreWorkerUrl from 'maplibre-gl/dist/maplibre-gl-worker.mjs?url'
-import { GeographicArrowLayer } from '@/index'
+import { GeographicArrowLayer } from '@/maplibre'
 import { createSyntheticWind, createWindColormap } from './synthetic_wind'
 
 setWorkerUrl(maplibreWorkerUrl)

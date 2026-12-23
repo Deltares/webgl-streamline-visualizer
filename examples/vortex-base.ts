@@ -1,8 +1,9 @@
-import { Colormap, VelocityImage } from '@/index'
 import {
+  Colormap,
   StreamlineVisualiser,
+  VelocityImage,
   type StreamlineVisualiserOptions
-} from '@/visualiser'
+} from '@/index'
 
 import './options'
 import type { VisualiserOptionsControl } from './options'

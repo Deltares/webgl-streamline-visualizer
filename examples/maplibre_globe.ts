@@ -5,7 +5,8 @@ import { Map, setWorkerUrl } from 'maplibre-gl'
 // MapLibre 6 loads its worker from a URL that bundlers cannot see; emit the
 // worker module as an asset and point MapLibre to it.
 import maplibreWorkerUrl from 'maplibre-gl/dist/maplibre-gl-worker.mjs?url'
-import { GeographicStreamlineLayer, StreamlineStyle } from '@/index'
+import { StreamlineStyle } from '@/index'
+import { GeographicStreamlineLayer } from '@/maplibre'
 import { createSyntheticWind, createWindColormap } from './synthetic_wind'
 
 setWorkerUrl(maplibreWorkerUrl)
