@@ -109,42 +109,9 @@ export class CurvilinearGrid {
     }
     this.lon = new Float64Array(numCells)
     this.lat = new Float64Array(numCells)
-    let reference = Number.NaN
-    for (let i = 0; i < numCells; i++) {
-      const lonI = lon[i] as number
-      const latI = lat[i] as number
-      if (!Number.isFinite(lonI) || !Number.isFinite(latI)) {
-        this.lon[i] = Number.NaN
-        this.lat[i] = Number.NaN
-        continue
-      }
-      if (Number.isNaN(reference)) reference = lonI
-      // Keep longitudes continuous, also for a grid across the antimeridian.
-      this.lon[i] = reference + wrapDegrees(lonI - reference)
-      this.lat[i] = latI
-    }
+    this.copyCoordinates(lon, lat)
 
-    let numQuads = 0
-    let west = Infinity
-    let east = -Infinity
-    let south = Infinity
-    let north = -Infinity
-    for (let row = 0; row < ny - 1; row++) {
-      for (let column = 0; column < nx - 1; column++) {
-        const quad = row * nx + column
-        if (!this.hasQuad(quad)) continue
-        numQuads++
-        for (let i = 0; i < 4; i++) {
-          const cell = quad + (i & 1) + (i >> 1) * nx
-          const x = this.lon[cell] as number
-          const y = this.lat[cell] as number
-          if (x < west) west = x
-          if (x > east) east = x
-          if (y < south) south = y
-          if (y > north) north = y
-        }
-      }
-    }
+    const { numQuads, west, east, south, north } = this.measureQuads()
     if (numQuads === 0) {
       throw new Error('A curvilinear grid needs at least one complete quad.')
     }
@@ -159,6 +126,50 @@ export class CurvilinearGrid {
     this.south = south
     this.north = north
     this.lookupSize = lookupSize ?? this.chooseLookupSize()
+  }
+
+  private copyCoordinates(lon: ArrayLike<number>, lat: ArrayLike<number>): void {
+    let reference = Number.NaN
+    for (let i = 0; i < this.lon.length; i++) {
+      const lonI = lon[i] as number
+      const latI = lat[i] as number
+      if (!Number.isFinite(lonI) || !Number.isFinite(latI)) {
+        this.lon[i] = Number.NaN
+        this.lat[i] = Number.NaN
+        continue
+      }
+      if (Number.isNaN(reference)) reference = lonI
+      // Keep longitudes continuous, also for a grid across the antimeridian.
+      this.lon[i] = reference + wrapDegrees(lonI - reference)
+      this.lat[i] = latI
+    }
+  }
+
+  /** Only complete quads contribute to the domain bounds. */
+  private measureQuads() {
+    const { nx, ny } = this
+    let numQuads = 0
+    let west = Infinity
+    let east = -Infinity
+    let south = Infinity
+    let north = -Infinity
+    for (let row = 0; row < ny - 1; row++) {
+      for (let column = 0; column < nx - 1; column++) {
+        const quad = row * nx + column
+        if (!this.hasQuad(quad)) continue
+        numQuads++
+        for (let i = 0; i < 4; i++) {
+          const cell = quad + (i & 1) + (i >> 1) * nx
+          const x = this.lon[cell] as number
+          const y = this.lat[cell] as number
+          west = Math.min(west, x)
+          east = Math.max(east, x)
+          south = Math.min(south, y)
+          north = Math.max(north, y)
+        }
+      }
+    }
+    return { numQuads, west, east, south, north }
   }
 
   /**

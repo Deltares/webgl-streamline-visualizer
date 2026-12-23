@@ -477,9 +477,14 @@ export class GeographicStreamlineVisualiser {
       bounds.south !== this.meshBounds?.south
 
     const previous = this.ownsVelocityTexture ? this.velocityTexture : null
-    const texture = field instanceof RegularVelocityChunk
-      ? field.createTexture(this.gl, previous)
-      : multi ? textures.firstTexture : field.texture
+    let texture: WebGLTexture
+    if (multi) {
+      texture = textures.firstTexture
+    } else {
+      texture = field instanceof RegularVelocityChunk
+        ? field.createTexture(this.gl, previous)
+        : field.texture
+    }
     if (previous && previous !== texture) this.gl.deleteTexture(previous)
     if (!multi) textures.clear()
     this.programs.isMultiGrid = multi

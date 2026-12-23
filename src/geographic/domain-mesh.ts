@@ -35,7 +35,12 @@ export function mercatorBoundsOf(field: {
   wraps?: boolean
 } | NestedVelocityField | CurvilinearVelocityField): MercatorBounds {
   if (field instanceof NestedVelocityField) {
-    return field.fields.map(mercatorBoundsOf).reduce(unionOfBounds)
+    // NestedVelocityField guarantees at least one grid.
+    let bounds = mercatorBoundsOf(field.fields[0]!)
+    for (let i = 1; i < field.fields.length; i++) {
+      bounds = unionOfBounds(bounds, mercatorBoundsOf(field.fields[i]!))
+    }
+    return bounds
   }
   if (field instanceof CurvilinearVelocityField) {
     const { west, east, south, north } = field.grid

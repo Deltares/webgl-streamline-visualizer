@@ -45,8 +45,8 @@ function createCurvilinearField(): CurvilinearVelocityField {
         (row < 12 && Math.abs(column - 130) < 5) ||
         (row < 8 && Math.abs(column - 270) < 8)
       const [x, y] = position(column, row)
-      lon[i] = isLand ? NaN : x
-      lat[i] = isLand ? NaN : y
+      lon[i] = isLand ? Number.NaN : x
+      lat[i] = isLand ? Number.NaN : y
       const [xNext, yNext] = position(column + 1, row)
       const dx = (xNext - x) * Math.cos((y * Math.PI) / 180)
       const dy = yNext - y

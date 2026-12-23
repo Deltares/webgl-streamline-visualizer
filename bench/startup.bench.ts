@@ -30,12 +30,14 @@ function defeatShaderCaches(gl: WebGL2RenderingContext): void {
   gl.shaderSource = (shader, source) => {
     const isVertex =
       gl.getShaderParameter(shader, gl.SHADER_TYPE) === gl.VERTEX_SHADER
-    const nonce = `${(1 + Math.random()).toFixed(9)}`
+    // Every integer from 1 through 2^24 is exactly representable in float32.
+    const bits = crypto.getRandomValues(new Uint32Array(1))[0]! >>> 8
+    const nonce = `${bits + 1}.0`
     const effect = isVertex ? 'gl_Position = vec4(0.0);' : 'discard;'
     const uniform = isVertex ? 'u_nonce_vertex' : 'u_nonce_fragment'
     shaderSource(
       shader,
-      `${source.replace(/void main\(\s*(void)?\s*\)/, 'void nonced_main()')}
+      `${source.replace(/void main\(\s*(?:void\s*)?\)/, 'void nonced_main()')}
       uniform highp float ${uniform};
       void main() { nonced_main(); if (${uniform} == ${nonce}) { ${effect} } }`
     )
