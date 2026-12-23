@@ -1,7 +1,10 @@
+import { CurvilinearLookupBuilder } from './curvilinear-lookup'
+import { isMultiGridField, VelocityFieldTextures, type StreamlineVelocityField } from './velocity-field'
 import { blendCanvas, blendTransparentCanvas } from '../render/canvas-blend'
 import { resizeTrailTexture, trailSize, validateMaxDisplacement, validateTrailScale } from '../render/fade'
 import { clampFrameDt } from '../utils/frame-time'
-import { DensityGrid, bindDensity } from '../render/density'
+import { type DensityGrid, bindDensity } from '../render/density'
+import { createGeographicDensityGrid } from './density-area'
 import { PERIMETER_BINS, PerimeterTree } from '../render/perimeter-tree'
 import fadeVertexShaderSource from '../shaders/fade.vert.glsl'
 import fadeFragmentShaderSource from '../shaders/fade.frag.glsl'
@@ -24,6 +27,7 @@ import { FragmentShader, VertexShader } from '../utils/shader'
 import {
   ShaderProgram,
   bindTexture,
+  bindUsedTexture,
   createAndFillStaticBuffer
 } from '../utils/shader-program'
 import { SpeedCurve } from '../utils/speedcurve'
@@ -45,7 +49,7 @@ import {
 import {
   RegularVelocityChunk,
   resolveVelocityFieldMetadata,
-  type GeographicVelocityField,
+  setVelocityGridUniforms,
   type VelocityFieldMetadata
 } from './regular-velocity-chunk'
 import { SpawnPyramid, setSpawnProjection } from './spawn-pyramid'
@@ -140,9 +144,10 @@ export class GeographicStreamlineVisualiser {
   private colormapTexture: WebGLTexture | null = null
   private speedCurve: SpeedCurve | null = null
 
-  private field: GeographicVelocityField | null = null
+  private field: StreamlineVelocityField | null = null
   private fieldMeta: VelocityFieldMetadata | null = null
   private meshBounds: MercatorBounds | null = null
+  private fieldTextures: VelocityFieldTextures | null = null
   private velocityTexture: WebGLTexture | null = null
   private ownsVelocityTexture = false
   private dtMin = Infinity
@@ -204,7 +209,7 @@ export class GeographicStreamlineVisualiser {
   }
 
   /** The velocity field, or null if none has been set. */
-  get velocityField(): GeographicVelocityField | null {
+  get velocityField(): StreamlineVelocityField | null {
     return this.field
   }
 
@@ -220,7 +225,7 @@ export class GeographicStreamlineVisualiser {
       new VertexShader(gl, fullscreenVertexShaderSource),
       new FragmentShader(gl, compositeCachedFragmentShaderSource)
     )
-    const density = this.isDensityEnabled ? new DensityGrid(gl, true) : null
+    const density = this.isDensityEnabled ? createGeographicDensityGrid(gl) : null
     const spawnPyramid = new SpawnPyramid(gl)
     const perimeterTree = new PerimeterTree(gl, 2)
     const results = await Promise.allSettled([
@@ -228,12 +233,19 @@ export class GeographicStreamlineVisualiser {
       programFade.link(),
       compositeCachedProgram.link(),
       spawnPyramid.initialise(),
-      perimeterTree.initialise()
+      perimeterTree.initialise(),
+      CurvilinearLookupBuilder.create(gl)
     ])
+    const lookup = results[5]
+    if (lookup.status === 'fulfilled') {
+      this.fieldTextures = new VelocityFieldTextures(gl, lookup.value)
+    }
     const rejected = results.find(
       (result): result is PromiseRejectedResult => result.status === 'rejected'
     )
     if (rejected || this.isDestroyed) {
+      this.fieldTextures?.destruct()
+      this.fieldTextures = null
       density?.destruct()
       programFade.destruct()
       compositeCachedProgram.destruct()
@@ -265,9 +277,34 @@ export class GeographicStreamlineVisualiser {
     await this.sprites.update(this.gl, this._options, this.applySprite)
   }
 
-  /** Compiles the programs for a projection ahead of the first frame. */
+  /**
+   * Compiles the programs for a projection ahead of the first frame.
+   *
+   * Curvilinear and nested fields have programs of their own: set the field
+   * first to compile those.
+   */
   async prepare(shaderData: ProjectionShaderData): Promise<void> {
-    await this.programs.prepare(shaderData)
+    await Promise.all([
+      this.programs.prepare(shaderData),
+      this.programs.isMultiGrid ? this.prepareMultiGrid() : undefined
+    ])
+  }
+
+  /** Compiles the multi-grid programs that do not depend on the projection. */
+  private async prepareMultiGrid(): Promise<void> {
+    const { density, spawnPyramid } = this
+    if (!spawnPyramid) return
+    const wasReady = spawnPyramid.isReady(true) && density?.isReady(true) !== false
+    try {
+      await Promise.all([
+        spawnPyramid.prepareMultiGrid(),
+        density?.prepareMultiGrid()
+      ])
+    } catch (error) {
+      console.error('Failed to compile shaders for multi-grid fields:', error)
+      throw error
+    }
+    if (!wasReady && !this.isDestroyed) this.onProgramsReady?.()
   }
 
   start(): void {
@@ -325,6 +362,8 @@ export class GeographicStreamlineVisualiser {
     this.particleTexture = null
     this.spriteTexture = null
     this.colormapTexture = null
+    this.fieldTextures?.destruct()
+    this.fieldTextures = null
     this.velocityTexture = null
     this.ownsVelocityTexture = false
     this.field = null
@@ -397,14 +436,40 @@ export class GeographicStreamlineVisualiser {
    *   trails; when false, particles move on in the new field.
    */
   setVelocityField(
-    field: GeographicVelocityField,
+    field: StreamlineVelocityField,
     doResetParticles: boolean
   ): void {
     if (!this.isInitialised) {
       throw new Error('Cannot set velocity field for uninitialised visualiser.')
     }
-    const metadata = resolveVelocityFieldMetadata(field)
-    const bounds = mercatorBoundsOf(metadata)
+    const textures = this.fieldTextures!
+    const multi = isMultiGridField(field)
+    const bounds = mercatorBoundsOf(field)
+    let metadata: VelocityFieldMetadata
+    if (multi) {
+      textures.setField(field)
+      // Perimeter passes use a rectangular envelope. Sample the actual
+      // fields at the envelope edges, including any gaps between grids.
+      const world = 2 * Math.PI * 6378137
+      const dx = (bounds.east - bounds.west) * world
+      const dy = (bounds.north - bounds.south) * world
+      const grid = {
+        crs: 'EPSG:3857' as const, nx: 1, ny: 1, dx, dy,
+        x0: (bounds.west - 0.5) * world + dx / 2,
+        y0: (0.5 - bounds.north) * world + dy / 2
+      }
+      const wraps = dx >= world * (1 - 1e-6)
+      metadata = {
+        grid, wraps, maxVelocity: field.maxVelocity(),
+        setUniforms(program, name) {
+          setVelocityGridUniforms(program, name, grid, wraps, { type: 'float' })
+          // Units 0–5 are reserved for the regular field and render passes.
+          textures.bind(program, 6)
+        }
+      }
+    } else {
+      metadata = resolveVelocityFieldMetadata(field)
+    }
     const domainChanged =
       bounds.west !== this.meshBounds?.west ||
       bounds.east !== this.meshBounds?.east ||
@@ -412,10 +477,18 @@ export class GeographicStreamlineVisualiser {
       bounds.south !== this.meshBounds?.south
 
     const previous = this.ownsVelocityTexture ? this.velocityTexture : null
-    const texture = field instanceof RegularVelocityChunk
-      ? field.createTexture(this.gl, previous)
-      : field.texture
+    let texture: WebGLTexture
+    if (multi) {
+      texture = textures.firstTexture
+    } else {
+      texture = field instanceof RegularVelocityChunk
+        ? field.createTexture(this.gl, previous)
+        : field.texture
+    }
     if (previous && previous !== texture) this.gl.deleteTexture(previous)
+    if (!multi) textures.clear()
+    this.programs.isMultiGrid = multi
+    if (multi) this.prepareMultiGrid().catch(() => {})
     this.velocityTexture = texture
     this.ownsVelocityTexture = field instanceof RegularVelocityChunk
     this.field = field
@@ -526,10 +599,13 @@ export class GeographicStreamlineVisualiser {
   private async ensureDensity(): Promise<void> {
     if (this.density || this.isDestroyed) return
     if (!this.densityInit) {
-      const density = new DensityGrid(this.gl, true)
+      const density = createGeographicDensityGrid(this.gl)
       this.pendingDensity = density
       const pending = density
         .initialise()
+        .then(() =>
+          this.programs.isMultiGrid ? density.prepareMultiGrid() : undefined
+        )
         .then(() => {
           if (this.pendingDensity === density) this.pendingDensity = null
           if (this.isDestroyed) {
@@ -594,7 +670,8 @@ export class GeographicStreamlineVisualiser {
    * Advances the particles by `dt` seconds and draws them into the currently
    * bound drawing buffer.
    *
-   * Draws nothing until the programs for the view's projection have linked.
+   * Draws nothing until the programs for the view's projection and the kind of
+   * field have linked.
    */
   renderFrame(dt: number): void {
     if (!this.isRendering || !this.view || !this.fieldMeta) return
@@ -607,11 +684,13 @@ export class GeographicStreamlineVisualiser {
 
     const programs = this.programs.get(this.view.shaderData)
     if (!programs) return
+    if (!this.spawnPyramid?.isReady(this.programs.isMultiGrid)) return
 
     const cameraMoving = this.isCameraMoving
     this.isCameraMoving = false
 
     this.prepareRenderState()
+    this.fieldTextures?.prepare()
     this.updateSpawnData(programs)
     this.prepareParticles(dt)
     const clampedDt = clampFrameDt(dt, this._options.maxDt)
@@ -737,7 +816,7 @@ export class GeographicStreamlineVisualiser {
       count,
       p => {
         setSpawnProjection(p, view.projectionData)
-        bindTexture(p, 'u_velocity_values', 0, velocityTexture)
+        bindUsedTexture(p, 'u_velocity_values', 0, velocityTexture)
         bindTexture(p, 'u_spawn_table', 1, spawnTableTexture)
         fieldMeta.setUniforms(p, 'u_velocity_grid')
 
@@ -755,7 +834,8 @@ export class GeographicStreamlineVisualiser {
 
           gl.drawArrays(gl.POINTS, 0, this._numParticles)
         }
-      }
+      },
+      this.programs.isMultiGrid
     )
 
     if (
@@ -833,7 +913,7 @@ export class GeographicStreamlineVisualiser {
     if (firstStep) {
       // Readback may have left a future feedback target bound as ARRAY_BUFFER.
       gl.bindBuffer(gl.ARRAY_BUFFER, null)
-      bindTexture(program, 'u_velocity_values', 0, this.velocityTexture)
+      bindUsedTexture(program, 'u_velocity_values', 0, this.velocityTexture)
       bindTexture(program, 'u_spawn_table', 1, this.spawnTableTexture)
       gl.uniform1i(
         program.getUniformLocation('u_inflow_seeding'),
@@ -1039,7 +1119,7 @@ export class GeographicStreamlineVisualiser {
     bindTexture(program, 'u_particle_texture', 0, this.trailTexture)
     gl.uniform2f(program.getUniformLocation('u_output_size'), this.width, this.height)
     bindTexture(program, 'u_colormap_texture', 1, this.colormapTexture)
-    bindTexture(program, 'u_velocity_values', 2, this.velocityTexture)
+    bindUsedTexture(program, 'u_velocity_values', 2, this.velocityTexture)
     this.fieldMeta.setUniforms(program, 'u_velocity_grid')
     setProjectionUniforms(program, view.projectionData)
 
@@ -1102,7 +1182,7 @@ export class GeographicStreamlineVisualiser {
 
     gl.bindVertexArray(this.meshVertexArray)
     bindTexture(program, 'u_colormap_texture', 0, this.colormapTexture)
-    bindTexture(program, 'u_velocity_values', 1, this.velocityTexture)
+    bindUsedTexture(program, 'u_velocity_values', 1, this.velocityTexture)
     this.fieldMeta.setUniforms(program, 'u_velocity_grid')
     setProjectionUniforms(program, view.projectionData)
 
@@ -1358,7 +1438,8 @@ export class GeographicStreamlineVisualiser {
       this.spawnTableTexture,
       this.spawnTable.width,
       this.spawnTable.height,
-      this.view.projectionData
+      this.view.projectionData,
+      this.programs.isMultiGrid
     )
     this.isSpawnPyramidStale = false
   }
@@ -1400,7 +1481,7 @@ export class GeographicStreamlineVisualiser {
     const drawRow = (mode: 0 | 1) => {
       perimeterTree.updateRow(mode, () => {
         program.use()
-        bindTexture(program, 'u_velocity_values', 0, velocityTexture)
+        bindUsedTexture(program, 'u_velocity_values', 0, velocityTexture)
         bindTexture(program, 'u_spawn_table', 1, spawnTableTexture)
         bindDensity(
           program,

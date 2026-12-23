@@ -14,6 +14,7 @@ precision highp int;
 
 uniform highp sampler2D u_velocity_values;
 uniform VelocityGrid u_velocity_grid;
+#include streamline_field;
 
 // Maps the screen to the sphere: unit vector in xyz, geometric acceptance in w.
 uniform highp sampler2D u_spawn_table;
@@ -102,7 +103,7 @@ bool spawn(inout uint state, out vec2 position) {
         }
 
         vec2 velocity;
-        if (sample_velocity(u_velocity_values, u_velocity_grid, position, velocity) &&
+        if (sample_streamline(position, velocity) &&
             dot(velocity, velocity) > 0.0) {
             if (!u_adaptive_density || attempt == MAX_SPAWN_ATTEMPTS-1 ||
                 random_float(state) < density_probability(uv)) return true;
@@ -128,7 +129,7 @@ vec2 apply_speed_curve(vec2 velocity) {
 // where the field is missing.
 vec2 scaled_velocity(vec2 position) {
     vec2 velocity;
-    if (!sample_velocity(u_velocity_values, u_velocity_grid, position, velocity)) {
+    if (!sample_streamline(position, velocity)) {
         return vec2(0.0);
     }
     return apply_speed_curve(velocity);
@@ -179,7 +180,7 @@ bool inflow_endpoint(int side, vec2 uv, vec2 normal, float fraction, out vec2 en
     if (v == vec2(0.0) || dot(v, normal) <= 0.0) return false;
     endpoint = wrap_longitude(p + lonlat_rate(p, v * u_metres_per_clip_unit) * (fraction * u_dt));
     return abs(endpoint.y) <= MAX_MERCATOR_LATITUDE && !outside_box(endpoint) &&
-        is_visible(endpoint) && has_velocity(u_velocity_values, u_velocity_grid, endpoint);
+        is_visible(endpoint) && has_streamline(endpoint);
 }
 
 float inflow_density_error(vec2 p) {
@@ -250,7 +251,7 @@ void main() {
             if (do_spawn) new_age = 0.0;
         } else if (!do_spawn && u_viewport_buffer && visible && !is_visible(position) &&
                    (!u_spawn_globe || horizon_distance(position)>=0.0) &&
-                   has_velocity(u_velocity_values,u_velocity_grid,position)) {
+                   has_streamline(position)) {
             do_spawn = !spawn_upstream(state,position);
             if (do_spawn) new_age = 0.0;
         }

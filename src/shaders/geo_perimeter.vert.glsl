@@ -10,10 +10,11 @@ precision highp int;
 #include spawn_table;
 #include density;
 #include boundary;
-#include grid_box;
 
 uniform highp sampler2D u_velocity_values;
 uniform VelocityGrid u_velocity_grid;
+#include streamline_field;
+#include grid_box;
 uniform highp sampler2D u_spawn_table;
 uniform ivec2 u_spawn_table_size;
 
@@ -44,7 +45,7 @@ vec2 apply_speed_curve(vec2 velocity) {
 
 vec2 scaled_velocity(vec2 position) {
     vec2 velocity;
-    if (!sample_velocity(u_velocity_values, u_velocity_grid, position, velocity)) {
+    if (!sample_streamline(position, velocity)) {
         return vec2(0.0);
     }
     return apply_speed_curve(velocity);
@@ -116,7 +117,7 @@ float compute_inflow_weight(int side, float t) {
     float probe_dt = min(max(0.01, 1e-5 / max(speed_rad, 1e-12)), cell_limit);
     vec2 probe = wrap_longitude(p + rate * probe_dt);
     if (abs(probe.y) > MAX_MERCATOR_LATITUDE || outside_box(probe) ||
-        !is_visible(probe) || !has_velocity(u_velocity_values, u_velocity_grid, probe)) {
+        !is_visible(probe) || !has_streamline(probe)) {
         return 0.0;
     }
 

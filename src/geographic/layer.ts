@@ -10,9 +10,9 @@ import type { Colormap } from '../utils/colormap'
 import { StyleWatch } from '../utils/style-watch'
 import type { StreamlineVisualiserOptions } from '../visualiser'
 import {
-  resolveVelocityFieldMetadata,
-  type GeographicVelocityField
-} from './regular-velocity-chunk'
+  isMultiGridField, type StreamlineVelocityField
+} from './velocity-field'
+import { resolveVelocityFieldMetadata } from './regular-velocity-chunk'
 import { GeographicStreamlineVisualiser, type SpawnTable } from './visualiser'
 
 export interface GeographicStreamlineLayerOptions {
@@ -79,7 +79,7 @@ export class GeographicStreamlineLayer implements CustomLayerInterface {
   private map: Map | null = null
   private _visualiser: GeographicStreamlineVisualiser | null = null
   private initialisation: Promise<void> | null = null
-  private field: GeographicVelocityField | null = null
+  private field: StreamlineVelocityField | null = null
 
   private previousMatrix: Float64Array | null = null
   private previousTransition = Number.NaN
@@ -242,17 +242,18 @@ export class GeographicStreamlineLayer implements CustomLayerInterface {
    *   (the default), particles move on in the new field, e.g. for a new time.
    */
   setVelocityField(
-    field: GeographicVelocityField,
+    field: StreamlineVelocityField,
     doResetParticles: boolean = false
   ): void {
-    resolveVelocityFieldMetadata(field)
+    if (!isMultiGridField(field)) resolveVelocityFieldMetadata(field)
     this.checkTextureContext(field)
-    this.field = field
     const visualiser = this._visualiser
     if (visualiser?.isInitialised) {
+      // If this throws, both keep the previous field.
       visualiser.setVelocityField(field, doResetParticles)
-      this.requestFrame()
     }
+    this.field = field
+    if (visualiser?.isInitialised) this.requestFrame()
   }
 
   setColorMap(colormap: Colormap): void {
@@ -338,7 +339,7 @@ export class GeographicStreamlineLayer implements CustomLayerInterface {
    * Textures cannot be shared between contexts, so in overlay mode a texture
    * of the map's context would silently draw nothing.
    */
-  private checkTextureContext(field: GeographicVelocityField): void {
+  private checkTextureContext(field: StreamlineVelocityField): void {
     if (
       this.overlay &&
       'texture' in field &&

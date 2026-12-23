@@ -1,3 +1,5 @@
+import { CurvilinearVelocityField } from './curvilinear-velocity-field'
+import { NestedVelocityField } from './velocity-field'
 import { gridWraps, type RegularGrid } from './regular-velocity-chunk'
 
 /** A rectangle in Web Mercator 0..1, with y running from north to south. */
@@ -31,7 +33,25 @@ function mercatorYToLatitude(y: number): number {
 export function mercatorBoundsOf(field: {
   grid: Readonly<RegularGrid>
   wraps?: boolean
-}): MercatorBounds {
+} | NestedVelocityField | CurvilinearVelocityField): MercatorBounds {
+  if (field instanceof NestedVelocityField) {
+    // NestedVelocityField guarantees at least one grid.
+    let bounds = mercatorBoundsOf(field.fields[0]!)
+    for (let i = 1; i < field.fields.length; i++) {
+      bounds = unionOfBounds(bounds, mercatorBoundsOf(field.fields[i]!))
+    }
+    return bounds
+  }
+  if (field instanceof CurvilinearVelocityField) {
+    const { west, east, south, north } = field.grid
+    return {
+      west: west / 360 + 0.5,
+      east: east / 360 + 0.5,
+      north: latitudeToMercatorY(north),
+      south: latitudeToMercatorY(south)
+    }
+  }
+
   const { crs, nx, ny, x0, y0, dx, dy } = field.grid
   const westEdge = x0 - 0.5 * dx
   const eastEdge = x0 + (nx - 0.5) * dx
@@ -137,4 +157,17 @@ export function createDomainMeshData(bounds: MercatorBounds, includeFlatQuad = f
     indices.set([northWest, southWest, northEast, northEast, southWest, southWest + numX], k)
   }
   return { vertices, indices }
+}
+
+function unionOfBounds(a: MercatorBounds, b: MercatorBounds): MercatorBounds {
+  // Longitudes may differ by whole turns; bring b to a's side of the earth.
+  const shift = Math.round(0.5 * (a.west + a.east - b.west - b.east))
+  const west = Math.min(a.west, b.west + shift)
+  const east = Math.max(a.east, b.east + shift)
+  return {
+    west,
+    east: Math.min(east, west + 1),
+    north: Math.min(a.north, b.north),
+    south: Math.max(a.south, b.south)
+  }
 }

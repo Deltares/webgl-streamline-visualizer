@@ -469,14 +469,27 @@ test('maxFps limits map redraws without the overlay, but not while the camera mo
   const layer = createLayer('wind', { maxFps: 10 })
   map.addLayer(layer)
   await layer.waitForInitialisation()
-  await wait(300)
-
-  const onRender = vi.fn()
-  map.on('render', onRender)
-  const start = performance.now()
-  await vi.waitFor(() => expect(onRender.mock.calls.length).toBeGreaterThan(6), LONG)
-  const seconds = (performance.now() - start) / 1000
-  expect(onRender.mock.calls.length).toBeLessThanOrEqual(10 * seconds + 2)
+  // Measure repaint requests on a controlled clock. Other WebGL contexts
+  // can stall delivery of MapLibre render events on the shared GPU process.
+  const checkRepaint = () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] })
+    const clock = vi.spyOn(document.timeline, 'currentTime', 'get')
+      .mockImplementation(() => performance.now())
+    const repaint = vi.spyOn(map, 'triggerRepaint')
+    try {
+      map.redraw()
+      repaint.mockClear()
+      vi.advanceTimersByTime(90)
+      expect(repaint).not.toHaveBeenCalled()
+      vi.advanceTimersByTime(10)
+      expect(repaint).toHaveBeenCalledOnce()
+    } finally {
+      repaint.mockRestore()
+      clock.mockRestore()
+      vi.useRealTimers()
+    }
+  }
+  checkRepaint()
 
   // Every frame of the map shows the particles for its own camera.
   const setView = vi.spyOn(layer.visualiser!, 'setView')
@@ -493,8 +506,9 @@ test('maxFps limits map redraws without the overlay, but not while the camera mo
   expect(repaintTimer).toBeUndefined()
   layer.onAdd(map, map.painter.context.gl as WebGL2RenderingContext)
   await layer.waitForInitialisation()
-  onRender.mockClear()
-  await vi.waitFor(() => expect(onRender.mock.calls.length).toBeGreaterThan(2), LONG)
+  checkRepaint()
+  const onRender = vi.fn()
+  map.on('render', onRender)
   map.removeLayer('wind')
   await map.once('idle')
   onRender.mockClear()
@@ -513,6 +527,7 @@ test('maxFps keeps the average rate if it does not divide the refresh rate', () 
     () => now
   )
   for (const [maxFps, expected] of [
+    [10, 10],
     [24, 24],
     [30, 30],
     [45, 45],

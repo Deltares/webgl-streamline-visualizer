@@ -1289,8 +1289,11 @@ test.each([
   try {
     vi.stubGlobal('devicePixelRatio', 2)
     const { visualiser, internals } = await createVisualiser(gl, {
-      width: 64,
-      height: 64,
+      // All three scales (1, 2/3 and 1/2) give even texture sizes.
+      // At 64, the 3 px case rounds to 43 texels and the centred quad
+      // lands near texel centres, so coverage varies across GPUs.
+      width: 60,
+      height: 60,
       numParticles: 1,
       velocityImage: createConstantVelocityImage(4, 4, 1, 0),
       options: {

@@ -13,7 +13,9 @@ uniform sampler2D u_particle_texture;
 uniform vec2 u_output_size;
 uniform sampler2D u_colormap_texture;
 uniform highp sampler2D u_velocity_values;
+#define COARSE_FIELD
 uniform VelocityGrid u_velocity_grid;
+#include streamline_field;
 
 uniform float u_colormap_start;
 uniform float u_colormap_end;
@@ -36,7 +38,7 @@ void main() {
             discard;
         }
         if (u_style == 4) {
-            if (!has_velocity(u_velocity_values, u_velocity_grid, lonlat)) {
+            if (!has_streamline(lonlat)) {
                 discard;
             }
             color = composite_style(vec4(0.0), particle_color);
@@ -45,7 +47,7 @@ void main() {
     }
 
     vec2 velocity;
-    if (!sample_velocity(u_velocity_values, u_velocity_grid, lonlat, velocity)) {
+    if (!sample_streamline(lonlat, velocity)) {
         discard;
     }
     float speed = length(velocity);
