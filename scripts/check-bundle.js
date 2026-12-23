@@ -30,11 +30,11 @@ const consumers = [
     budget: 50 * 1024
   },
   {
-    // 24,413 bytes.
+    // 26,219 bytes (was 24,413 bytes when geotiff was an external peer dependency).
     label: 'WMS, everything',
     contents: `export * from '${name}/wms'`,
-    imports: ['geotiff (dynamic-import)', 'maplibre-gl (import-statement)'],
-    budget: 26 * 1024
+    imports: ['maplibre-gl (import-statement)'],
+    budget: 27 * 1024
   }
 ]
 
@@ -44,7 +44,7 @@ for (const { label, contents, imports, budget } of consumers) {
     bundle: true,
     minify: true,
     format: 'esm',
-    external: ['maplibre-gl', 'geotiff'],
+    external: ['maplibre-gl'],
     metafile: true,
     write: false
   })

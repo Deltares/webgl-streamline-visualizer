@@ -17,7 +17,6 @@ jobs:
         with:
           node-version: 24
       - run: npm ci --ignore-scripts
-      - run: npm run patch-package
       - run: npm run build
       - run: npm run check:bundle
       - run: npm run check:package

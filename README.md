@@ -18,20 +18,14 @@ ones you use; all of them are optional, so npm does not install them for you.
 | --- | --- | --- |
 | `.` (the package itself) | Visualisers, velocity fields and images, colormaps, styles | nothing |
 | `./maplibre` | `GeographicStreamlineLayer`, `GeographicArrowLayer`: MapLibre layers for any velocity source | `maplibre-gl` |
-| `./wms` | `WMSStreamlineLayer` and the `fetchWMS…` functions for FEWS WMS | `maplibre-gl`, `geotiff` |
+| `./wms` | `WMSStreamlineLayer` and the `fetchWMS…` functions for FEWS WMS | `maplibre-gl` |
 
 ```bash
 # Core only
 npm install @deltares/webgl-streamline-visualizer
-# With ./maplibre
+# With ./maplibre or ./wms
 npm install @deltares/webgl-streamline-visualizer maplibre-gl@^6.16.0
-# With ./wms
-npm install @deltares/webgl-streamline-visualizer maplibre-gl@^6.16.0 geotiff@^3.1.0-beta.0
 ```
-
-Specify the `geotiff` version as above: its latest stable release, 3.0, is
-outside the supported range. It is loaded when the first velocity field is
-fetched, not on page load.
 
 The layers take colormaps, styles and velocity fields from the core:
 
@@ -46,7 +40,7 @@ The package is ESM only. TypeScript needs `moduleResolution` set to `bundler`,
 ### Migrating from 5.x
 
 This is a breaking change: the package itself no longer exports the map layers
-and WMS functions, and no longer installs `maplibre-gl` and `geotiff`.
+and WMS functions, and no longer installs `maplibre-gl`.
 
 1. Change the imports of the names below. All others stay where they were, and
    no API changed apart from the import path.
@@ -65,13 +59,11 @@ and WMS functions, and no longer installs `maplibre-gl` and `geotiff`.
    +import { WMSStreamlineLayer } from '@deltares/webgl-streamline-visualizer/wms'
    ```
 
-2. Add `maplibre-gl` and `geotiff` to the dependencies of your application if you
-   use the entry points that need them, in the versions given above. Do not rely
-   on the build to report a missing `geotiff`: some bundlers, such as Vite, only
-   make it fail when the first velocity field is fetched.
-   Optional peer dependencies still constrain versions: npm reports a conflict
-   if your application itself depends on `geotiff` 3.0 or an older MapLibre, even
-   if you only use the core.
+2. Add `maplibre-gl` to the dependencies of your application if you use
+   `./maplibre` or `./wms`, in the version given above. Optional peer
+   dependencies still constrain versions: npm reports a conflict if your
+   application itself depends on an older MapLibre, even if you only use the
+   core.
 
 ## Usage with MapLibre and FEWS WMS
 
@@ -99,10 +91,14 @@ example.
 
 ### Velocity TIFF encoding
 
-The TIFF loader accepts FEWS `GetMap` responses with `convertVectortoRG=true`,
-not arbitrary spatial GeoTIFFs. It requires unsigned 8-bit RGB bands with U in
-red and V in green, optionally followed by an unassociated alpha band
-(`ExtraSamples=2`). Premultiplied alpha and other band layouts are rejected.
+The built-in TIFF loader accepts FEWS `GetMap` responses with
+`convertVectortoRG=true`, not arbitrary spatial GeoTIFFs. It supports classic
+big-endian (`MM`) and little-endian (`II`) strip-organized TIFFs, either
+uncompressed (`Compression=1`) or LZW-compressed (`Compression=5`, no
+predictor), with chunky (`PlanarConfiguration=1`) unsigned 8-bit RGB bands
+where U is in red and V is in green, optionally followed by an unassociated
+alpha band (`ExtraSamples=2`). Tiled TIFFs, BigTIFF, other compressions,
+predictors, premultiplied alpha, and other band layouts are rejected.
 
 FEWS stores `[uOffset, vOffset, 0, 0, 0, 0]` in `ModelTiepoint` and
 `[uIncrement, vIncrement, 0]` in `ModelPixelScale`. Components are decoded as
@@ -166,8 +162,7 @@ npm run check:package
 ```
 
 The entry points are `src/index.ts`, `src/maplibre.ts` and `src/wms.ts`. Code
-reachable from the first must not import `maplibre-gl` or `geotiff`, not even
-types.
+reachable from the first must not import `maplibre-gl`, not even types.
 
 To build and view the examples run (note you may have to adapt base to '/' in [the examples config](vite-examples.config.ts) )
 

@@ -1,15 +1,10 @@
 import type { GetCapabilitiesResponse } from '@deltares/fews-wms-requests'
-import type { Pool } from 'geotiff'
 
 import { Color, Colormap } from './colormap'
+import { decodeFewsTiff } from './fews-tiff'
 import { VelocityImage } from './velocity-image'
 
 export type TransformRequestFunction = (request: Request) => Promise<Request>
-
-// Decoding a viewport-sized 8-bit image is cheap, so a couple of workers
-// suffices.
-const GEOTIFF_POOL_SIZE = 2
-let pool: Pool | null = null
 
 /**
  * Fetches a colormap for a WMS layer from the FEWS web services.
@@ -186,151 +181,7 @@ export async function fetchGeoTiffVelocityField(
       `Fetching velocity GeoTIFF failed: ${response.status} ${response.statusText}`
     )
   }
-  const [arrayBuffer, { fromArrayBuffer, Pool }] = await Promise.all([
-    response.arrayBuffer(),
-    import('geotiff')
-  ])
+  const arrayBuffer = await response.arrayBuffer()
   signal?.throwIfAborted()
-  const tiff = await fromArrayBuffer(arrayBuffer, signal)
-  const image = await tiff.getImage()
-
-  const bitsPerSample = image.fileDirectory.getValue('BitsPerSample')
-  const imageWidth = image.fileDirectory.getValue('ImageWidth')
-  const imageLength = image.fileDirectory.getValue('ImageLength')
-  const [modelTiepoint, modelPixelScale, extraSamples, geoKeyDirectory, noDataTag] =
-    await Promise.all([
-      image.fileDirectory.loadValue('ModelTiepoint'),
-      image.fileDirectory.loadValue('ModelPixelScale'),
-      image.fileDirectory.loadValue('ExtraSamples'),
-      image.fileDirectory.loadValue('GeoKeyDirectory'),
-      image.fileDirectory.loadValue('GDAL_NODATA')
-    ])
-  const samplesPerPixel = image.fileDirectory.getValue('SamplesPerPixel')
-  const sampleFormat = image.fileDirectory.getValue('SampleFormat')
-  const photometricInterpretation =
-    image.fileDirectory.getValue('PhotometricInterpretation')
-
-  const modelPixelScaleX = modelPixelScale?.[0]
-  const modelPixelScaleY = modelPixelScale?.[1]
-  const modelTiepointX = modelTiepoint?.[0]
-  const modelTiepointY = modelTiepoint?.[1]
-
-  if (
-    bitsPerSample === undefined ||
-    imageWidth === undefined ||
-    imageLength === undefined ||
-    modelPixelScaleX === undefined ||
-    modelPixelScaleY === undefined ||
-    modelTiepointX === undefined ||
-    modelTiepointY === undefined
-  ) {
-    throw new Error(
-      'GeoTIFF metadata does not contain the required velocity field properties.'
-    )
-  }
-
-  const isAllChannels8Bit = bitsPerSample.every(
-    (numBits: number) => numBits === 8
-  )
-  if (!isAllChannels8Bit) {
-    throw new Error(
-      'Fetched GeoTIFF does not have the expected 8 bits bitdepth per channel.'
-    )
-  }
-
-  if (
-    (samplesPerPixel !== 3 && samplesPerPixel !== 4) ||
-    bitsPerSample.length !== samplesPerPixel ||
-    photometricInterpretation !== 2 ||
-    (sampleFormat !== undefined &&
-      (sampleFormat.length !== samplesPerPixel ||
-        !sampleFormat.every(format => format === 1))) ||
-    (samplesPerPixel === 3 && (extraSamples?.length ?? 0) !== 0) ||
-    (samplesPerPixel === 4 &&
-      (extraSamples?.length !== 1 || extraSamples[0] !== 2))
-  ) {
-    throw new Error(
-      'Expected FEWS unsigned 8-bit RGB velocity bands (R=U, G=V), optionally with unassociated alpha.'
-    )
-  }
-
-  if (
-    !Number.isInteger(imageWidth) ||
-    !Number.isInteger(imageLength) ||
-    imageWidth <= 0 ||
-    imageLength <= 0 ||
-    modelTiepoint?.length !== 6 ||
-    modelPixelScale?.length !== 3 ||
-    !modelTiepoint.every(Number.isFinite) ||
-    !modelPixelScale.every(Number.isFinite) ||
-    !modelTiepoint.slice(2).every(value => value === 0) ||
-    modelPixelScale[2] !== 0 ||
-    !Number.isFinite(modelPixelScaleX * 255 + modelTiepointX) ||
-    !Number.isFinite(modelPixelScaleY * 255 + modelTiepointY) ||
-    image.fileDirectory.hasTag('ModelTransformation') ||
-    (geoKeyDirectory !== undefined && geoKeyDirectory[3] !== 0)
-  ) {
-    throw new Error(
-      'Expected FEWS velocity offsets/scales, not spatial GeoTIFF georeferencing.'
-    )
-  }
-
-  const noData = noDataTag === undefined ? null : image.getGDALNoData()
-  if (
-    noDataTag !== undefined &&
-    (noData === null ||
-      !Number.isInteger(noData) ||
-      noData < 0 ||
-      noData > 255)
-  ) {
-    throw new Error('FEWS velocity NoData must be an unsigned 8-bit value.')
-  }
-
-  let data: Uint8Array
-  try {
-    pool ??= new Pool(GEOTIFF_POOL_SIZE)
-    const rasters = await image.readRasters({
-      interleave: true,
-      pool,
-      signal
-    })
-    if (
-      !(rasters instanceof Uint8Array) ||
-      rasters.length !== imageWidth * imageLength * samplesPerPixel
-    ) {
-      throw new Error('Decoded FEWS velocity raster has an invalid type or size.')
-    }
-    data = rasters
-  } catch (error) {
-    if (signal?.aborted) throw error
-    console.error('[GeoTIFF] readRasters failed', {
-      error,
-      width: image.getWidth(),
-      height: image.getHeight(),
-      fileDirectory: image.getFileDirectory().toObject()
-    })
-    throw error
-  }
-
-  if (samplesPerPixel === 4 || noData !== null) {
-    for (let i = 0; i < data.length; i += samplesPerPixel) {
-      const masked = samplesPerPixel === 4 && data[i + 3] === 0
-      const missing =
-        noData !== null && (data[i] === noData || data[i + 1] === noData)
-      if (masked || missing) {
-        data[i] = 255
-        data[i + 1] = 255
-      }
-    }
-  }
-
-  return new VelocityImage(
-    data,
-    imageWidth,
-    imageLength,
-    modelTiepointX,
-    modelTiepointY,
-    modelPixelScaleX * 255,
-    modelPixelScaleY * 255
-  )
+  return decodeFewsTiff(arrayBuffer)
 }
