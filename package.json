@@ -46,17 +46,12 @@
     "lint": "vp lint src examples",
     "preview": "vp preview",
     "test": "vp test",
-    "test-once": "vp test run",
-    "patch-package": "patch-package"
+    "test-once": "vp test run"
   },
   "peerDependencies": {
-    "geotiff": "^3.1.0-beta.0",
     "maplibre-gl": "^6.16.0"
   },
   "peerDependenciesMeta": {
-    "geotiff": {
-      "optional": true
-    },
     "maplibre-gl": {
       "optional": true
     }
@@ -67,9 +62,7 @@
     "@types/node": "^24.19.2",
     "@vitest/browser-playwright": "5.1.2",
     "esbuild": "0.28.2",
-    "geotiff": "^3.1.0-beta.0",
     "maplibre-gl": "^6.16.0",
-    "patch-package": "^8.0.1",
     "playwright": "^1.64.1",
     "typescript": "^6.0.3",
     "vite": "npm:@voidzero-dev/vite-plus-core@8.4.4001",

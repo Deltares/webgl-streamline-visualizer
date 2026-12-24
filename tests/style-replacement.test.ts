@@ -1,5 +1,4 @@
 import { afterEach, expect, test, vi } from 'vite-plus/test'
-import { writeArrayBuffer } from 'geotiff'
 import type { Map as MapLibreMap, StyleSpecification } from 'maplibre-gl'
 import {
   GeographicArrowLayer,
@@ -20,6 +19,7 @@ import {
 } from './utils/map'
 import { createSpriteUrl } from './utils/particles'
 import { trackResources } from './utils/resources'
+import { buildTiff } from './utils/tiff'
 
 // Shaders compile slowly without a GPU.
 vi.setConfig({ testTimeout: 60_000 })
@@ -60,19 +60,16 @@ function mockWms(): void {
       case 'GetMap': {
         const pixel = [200, 200, 0, 255]
         return new Response(
-          writeArrayBuffer(
-            new Uint8Array([...pixel, ...pixel, ...pixel, ...pixel]),
-            {
-              width: 2,
-              height: 2,
-              SamplesPerPixel: 4,
-              PhotometricInterpretation: 2,
-              ExtraSamples: [2],
-              ModelTiepoint: [-1, -1, 0, 0, 0, 0],
-              ModelPixelScale: [0.01, 0.01, 0],
-              GeographicTypeGeoKey: undefined
-            }
-          )
+          buildTiff({
+            data: new Uint8Array([...pixel, ...pixel, ...pixel, ...pixel]),
+            width: 2,
+            height: 2,
+            samplesPerPixel: 4,
+            photometricInterpretation: 2,
+            extraSamples: [2],
+            modelTiepoint: [-1, -1, 0, 0, 0, 0],
+            modelPixelScale: [0.01, 0.01, 0]
+          })
         )
       }
       default:

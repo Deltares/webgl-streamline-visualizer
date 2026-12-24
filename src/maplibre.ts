@@ -1,5 +1,4 @@
-// The `./maplibre` entry point: MapLibre layers for any velocity source. Must not
-// reach `geotiff`.
+// The `./maplibre` entry point: MapLibre layers for any velocity source.
 export {
   GeographicStreamlineLayer,
   type GeographicStreamlineLayerOptions

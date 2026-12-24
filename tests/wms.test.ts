@@ -1,24 +1,19 @@
 import { afterEach, expect, test, vi } from 'vite-plus/test'
-import { writeArrayBuffer } from 'geotiff'
-import type { GeotiffWriterMetadata } from 'geotiff'
 import { fetchGeoTiffVelocityField } from '@/utils/wms'
 import { createWebGl2Context, readTexture } from './utils'
+import { buildTiff, type SyntheticTiffOptions } from './utils/tiff'
 
 afterEach(() => vi.restoreAllMocks())
 
 function mockTiff(
   data: Uint8Array,
-  metadata: GeotiffWriterMetadata = {}
+  metadata: Partial<Omit<SyntheticTiffOptions, 'data'>> = {}
 ): void {
-  const buffer = writeArrayBuffer(data, {
+  const samplesPerPixel = metadata.samplesPerPixel ?? 4
+  const buffer = buildTiff({
+    data,
     width: 1,
-    height: data.length / 4,
-    SamplesPerPixel: 4,
-    PhotometricInterpretation: 2,
-    ExtraSamples: [2],
-    ModelTiepoint: [-1.63, -1.62, 0, 0, 0, 0],
-    ModelPixelScale: [0.008, 0.012, 0],
-    GeographicTypeGeoKey: undefined,
+    height: data.length / samplesPerPixel,
     ...metadata
   })
   vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(buffer))
@@ -48,7 +43,7 @@ test('normalizes transparent pixels and explicit NoData in either component', as
       12, 34, 0, 0, 254, 34, 0, 255, 12, 254, 0, 255, 255, 255, 0, 255, 12, 34,
       0, 255
     ]),
-    { GDAL_NODATA: '254' }
+    { gdalNoData: '254' }
   )
   const image = await fetchGeoTiffVelocityField(url)
   const gl = createWebGl2Context()
@@ -65,9 +60,9 @@ test('normalizes transparent pixels and explicit NoData in either component', as
 test('supports RGB with an odd width and NoData in the V band', async () => {
   mockTiff(new Uint8Array([10, 254, 0, 20, 30, 0]), {
     height: 2,
-    SamplesPerPixel: 3,
-    ExtraSamples: [],
-    GDAL_NODATA: '254'
+    samplesPerPixel: 3,
+    extraSamples: [],
+    gdalNoData: '254'
   })
   const image = await fetchGeoTiffVelocityField(url)
   const gl = createWebGl2Context()
@@ -81,7 +76,7 @@ test('supports RGB with an odd width and NoData in the V band', async () => {
 
 test.each([0, 255])('honors an explicit NoData byte of %i', async noData => {
   mockTiff(new Uint8Array([12, noData, 0, 255]), {
-    GDAL_NODATA: String(noData)
+    gdalNoData: String(noData)
   })
   const image = await fetchGeoTiffVelocityField(url)
   const gl = createWebGl2Context()
@@ -92,36 +87,36 @@ test.each([0, 255])('honors an explicit NoData byte of %i', async noData => {
   gl.deleteTexture(texture)
 })
 
-test.each([
-  { ModelTiepoint: [0, 0, 0, 120000, 450000, 0] },
-  { ModelTiepoint: [0, 0] },
-  { ModelTiepoint: [NaN, 0, 0, 0, 0, 0] },
-  { ModelPixelScale: [0.008, Infinity, 0] },
-  { ModelPixelScale: [0.008, 0.012, 1] },
-  { GeoKeyDirectory: [1, 1, 0, 1, 1024, 0, 1, 1] },
-  { ModelTransformation: [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1] }
+test.each<Partial<Omit<SyntheticTiffOptions, 'data'>>>([
+  { modelTiepoint: [0, 0, 0, 120000, 450000, 0] },
+  { modelTiepoint: [0, 0] },
+  { modelTiepoint: [NaN, 0, 0, 0, 0, 0] },
+  { modelPixelScale: [0.008, Infinity, 0] },
+  { modelPixelScale: [0.008, 0.012, 1] },
+  { geoKeyDirectory: [1, 1, 0, 1, 1024, 0, 1, 1] },
+  { modelTransformation: [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1] }
 ])('rejects non-FEWS or invalid velocity metadata: %o', async metadata => {
   mockTiff(new Uint8Array([10, 20, 0, 255]), metadata)
   await expect(fetchGeoTiffVelocityField(url)).rejects.toThrow('FEWS velocity')
 })
 
-test.each([
-  { PhotometricInterpretation: 1 },
-  { ExtraSamples: [1] },
-  { ExtraSamples: [0] },
-  { SampleFormat: [2, 2, 2, 2] },
-  { SampleFormat: [3, 3, 3, 3] },
-  { BitsPerSample: [16, 16, 16, 16] },
-  { SamplesPerPixel: 2, BitsPerSample: [8, 8], ExtraSamples: [] }
+test.each<Partial<Omit<SyntheticTiffOptions, 'data'>>>([
+  { photometricInterpretation: 1 },
+  { extraSamples: [1] },
+  { extraSamples: [0] },
+  { sampleFormat: [2, 2, 2, 2] },
+  { sampleFormat: [3, 3, 3, 3] },
+  { bitsPerSample: [16, 16, 16, 16] },
+  { samplesPerPixel: 2, bitsPerSample: [8, 8], extraSamples: [] }
 ])('rejects unsupported velocity band layouts: %o', async metadata => {
   mockTiff(new Uint8Array([10, 20, 0, 255]), metadata)
   await expect(fetchGeoTiffVelocityField(url)).rejects.toThrow()
 })
 
-test.each(['nan', '-1', '256', '1.5'])(
+test.each(['nan', '-1', '256', '1.5', '', '   '])(
   'rejects invalid NoData %s',
   async value => {
-    mockTiff(new Uint8Array([10, 20, 0, 255]), { GDAL_NODATA: value })
+    mockTiff(new Uint8Array([10, 20, 0, 255]), { gdalNoData: value })
     await expect(fetchGeoTiffVelocityField(url)).rejects.toThrow('NoData')
   }
 )
@@ -131,4 +126,25 @@ test('reports HTTP failures before attempting TIFF decoding', async () => {
     new Response('Unavailable', { status: 503 })
   )
   await expect(fetchGeoTiffVelocityField(url)).rejects.toThrow('503')
+})
+
+test('aborts before decoding when the AbortSignal fires after response.arrayBuffer()', async () => {
+  const controller = new AbortController()
+  const tiff = buildTiff({
+    data: new Uint8Array([10, 20, 0, 255]),
+    width: 1,
+    height: 1
+  })
+  const response = new Response(tiff)
+  const originalArrayBuffer = response.arrayBuffer.bind(response)
+  vi.spyOn(response, 'arrayBuffer').mockImplementation(async () => {
+    const buf = await originalArrayBuffer()
+    controller.abort(new DOMException('Aborted', 'AbortError'))
+    return buf
+  })
+  vi.spyOn(globalThis, 'fetch').mockResolvedValue(response)
+
+  await expect(
+    fetchGeoTiffVelocityField(url, controller.signal)
+  ).rejects.toThrow('Aborted')
 })

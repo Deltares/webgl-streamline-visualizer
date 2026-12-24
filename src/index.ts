@@ -1,6 +1,6 @@
-// The core entry point. Nothing reachable from here may import `maplibre-gl` or
-// `geotiff`, not even as a type: map layers belong in `maplibre.ts`, everything
-// for FEWS WMS in `wms.ts`. `scripts/check-package.js` enforces this.
+// The core entry point. Nothing reachable from here may import `maplibre-gl`,
+// not even as a type: map layers belong in `maplibre.ts`, everything for FEWS
+// WMS in `wms.ts`. `scripts/check-package.js` enforces this.
 export { StreamlineStyle } from './render'
 export {
   StreamlineVisualiser,

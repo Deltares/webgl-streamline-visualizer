@@ -79,7 +79,7 @@ const entries = [
   },
   {
     path: `${name}/wms`,
-    needs: ['geotiff', 'maplibre-gl'],
+    needs: ['maplibre-gl'],
     values: [
       'WMSStreamlineLayer',
       'fetchWMSAvailableTimesAndElevations',
@@ -140,7 +140,7 @@ function run(command, args, cwd = project) {
 }
 
 function setPeers(peers) {
-  for (const peer of ['geotiff', 'maplibre-gl']) {
+  for (const peer of ['maplibre-gl']) {
     rmSync(join(modules, peer), { force: true })
   }
   for (const peer of peers) {
@@ -255,7 +255,7 @@ try {
     console.log(`${path}: ${values.length} values, ${types.length} types.`)
   }
 
-  setPeers(['geotiff', 'maplibre-gl'])
+  setPeers(['maplibre-gl'])
   checkTypes(usage)
 
   // Entry points share their modules, so a class has one identity in all.

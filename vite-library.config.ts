@@ -28,7 +28,7 @@ export default defineConfig({
       formats: ['es']
     },
     rolldownOptions: {
-      external: ['maplibre-gl', 'geotiff'],
+      external: ['maplibre-gl'],
       output: {
         preserveModules: true,
         preserveModulesRoot: resolveRelativePath('src'),
