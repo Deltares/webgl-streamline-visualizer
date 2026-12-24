@@ -121,9 +121,57 @@ The core of the WebGL streamline visualizer can also be used standalone, for
 example for integrating with your map library or velocity field source of
 choice.
 
-Refer to [`examples/vortex.ts`](examples/vortex.ts) for a full example that uses
-the visualizer without a map library and generates velocity data with
-TypeScript function.
+### Build a velocity field from components
+
+In screen mode (`StreamlineVisualiser.setVelocityImage`), the image covers the
+viewport's bounding box in EPSG:3857. Supply one eastward (`u`) and one
+northward (`v`) component per pixel, ordered west to east within each row and
+starting with the northernmost row. This 3 × 2 field flows east in the north
+and north in the south, with a missing pixel in the top row:
+
+```typescript
+import {
+  VelocityImage,
+  type StreamlineVisualiser
+} from '@deltares/webgl-streamline-visualizer'
+
+function setField(visualiser: StreamlineVisualiser) {
+  const u = new Float32Array([
+    2, NaN, 2,
+    0,   0, 0
+  ])
+  const v = new Float32Array([
+    0, NaN, 0,
+    1,   1, 1
+  ])
+  const image = VelocityImage.fromComponents(u, v, 3, 2)
+  visualiser.setVelocityImage(image, true) // Reset particles for the new field.
+}
+```
+
+`VelocityImage.fromComponents` quantises valid values to bytes `0..254` and
+marks a pixel missing if either component is non-finite (for example `NaN`).
+
+When constructing a `VelocityImage` directly from raw bytes
+(`new VelocityImage(data, width, height, uOffset, vOffset, uScale, vScale)`
+with a `Uint8Array` or `Uint8ClampedArray`), follow the same data contract:
+
+- **Channel layout**: row-major RGB or RGBA, inferred from `data.length`
+  (`3 * width * height` or `4 * width * height`). Red holds `u`, green holds
+  `v`, blue is unused, and optional alpha marks missing pixels.
+- **Normalised scales**: red and green decode as
+  `byte / 255 * scale + offset`. `uScale` and `vScale` are per normalised texel
+  value (`0..1`), not per byte, so multiply a per-byte increment by `255` to
+  get the scale.
+- **Row order**: rows run north to south, and columns west to east.
+- **Bounds**: in screen mode the image spans the viewport's EPSG:3857 bounding
+  box; in geographic mode a `RegularVelocityChunk` supplies the grid.
+- **Missing pixels**: a pixel is missing when both red and green are `255`
+  (`R = G = 255`), or when alpha is `0` (`A = 0`).
+
+See [`examples/vortex.ts`](examples/vortex.ts) and
+[`examples/vortex-base.ts`](examples/vortex-base.ts) for a complete standalone
+example.
 
 ## For developers
 
