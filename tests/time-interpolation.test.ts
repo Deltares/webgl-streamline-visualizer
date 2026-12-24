@@ -1436,3 +1436,40 @@ test('edge cases: single-field blend no-op, reverse slide, same-field pair, mixe
   expect(aGl.isTexture(arrowExternalTex)).toBe(true)
   aGl.deleteTexture(arrowExternalTex)
 })
+
+test('performance paths: prepareBlended pre-warm, perimeter throttle, and maxVelocity memoisation', async () => {
+  const gl = createContext(32, 32)
+  const { visualiser } = await createVisualiser(gl, {
+    width: 32,
+    height: 32,
+    numParticles: 16,
+    velocityImage: null,
+    options: { inflowSeeding: true, speedFactor: 0.2, maxAge: 5 }
+  })
+  await visualiser.prepareBlended()
+
+  const imgA = createConstantVelocityImage(16, 16, 1, 0)
+  const imgB = createConstantVelocityImage(16, 16, 0, 1)
+  visualiser.setVelocityImages(imgA, imgB, 0.2, true)
+  visualiser.start()
+  visualiser.renderFrame(1 / 60)
+
+  const internals = visualiser as unknown as { isPerimeterTreeStale: boolean }
+  expect(internals.isPerimeterTreeStale).toBe(false)
+
+  // Small delta (< 0.05, same coverage side) keeps perimeter tree cached.
+  visualiser.setVelocityBlend(0.22)
+  expect(internals.isPerimeterTreeStale).toBe(false)
+
+  // Larger delta (>= 0.05) invalidates perimeter tree.
+  visualiser.setVelocityBlend(0.26)
+  expect(internals.isPerimeterTreeStale).toBe(true)
+  visualiser.renderFrame(1 / 60)
+  expect(internals.isPerimeterTreeStale).toBe(false)
+
+  // Memoised RegularVelocityChunk.maxVelocity() returns the same tuple instance.
+  const chunk = globalField(() => [3, 4], 30)
+  expect(chunk.maxVelocity()).toBe(chunk.maxVelocity())
+  expect(chunk.maxVelocity()).toEqual([3, 4])
+  expect(gl.getError()).toBe(gl.NO_ERROR)
+})

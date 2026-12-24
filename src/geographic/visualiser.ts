@@ -1,3 +1,4 @@
+import { sameRegularGridGeometry } from './blended-shaders'
 import { CurvilinearLookupBuilder } from './curvilinear-lookup'
 import { isMultiGridField, VelocityFieldTextures, type StreamlineVelocityField } from './velocity-field'
 import { blendCanvas, blendTransparentCanvas } from '../render/canvas-blend'
@@ -150,7 +151,9 @@ export class GeographicStreamlineVisualiser {
   private field: StreamlineVelocityField | null = null
   private fieldTo: StreamlineVelocityField | null = null
   private _velocityBlend = 0
+  private lastPerimeterBlend = 0
   private blendChangedSinceFrame = false
+  private sameRegularGrid = false
   private fieldMeta: VelocityFieldMetadata | null = null
   private fieldMetaTo: VelocityFieldMetadata | null = null
   private meshBounds: MercatorBounds | null = null
@@ -632,17 +635,32 @@ export class GeographicStreamlineVisualiser {
     this.velocityTextureTo = texTo
     this.ownsVelocityTexture = ownsFrom
     this.ownsVelocityTextureTo = ownsTo
+    const prevField = this.field
+    const prevFieldTo = this.fieldTo
+    const prevBlend = this._velocityBlend
+    const prevActive = prevFieldTo && prevBlend >= 0.5 ? prevFieldTo : prevField
+    const nextActive = to && blend >= 0.5 ? to : from
+    const sameInstantaneousField =
+      prevActive !== null &&
+      prevActive === nextActive &&
+      ((prevBlend === 1 && blend === 0) || (prevBlend === 0 && blend === 1))
+
     this.field = from
     this.fieldTo = to
     this._velocityBlend = blend
+    this.lastPerimeterBlend = blend
     this.blendChangedSinceFrame = false
+    this.sameRegularGrid =
+      !multi && metaTo !== null && sameRegularGridGeometry(metaFrom, metaTo)
     this.fieldMeta = metaFrom
     this.fieldMetaTo = metaTo
-    this.density?.reset()
-    this.isSpawnPyramidStale = true
-    this.isInflowTreeStale = true
-    this.isViewportTreeStale = true
-    this.invalidateMagnitudeCache()
+    if (!sameInstantaneousField) {
+      this.density?.reset()
+      this.isSpawnPyramidStale = true
+      this.isInflowTreeStale = true
+      this.isViewportTreeStale = true
+      this.invalidateMagnitudeCache()
+    }
     if (domainChanged) {
       this.createMesh(bounds)
       this.meshBounds = bounds
@@ -670,9 +688,12 @@ export class GeographicStreamlineVisualiser {
     this._velocityBlend = clamped
     this.blendChangedSinceFrame = true
     this.invalidateMagnitudeCache()
-    this.isInflowTreeStale = true
-    this.isViewportTreeStale = true
-    if (blendCoverageChanged(prev, clamped)) {
+    const coverageChanged = blendCoverageChanged(prev, clamped)
+    if (coverageChanged || Math.abs(clamped - this.lastPerimeterBlend) >= 0.05) {
+      this.isInflowTreeStale = true
+      this.isViewportTreeStale = true
+    }
+    if (coverageChanged) {
       this.isSpawnPyramidStale = true
       this.density?.reset()
     }
@@ -1636,6 +1657,8 @@ export class GeographicStreamlineVisualiser {
       this.fieldMetaTo.setUniforms(program, 'u_velocity_grid_to')
       const blendLoc = program.findUniformLocation('u_velocity_blend')
       if (blendLoc) this.gl.uniform1f(blendLoc, this._velocityBlend)
+      const sameLoc = program.findUniformLocation('u_same_velocity_grid')
+      if (sameLoc) this.gl.uniform1i(sameLoc, this.sameRegularGrid ? 1 : 0)
     }
   }
 
@@ -1751,6 +1774,7 @@ export class GeographicStreamlineVisualiser {
       this.isViewportTreeStale = false
     }
 
+    this.lastPerimeterBlend = this._velocityBlend
     this.perimeterVariant = view.shaderData.variantName
     this.perimeterWorldCopyMin = view.worldCopies[0]
     this.perimeterWorldCopyMax = view.worldCopies[1]

@@ -75,6 +75,10 @@ export class ShaderProgram {
     this.uniforms = new Map()
   }
 
+  get linked(): boolean {
+    return this.isLinked
+  }
+
   destruct(): void {
     if (this.isDestroyed) return
     this.isDestroyed = true
@@ -128,20 +132,42 @@ export class ShaderProgram {
    * shaders) that must be ready immediately before the next synchronous draw.
    */
   linkSync(): void {
-    if (this.isLinked) return
-    if (this.isDestroyed) {
-      throw new Error('Cannot link a destroyed shader program.')
+    ShaderProgram.linkAllSync([this])
+  }
+
+  /**
+   * Synchronously compiles and links multiple shader programs as a batch,
+   * issuing `gl.linkProgram` for every unlinked program before querying any
+   * `LINK_STATUS` so ANGLE can compile them in parallel across worker threads.
+   */
+  static linkAllSync(programs: readonly ShaderProgram[]): void {
+    const pending: ShaderProgram[] = []
+    for (const program of programs) {
+      if (program.isLinked) continue
+      if (program.isDestroyed) {
+        throw new Error('Cannot link a destroyed shader program.')
+      }
+      if (!program.shadersAttached) {
+        throw new Error(
+          'Shader program cannot be re-linked after a failed link attempt.'
+        )
+      }
+      pending.push(program)
     }
-    if (!this.shadersAttached) {
-      throw new Error(
-        'Shader program cannot be re-linked after a failed link attempt.'
-      )
-    }
-    this.beginLink()
+    if (pending.length === 0) return
+    const started: ShaderProgram[] = []
     try {
-      this.finishLink()
+      for (const program of pending) {
+        program.beginLink()
+        started.push(program)
+      }
+      for (const program of started) {
+        program.finishLink()
+      }
     } finally {
-      this.detachShaders()
+      for (const program of started) {
+        program.detachShaders()
+      }
     }
   }
 

@@ -186,6 +186,16 @@ export class ParticlePropagator {
     this.velocity.prepareBlended()
   }
 
+  /** Returns the blended propagation program, creating it without linking if needed. */
+  ensureBlendedProgram(): ShaderProgram {
+    return this.velocity.ensureBlendedProgram()
+  }
+
+  /** Cleans up an unlinked blended propagation program after a failed batch link. */
+  discardUnlinkedBlended(): void {
+    this.velocity.discardUnlinkedBlended()
+  }
+
   /**
    * Sets a pair of velocity images and textures for GPU time interpolation.
    * Both textures remain owned by the caller.

@@ -563,3 +563,63 @@ test.skipIf(!hasGeoBlend)(
     visualiser.destruct()
   }
 )
+
+// =============================================================================
+// 5. Geographic regular 0.5° scrubbing with inflowSeeding + viewportBuffer
+// =============================================================================
+
+test.skipIf(!hasGeoBlend)(
+  'time-interpolation geographic regular inflow+viewport scrub',
+  async () => {
+    const gl = createContext()
+    const visualiser = new GeographicStreamlineVisualiser(
+      gl,
+      WIDTH,
+      HEIGHT,
+      100_000,
+      createOptions({
+        speedExponent: 1,
+        speedFactor: 0.0418,
+        inflowSeeding: true,
+        viewportBuffer: true
+      })
+    )
+    await visualiser.initialise(createColormap())
+    const compA = landComponents(0.5, 0)
+    const compB = landComponents(0.5, 1)
+    const fieldA = RegularVelocityChunk.fromComponents(
+      compA.grid,
+      compA.pair.u,
+      compA.pair.v
+    )
+    const fieldB = RegularVelocityChunk.fromComponents(
+      compB.grid,
+      compB.pair.u,
+      compB.pair.v
+    )
+    visualiser.setVelocityFields(fieldA, fieldB, 0.25, true)
+    await visualiser.prepare(mercatorShaderData)
+    visualiser.start()
+
+    const stillView: GeographicView = {
+      shaderData: mercatorShaderData,
+      projectionData: worldProjection(0),
+      metresPerPixel: 20_000,
+      spawnTable: worldSpawnTable(32),
+      worldCopies: [0, 0],
+      cameraChanged: false
+    }
+
+    report(
+      'time-interp geo regular 100k inflow+viewport scrub GPU | static camera',
+      measure(gl, i => {
+        // Small 0.01 slider ticks matching smooth 60 fps scrubbing.
+        visualiser.setVelocityBlend(((i % 40) + 1) * 0.01)
+        visualiser.setView(stillView)
+        visualiser.renderFrame(DT)
+      })
+    )
+
+    visualiser.destruct()
+  }
+)

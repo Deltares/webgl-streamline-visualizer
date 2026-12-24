@@ -11,7 +11,7 @@ import {
 } from '../utils/shader-program'
 import { createTexture } from '../utils/textures'
 import { clampVelocityBlend } from '../utils/field-program'
-import { withBlendedArrow } from './blended-shaders'
+import { sameRegularGridGeometry, withBlendedArrow } from './blended-shaders'
 import { mercatorBoundsOf, unionOfBounds, type MercatorBounds } from './domain-mesh'
 import {
   ATTRIBUTE_LOCATIONS,
@@ -737,6 +737,13 @@ export class GeographicArrowVisualiser {
         program.getUniformLocation('u_velocity_blend'),
         this._velocityBlend
       )
+      const sameLoc = program.findUniformLocation('u_same_velocity_grid')
+      if (sameLoc) {
+        gl.uniform1i(
+          sameLoc,
+          sameRegularGridGeometry(this.fieldMeta!, this.fieldMetaTo) ? 1 : 0
+        )
+      }
     }
     setProjectionUniforms(program, view.projectionData)
 

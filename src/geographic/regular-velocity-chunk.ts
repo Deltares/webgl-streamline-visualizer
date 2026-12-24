@@ -153,6 +153,7 @@ type Values =
 export class RegularVelocityChunk {
   /** Whether the grid covers the whole earth in x, and so wraps around. */
   readonly wraps: boolean
+  private cachedMaxVelocity: [number, number] | null = null
 
   private constructor(
     readonly grid: Readonly<RegularGrid>,
@@ -296,12 +297,14 @@ export class RegularVelocityChunk {
 
   /** Largest absolute u and v of all valid cells. */
   maxVelocity(): [number, number] {
+    if (this.cachedMaxVelocity) return this.cachedMaxVelocity
     if (this.values.encoding === 'rg8') {
       const { uOffset, uScale, vOffset, vScale } = this.values.image
-      return [
+      this.cachedMaxVelocity = [
         Math.max(Math.abs(uOffset), Math.abs(uOffset + uScale)),
         Math.max(Math.abs(vOffset), Math.abs(vOffset + vScale))
       ]
+      return this.cachedMaxVelocity
     }
     let uMax = 0
     let vMax = 0
@@ -313,7 +316,8 @@ export class RegularVelocityChunk {
       uMax = Math.max(uMax, Math.abs(ui))
       vMax = Math.max(vMax, Math.abs(vi))
     }
-    return [uMax, vMax]
+    this.cachedMaxVelocity = [uMax, vMax]
+    return this.cachedMaxVelocity
   }
 
   /**

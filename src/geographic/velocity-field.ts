@@ -182,16 +182,30 @@ export class VelocityFieldTextures {
     const existing = reuseExisting
       ? indexReusableSlots(this.slots, this.slotsTo)
       : new Map<SingleFieldEntry, Slot>()
+    const nextFieldSet = new Set<SingleFieldEntry>(allFields)
+    const spareTextures = this.collectSpareTextures(nextFieldSet)
 
     const newlyCreated: WebGLTexture[] = []
     let nextFrom: Slot[]
     let nextTo: Slot[]
     try {
       nextFrom = fromFields.map(single =>
-        this.buildFieldSlot(single, existing, resolvedMeta, newlyCreated)
+        this.buildFieldSlot(
+          single,
+          existing,
+          resolvedMeta,
+          spareTextures,
+          newlyCreated
+        )
       )
       nextTo = toFields.map(single =>
-        this.buildFieldSlot(single, existing, resolvedMeta, newlyCreated)
+        this.buildFieldSlot(
+          single,
+          existing,
+          resolvedMeta,
+          spareTextures,
+          newlyCreated
+        )
       )
     } catch (error) {
       for (const tex of newlyCreated) this.gl.deleteTexture(tex)
@@ -202,6 +216,24 @@ export class VelocityFieldTextures {
     this.slots = nextFrom
     this.slotsTo = nextTo
     this.pruneUnusedGrids(allFields)
+  }
+
+  private collectSpareTextures(
+    nextFieldSet: ReadonlySet<SingleFieldEntry>
+  ): WebGLTexture[] {
+    const spares: WebGLTexture[] = []
+    const seen = new Set<WebGLTexture>()
+    for (const slot of [...this.slots, ...this.slotsTo]) {
+      if (
+        slot.ownsValues &&
+        !nextFieldSet.has(slot.field) &&
+        !seen.has(slot.values)
+      ) {
+        seen.add(slot.values)
+        spares.push(slot.values)
+      }
+    }
+    return spares
   }
 
   private resolveSlotMetadata(
@@ -227,6 +259,7 @@ export class VelocityFieldTextures {
     single: SingleFieldEntry,
     existing: Map<SingleFieldEntry, Slot>,
     resolvedMeta: ReadonlyMap<SingleFieldEntry, VelocityFieldMetadata | null>,
+    spareTextures: WebGLTexture[],
     newlyCreated: WebGLTexture[]
   ): Slot {
     const reused = existing.get(single)
@@ -235,8 +268,10 @@ export class VelocityFieldTextures {
       single instanceof CurvilinearVelocityField ||
       single instanceof RegularVelocityChunk
     ) {
-      const values = single.createTexture(this.gl)
-      newlyCreated.push(values)
+      const previous = spareTextures.pop() ?? null
+      const values = single.createTexture(this.gl, previous)
+      if (previous && values !== previous) spareTextures.push(previous)
+      if (values !== previous) newlyCreated.push(values)
       const slot: Slot = {
         field: single,
         meta: resolvedMeta.get(single) ?? null,

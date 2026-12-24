@@ -1,4 +1,4 @@
-import { bindTexture, type ShaderProgram } from '../utils/shader-program'
+import { bindTexture, ShaderProgram } from '../utils/shader-program'
 import type { PlanarVelocityEncoding } from '../utils/velocity-image'
 
 const BLENDED_PLANAR_GLSL =
@@ -96,6 +96,22 @@ export class PlanarVelocityBinding {
       this.blendedProgram,
       this.createBlendedProgram!
     )
+  }
+
+  /** Returns the blended program, creating (but not yet linking) it if needed. */
+  ensureBlendedProgram(): ShaderProgram {
+    if (!this.blendedProgram) {
+      this.blendedProgram = this.createBlendedProgram!()
+    }
+    return this.blendedProgram
+  }
+
+  /** Clears a newly created blended program if a batched link failed. */
+  discardUnlinkedBlended(): void {
+    if (this.blendedProgram && !this.blendedProgram.linked) {
+      this.blendedProgram.destruct()
+      this.blendedProgram = null
+    }
   }
 
   setSingle(image: PlanarVelocityEncoding, texture: WebGLTexture): void {
