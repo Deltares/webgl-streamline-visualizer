@@ -152,8 +152,9 @@ function setField(visualiser: StreamlineVisualiser) {
 `VelocityImage.fromComponents` quantises valid values to bytes `0..254` and
 marks a pixel missing if either component is non-finite (for example `NaN`).
 
-When constructing a `VelocityImage` directly from raw bytes (`Uint8Array` or
-`Uint8ClampedArray`), follow the same data contract:
+When constructing a `VelocityImage` directly from raw bytes
+(`new VelocityImage(data, width, height, uOffset, vOffset, uScale, vScale)`
+with a `Uint8Array` or `Uint8ClampedArray`), follow the same data contract:
 
 - **Channel layout**: row-major RGB or RGBA, inferred from `data.length`
   (`3 * width * height` or `4 * width * height`). Red holds `u`, green holds
@@ -168,7 +169,9 @@ When constructing a `VelocityImage` directly from raw bytes (`Uint8Array` or
 - **Missing pixels**: a pixel is missing when both red and green are `255`
   (`R = G = 255`), or when alpha is `0` (`A = 0`).
 
-See [`examples/vortex.ts`](examples/vortex.ts) for a complete standalone example.
+See [`examples/vortex.ts`](examples/vortex.ts) and
+[`examples/vortex-base.ts`](examples/vortex-base.ts) for a complete standalone
+example.
 
 ## For developers
 
