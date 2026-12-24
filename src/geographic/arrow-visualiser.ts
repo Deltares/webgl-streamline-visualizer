@@ -10,7 +10,9 @@ import {
   createAndFillStaticBuffer
 } from '../utils/shader-program'
 import { createTexture } from '../utils/textures'
-import { mercatorBoundsOf, type MercatorBounds } from './domain-mesh'
+import { clampVelocityBlend } from '../utils/field-program'
+import { sameRegularGridGeometry, withBlendedArrow } from './blended-shaders'
+import { mercatorBoundsOf, unionOfBounds, type MercatorBounds } from './domain-mesh'
 import {
   ATTRIBUTE_LOCATIONS,
   ProjectionProgramCache,
@@ -21,6 +23,7 @@ import {
 } from './programs'
 import {
   RegularVelocityChunk,
+  resolveRegularPairTextures,
   resolveVelocityFieldMetadata,
   type GeographicVelocityField,
   type VelocityFieldMetadata
@@ -360,11 +363,12 @@ export function computeArrowDrawPasses(
 
 async function createArrowProgram(
   gl: WebGL2RenderingContext,
-  shaderData: ProjectionShaderData
+  shaderData: ProjectionShaderData,
+  isBlended = false
 ): Promise<ShaderProgram> {
   const vertexShader = new VertexShader(
     gl,
-    assembleVertexShader(shaderData, arrowVertexBody)
+    assembleVertexShader(shaderData, withBlendedArrow(arrowVertexBody, isBlended))
   )
   const fragmentShader = new FragmentShader(gl, arrowFragmentSource)
   const program = new ShaderProgram(
@@ -383,6 +387,22 @@ async function createArrowProgram(
   return program
 }
 
+class ArrowProgramCache extends ProjectionProgramCache<ShaderProgram> {
+  isBlended = false
+
+  constructor(gl: WebGL2RenderingContext, onReady?: () => void) {
+    super(
+      gl,
+      (ctx, shaderData) => createArrowProgram(ctx, shaderData, this.isBlended),
+      onReady
+    )
+  }
+
+  protected override keyOf(variantName: string): string {
+    return this.isBlended ? `${variantName}|blended` : variantName
+  }
+}
+
 /**
  * Renders static stream vector arrows on a world-anchored dyadic lattice in
  * geographic mode, projected by MapLibre.
@@ -396,7 +416,7 @@ export class GeographicArrowVisualiser {
   private width: number
   private height: number
   private _options: ResolvedArrowOptions
-  private readonly programs: ProjectionProgramCache<ShaderProgram>
+  private readonly programs: ArrowProgramCache
 
   private quadBuffer: WebGLBuffer | null = null
   private quadVertexArray: WebGLVertexArrayObject | null = null
@@ -408,10 +428,15 @@ export class GeographicArrowVisualiser {
   private haloColor: [number, number, number, number] = [0, 0, 0, 0.45]
 
   private field: GeographicVelocityField | null = null
+  private fieldTo: GeographicVelocityField | null = null
+  private _velocityBlend = 0
   private fieldMeta: VelocityFieldMetadata | null = null
+  private fieldMetaTo: VelocityFieldMetadata | null = null
   private fieldBounds: MercatorBounds | null = null
   private velocityTexture: WebGLTexture | null = null
+  private velocityTextureTo: WebGLTexture | null = null
   private ownsVelocityTexture = false
+  private ownsVelocityTextureTo = false
 
   private view: GeographicArrowView | null = null
   private _isInitialised = false
@@ -427,11 +452,7 @@ export class GeographicArrowVisualiser {
     this.width = width
     this.height = height
     this._options = resolveArrowOptions(options)
-    this.programs = new ProjectionProgramCache(
-      gl,
-      createArrowProgram,
-      onProgramsReady
-    )
+    this.programs = new ArrowProgramCache(gl, onProgramsReady)
     this.syncParsedColors()
   }
 
@@ -445,6 +466,11 @@ export class GeographicArrowVisualiser {
 
   get velocityField(): GeographicVelocityField | null {
     return this.field
+  }
+
+  /** Current time-interpolation blend factor in `[0, 1]`. */
+  get velocityBlend(): number {
+    return this._velocityBlend
   }
 
   /** Allocates the static quad geometry and optional colormap texture. */
@@ -514,16 +540,85 @@ export class GeographicArrowVisualiser {
    */
   setVelocityField(field: GeographicVelocityField): void {
     const meta = resolveVelocityFieldMetadata(field)
-    const previous = this.ownsVelocityTexture ? this.velocityTexture : null
+    const prevFrom = this.ownsVelocityTexture ? this.velocityTexture : null
+    const prevTo =
+      this.ownsVelocityTextureTo &&
+      this.velocityTextureTo !== this.velocityTexture
+        ? this.velocityTextureTo
+        : null
     const texture = field instanceof RegularVelocityChunk
-      ? field.createTexture(this.gl, previous)
+      ? field.createTexture(this.gl, prevFrom)
       : field.texture
-    if (previous && previous !== texture) this.gl.deleteTexture(previous)
+    if (prevFrom && prevFrom !== texture) this.gl.deleteTexture(prevFrom)
+    if (prevTo && prevTo !== texture) this.gl.deleteTexture(prevTo)
+    this.programs.isBlended = false
     this.velocityTexture = texture
+    this.velocityTextureTo = null
     this.ownsVelocityTexture = field instanceof RegularVelocityChunk
+    this.ownsVelocityTextureTo = false
     this.field = field
+    this.fieldTo = null
+    this._velocityBlend = 0
     this.fieldMeta = meta
+    this.fieldMetaTo = null
     this.fieldBounds = mercatorBoundsOf(meta)
+  }
+
+  /**
+   * Sets two velocity fields and a blend factor in `[0, 1]` for GPU time
+   * interpolation. Use {@link setVelocityBlend} to scrub without re-uploading.
+   *
+   * @throws {RangeError} if `blend` is not finite.
+   */
+  setVelocityFields(
+    from: GeographicVelocityField,
+    to: GeographicVelocityField,
+    blend: number
+  ): void {
+    const clamped = clampVelocityBlend(blend)
+    const metaFrom = resolveVelocityFieldMetadata(from)
+    const metaTo = resolveVelocityFieldMetadata(to)
+
+    const { texFrom, texTo, ownsFrom, ownsTo } = resolveRegularPairTextures(
+      this.gl,
+      from,
+      to,
+      {
+        field: this.field,
+        fieldTo: this.fieldTo,
+        texture: this.velocityTexture,
+        textureTo: this.velocityTextureTo,
+        owns: this.ownsVelocityTexture,
+        ownsTo: this.ownsVelocityTextureTo
+      }
+    )
+
+    this.programs.isBlended = true
+    this.velocityTexture = texFrom
+    this.velocityTextureTo = texTo
+    this.ownsVelocityTexture = ownsFrom
+    this.ownsVelocityTextureTo = ownsTo
+    this.field = from
+    this.fieldTo = to
+    this._velocityBlend = clamped
+    this.fieldMeta = metaFrom
+    this.fieldMetaTo = metaTo
+    this.fieldBounds = unionOfBounds(
+      mercatorBoundsOf(metaFrom),
+      mercatorBoundsOf(metaTo)
+    )
+  }
+
+  /**
+   * Updates only the GPU time-interpolation blend factor (`[0, 1]`).
+   * Has no effect when only a single velocity field is active.
+   *
+   * @throws {RangeError} if `blend` is not finite.
+   */
+  setVelocityBlend(blend: number): void {
+    const clamped = clampVelocityBlend(blend)
+    if (!this.fieldTo || clamped === this._velocityBlend) return
+    this._velocityBlend = clamped
   }
 
   setView(view: GeographicArrowView): void {
@@ -562,7 +657,7 @@ export class GeographicArrowVisualiser {
 
     const passes = computeArrowDrawPasses(
       this.fieldBounds,
-      this.fieldMeta.wraps,
+      this.fieldMeta.wraps || Boolean(this.fieldMetaTo?.wraps),
       view.visibleBounds ?? null,
       view.worldCopies,
       levelFine,
@@ -590,12 +685,66 @@ export class GeographicArrowVisualiser {
     program.use()
     gl.bindVertexArray(this.quadVertexArray)
 
-    bindTexture(program, 'u_velocity_values', 0, this.velocityTexture)
+    this.bindArrowUniforms(
+      program,
+      view,
+      pixelRatio,
+      { zCont, levelBase, cellSize },
+      globeWeight
+    )
+
+    const gridOriginLoc = program.getUniformLocation('u_grid_origin')
+    const gridColsLoc = program.getUniformLocation('u_grid_cols')
+    const worldOffsetLoc = program.getUniformLocation('u_world_offset')
+
+    for (const pass of passes) {
+      const cols = pass.ixMax - pass.ixMin + 1
+      const rows = pass.iyMax - pass.iyMin + 1
+      const count = cols * rows
+      if (count <= 0) continue
+
+      gl.uniform2i(gridOriginLoc, pass.ixMin, pass.iyMin)
+      gl.uniform1i(gridColsLoc, cols)
+      gl.uniform1f(worldOffsetLoc, pass.worldOffset)
+      gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, count)
+    }
+
+    gl.bindVertexArray(null)
+    gl.disable(gl.BLEND)
+    gl.blendEquation(gl.FUNC_ADD)
+  }
+
+  private bindArrowUniforms(
+    program: ShaderProgram,
+    view: GeographicArrowView,
+    pixelRatio: number,
+    level: { zCont: number; levelBase: number; cellSize: number },
+    globeWeight: number
+  ): void {
+    const gl = this.gl
+    const opts = this._options
+
+    bindTexture(program, 'u_velocity_values', 0, this.velocityTexture!)
     const colormapTex = this.colormapTexture ?? this.fallbackColormapTexture
     if (colormapTex) {
       bindTexture(program, 'u_colormap_texture', 1, colormapTex)
     }
-    this.fieldMeta.setUniforms(program, 'u_velocity_grid')
+    this.fieldMeta!.setUniforms(program, 'u_velocity_grid')
+    if (this.programs.isBlended && this.fieldMetaTo && this.velocityTextureTo) {
+      bindTexture(program, 'u_velocity_values_to', 2, this.velocityTextureTo)
+      this.fieldMetaTo.setUniforms(program, 'u_velocity_grid_to')
+      gl.uniform1f(
+        program.getUniformLocation('u_velocity_blend'),
+        this._velocityBlend
+      )
+      const sameLoc = program.findUniformLocation('u_same_velocity_grid')
+      if (sameLoc) {
+        gl.uniform1i(
+          sameLoc,
+          sameRegularGridGeometry(this.fieldMeta!, this.fieldMetaTo) ? 1 : 0
+        )
+      }
+    }
     setProjectionUniforms(program, view.projectionData)
 
     const useUniformColor = opts.color !== undefined || this.colormap === null
@@ -617,9 +766,9 @@ export class GeographicArrowVisualiser {
       this.colormap ? this.colormap.end : 1
     )
 
-    gl.uniform1f(program.getUniformLocation('u_cell_size'), cellSize)
-    gl.uniform1f(program.getUniformLocation('u_z_cont'), zCont)
-    gl.uniform1i(program.getUniformLocation('u_level_base'), levelBase)
+    gl.uniform1f(program.getUniformLocation('u_cell_size'), level.cellSize)
+    gl.uniform1f(program.getUniformLocation('u_z_cont'), level.zCont)
+    gl.uniform1i(program.getUniformLocation('u_level_base'), level.levelBase)
     gl.uniform1f(program.getUniformLocation('u_globe_weight'), globeWeight)
 
     gl.uniform2f(
@@ -659,31 +808,12 @@ export class GeographicArrowVisualiser {
       program.getUniformLocation('u_calm_style'),
       opts.calmStyle === 'dot' ? 1 : 0
     )
-
-    const gridOriginLoc = program.getUniformLocation('u_grid_origin')
-    const gridColsLoc = program.getUniformLocation('u_grid_cols')
-    const worldOffsetLoc = program.getUniformLocation('u_world_offset')
-
-    for (const pass of passes) {
-      const cols = pass.ixMax - pass.ixMin + 1
-      const rows = pass.iyMax - pass.iyMin + 1
-      const count = cols * rows
-      if (count <= 0) continue
-
-      gl.uniform2i(gridOriginLoc, pass.ixMin, pass.iyMin)
-      gl.uniform1i(gridColsLoc, cols)
-      gl.uniform1f(worldOffsetLoc, pass.worldOffset)
-      gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, count)
-    }
-
-    gl.bindVertexArray(null)
-    gl.disable(gl.BLEND)
-    gl.blendEquation(gl.FUNC_ADD)
   }
 
   destruct(): void {
     const gl = this.gl
     this._isInitialised = false
+    gl.useProgram(null)
     this.programs.destruct()
     if (this.quadBuffer) gl.deleteBuffer(this.quadBuffer)
     if (this.quadVertexArray) gl.deleteVertexArray(this.quadVertexArray)
@@ -694,14 +824,26 @@ export class GeographicArrowVisualiser {
     if (this.ownsVelocityTexture && this.velocityTexture) {
       gl.deleteTexture(this.velocityTexture)
     }
+    if (
+      this.ownsVelocityTextureTo &&
+      this.velocityTextureTo &&
+      this.velocityTextureTo !== this.velocityTexture
+    ) {
+      gl.deleteTexture(this.velocityTextureTo)
+    }
     this.quadBuffer = null
     this.quadVertexArray = null
     this.colormapTexture = null
     this.fallbackColormapTexture = null
     this.velocityTexture = null
+    this.velocityTextureTo = null
     this.ownsVelocityTexture = false
+    this.ownsVelocityTextureTo = false
     this.field = null
+    this.fieldTo = null
+    this._velocityBlend = 0
     this.fieldMeta = null
+    this.fieldMetaTo = null
     this.fieldBounds = null
     this.view = null
   }

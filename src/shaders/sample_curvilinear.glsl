@@ -237,18 +237,17 @@ bool sample_curvilinear(
     return curvilinear_interpolate(values, quad, f, velocity);
 }
 
-// As sample_curvilinear, from the lookup texture alone, without the inversion.
-// For fragments: this runs millions of times, and only colours the background.
-// (column, row) then interpolates linearly over each quad's two triangles, as
-// Tempo's field shader does.
-bool sample_curvilinear_coarse(
-    sampler2D values,
+// Finds the quad and fractions from the lookup texture alone, without Newton
+// inversion. Shared between single-field and blended coarse sampling.
+bool curvilinear_locate_coarse(
     sampler2D lookup,
     CurvilinearGrid grid,
     vec2 local,
-    out vec2 velocity
+    out ivec2 quad,
+    out vec2 f
 ) {
-    velocity = vec2(0.0);
+    quad = ivec2(0);
+    f = vec2(0.0);
     vec2 raster = (local - grid.lookup_origin) * grid.lookup_scale;
     ivec2 texel = ivec2(floor(raster));
     if (!curvilinear_is_in_lookup(grid, texel)) return false;
@@ -270,6 +269,25 @@ bool sample_curvilinear_coarse(
         seed = mix(mix(seed, seed_x, w.x), mix(seed_y, seed_xy, w.x), w.y);
     }
 
-    ivec2 quad = clamp(ivec2(floor(seed)), ivec2(0), grid.size - 2);
-    return curvilinear_interpolate(values, quad, clamp(seed - vec2(quad), 0.0, 1.0), velocity);
+    quad = clamp(ivec2(floor(seed)), ivec2(0), grid.size - 2);
+    f = clamp(seed - vec2(quad), 0.0, 1.0);
+    return true;
+}
+
+// As sample_curvilinear, from the lookup texture alone, without the inversion.
+// For fragments: this runs millions of times, and only colours the background.
+// (column, row) then interpolates linearly over each quad's two triangles, as
+// Tempo's field shader does.
+bool sample_curvilinear_coarse(
+    sampler2D values,
+    sampler2D lookup,
+    CurvilinearGrid grid,
+    vec2 local,
+    out vec2 velocity
+) {
+    velocity = vec2(0.0);
+    ivec2 quad;
+    vec2 f;
+    if (!curvilinear_locate_coarse(lookup, grid, local, quad, f)) return false;
+    return curvilinear_interpolate(values, quad, f, velocity);
 }

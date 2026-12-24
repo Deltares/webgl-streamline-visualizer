@@ -6,7 +6,9 @@ precision highp int;
 #include sample_velocity;
 
 uniform sampler2D u_colormap_texture;
+#ifndef MULTI_GRID_FIELD
 uniform highp sampler2D u_velocity_values;
+#endif
 #define COARSE_FIELD
 uniform VelocityGrid u_velocity_grid;
 #include streamline_field;

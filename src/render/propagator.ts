@@ -1,4 +1,5 @@
 import { bindDensity } from './density'
+import { PlanarVelocityBinding } from './planar-blend'
 import { SpeedCurve } from '../utils/speedcurve'
 import {
   ShaderProgram,
@@ -100,6 +101,7 @@ export class ParticleBuffers {
 
 export class ParticlePropagator {
   private readonly program: ShaderProgram
+  private readonly velocity: PlanarVelocityBinding
   private width: number
   private height: number
   private numParticles: number
@@ -108,8 +110,6 @@ export class ParticlePropagator {
   private inputBuffers: ParticleBuffers | null
   private outputBuffers: ParticleBuffers | null
   private transformFeedback: WebGLTransformFeedback | null
-  private velocityImage: PlanarVelocityEncoding | null
-  private velocityTexture: WebGLTexture | null
 
   constructor(
     program: ShaderProgram,
@@ -117,17 +117,17 @@ export class ParticlePropagator {
     height: number,
     numParticles: number,
     maxAge: number,
-    speedCurve: SpeedCurve
+    speedCurve: SpeedCurve,
+    createBlendedProgram?: () => ShaderProgram
   ) {
     this.program = program
+    this.velocity = new PlanarVelocityBinding(createBlendedProgram)
     this.width = width
     this.height = height
 
     this.numParticles = numParticles
     this.maxAge = maxAge
 
-    this.velocityImage = null
-    this.velocityTexture = null
     this.speedCurve = speedCurve
 
     this.inputBuffers = null
@@ -157,12 +157,17 @@ export class ParticlePropagator {
     if (this.outputBuffers) this.outputBuffers.destroy()
 
     gl.deleteTransformFeedback(this.transformFeedback)
+    this.velocity.destruct()
     this.program.destruct()
   }
 
   setDimensions(width: number, height: number): void {
     this.width = width
     this.height = height
+  }
+
+  get velocityTexture(): WebGLTexture | null {
+    return this.velocity.texture
   }
 
   /**
@@ -173,8 +178,40 @@ export class ParticlePropagator {
     velocityImage: PlanarVelocityEncoding,
     velocityTexture: WebGLTexture
   ): void {
-    this.velocityImage = velocityImage
-    this.velocityTexture = velocityTexture
+    this.velocity.setSingle(velocityImage, velocityTexture)
+  }
+
+  /** Compiles and links the blended propagation shader if not already ready. */
+  prepareBlended(): void {
+    this.velocity.prepareBlended()
+  }
+
+  /** Returns the blended propagation program, creating it without linking if needed. */
+  ensureBlendedProgram(): ShaderProgram {
+    return this.velocity.ensureBlendedProgram()
+  }
+
+  /** Cleans up an unlinked blended propagation program after a failed batch link. */
+  discardUnlinkedBlended(): void {
+    this.velocity.discardUnlinkedBlended()
+  }
+
+  /**
+   * Sets a pair of velocity images and textures for GPU time interpolation.
+   * Both textures remain owned by the caller.
+   */
+  setVelocityImages(
+    fromImage: PlanarVelocityEncoding,
+    fromTexture: WebGLTexture,
+    toImage: PlanarVelocityEncoding,
+    toTexture: WebGLTexture,
+    blend: number
+  ): void {
+    this.velocity.setPair(fromImage, fromTexture, toImage, toTexture, blend)
+  }
+
+  setVelocityBlend(blend: number): void {
+    this.velocity.setBlend(blend)
   }
 
   setNumParticles(numParticles: number): void {
@@ -228,15 +265,16 @@ export class ParticlePropagator {
     perimeterTreeTexture?: WebGLTexture | null,
     firstStep = true
   ): void {
-    const gl = this.program.gl
-    this.program.use()
+    const program = this.velocity.activeProgram(this.program)
+    const gl = program.gl
+    program.use()
 
     if (!this.inputBuffers || !this.outputBuffers) {
       throw new Error(
         'Input buffer and/or output buffer is not defined, particle renderer was not initialised?'
       )
     }
-    if (!this.velocityTexture) {
+    if (!this.velocity.texture) {
       throw new Error(
         'Velocity texture is not defined, no velocity image was set?'
       )
@@ -251,20 +289,21 @@ export class ParticlePropagator {
     if (firstStep) {
       // Readback may have left a future feedback target bound as ARRAY_BUFFER.
       gl.bindBuffer(gl.ARRAY_BUFFER, null)
-      bindTexture(this.program, 'u_velocity_texture', 0, this.velocityTexture)
+      bindTexture(program, 'u_velocity_texture', 0, this.velocity.texture)
       if (perimeterTreeTexture) {
-        bindTexture(this.program, 'u_perimeter_tree', 1, perimeterTreeTexture)
+        bindTexture(program, 'u_perimeter_tree', 1, perimeterTreeTexture)
       } else {
         gl.activeTexture(gl.TEXTURE1)
         gl.bindTexture(gl.TEXTURE_2D, null)
-        gl.uniform1i(this.program.getUniformLocation('u_perimeter_tree'), 1)
+        gl.uniform1i(program.getUniformLocation('u_perimeter_tree'), 1)
       }
+      this.velocity.bindSecondary(program, 2)
       gl.uniform1i(
-        this.program.getUniformLocation('u_inflow_seeding'),
+        program.getUniformLocation('u_inflow_seeding'),
         inflowSeeding ? 1 : 0
       )
-      bindDensity(this.program, density)
-      this.bindUniforms(dt)
+      bindDensity(program, density)
+      this.bindUniforms(program, dt)
     }
 
     // Bind transform feedback and buffer so we can write the updated positions
@@ -291,47 +330,48 @@ export class ParticlePropagator {
     gl.bindVertexArray(null)
   }
 
-  private bindUniforms(dt: number): void {
-    if (!this.velocityImage) {
+  private bindUniforms(program: ShaderProgram, dt: number): void {
+    const velocityImage = this.velocity.image
+    if (!velocityImage) {
       throw new Error(
         'Velocity image is not defined, no velocity image was set?'
       )
     }
-    const gl = this.program.gl
+    const gl = program.gl
 
     // Time step such that the propagation is proportional to the time spent on
     // this frame.
-    gl.uniform1f(this.program.getUniformLocation('u_dt'), dt)
+    gl.uniform1f(program.getUniformLocation('u_dt'), dt)
 
     // Uniforms for correctly scaling the velocity.
     gl.uniform1f(
-      this.program.getUniformLocation('u_aspect_ratio'),
+      program.getUniformLocation('u_aspect_ratio'),
       this.height / this.width
     )
     gl.uniform2f(
-      this.program.getUniformLocation('u_scale_in'),
-      this.velocityImage.uScale,
-      this.velocityImage.vScale
+      program.getUniformLocation('u_scale_in'),
+      velocityImage.uScale,
+      velocityImage.vScale
     )
     gl.uniform2f(
-      this.program.getUniformLocation('u_offset_in'),
-      this.velocityImage.uOffset,
-      this.velocityImage.vOffset
+      program.getUniformLocation('u_offset_in'),
+      velocityImage.uOffset,
+      velocityImage.vOffset
     )
     gl.uniform1f(
-      this.program.getUniformLocation('u_speed_factor'),
+      program.getUniformLocation('u_speed_factor'),
       this.speedCurve.exponent === 0
         ? this.speedCurve.baseFactor
         : this.speedCurve.factor
     )
     gl.uniform1f(
-      this.program.getUniformLocation('u_speed_exponent'),
+      program.getUniformLocation('u_speed_exponent'),
       this.speedCurve.exponent
     )
 
     // Select a range of particle indices to eliminate and replace by newly
     // generated positions.
-    gl.uniform1f(this.program.getUniformLocation('u_max_age'), this.maxAge)
+    gl.uniform1f(program.getUniformLocation('u_max_age'), this.maxAge)
   }
 
   private swapBuffers(): void {

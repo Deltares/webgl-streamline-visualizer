@@ -10,7 +10,7 @@ import finalFragmentSource from '../shaders/geo_final.frag.glsl'
 import magnitudeFragmentSource from '../shaders/geo_magnitude.frag.glsl'
 
 import { FragmentShader, VertexShader } from '../utils/shader'
-import { withMultiGridField } from '../utils/field-program'
+import { withGeographicFieldDefines } from './blended-shaders'
 import { ShaderProgram } from '../utils/shader-program'
 
 /**
@@ -154,12 +154,15 @@ export class GeographicPrograms {
     gl: WebGL2RenderingContext,
     shaderData: ProjectionShaderData,
     includeCount = false,
-    isMultiGrid = false
+    isMultiGrid = false,
+    isBlended = false
   ): Promise<GeographicPrograms> {
     // For the shaders that sample the velocity field.
-    const field = isMultiGrid
-      ? withMultiGridField
-      : (source: string) => source
+    const field =
+      isMultiGrid || isBlended
+        ? (source: string) =>
+            withGeographicFieldDefines(source, isMultiGrid, isBlended)
+        : (source: string) => source
     const vertex = (body: string) =>
       new VertexShader(gl, assembleVertexShader(shaderData, body))
 
@@ -341,6 +344,8 @@ export class GeographicProgramCache extends ProjectionProgramCache<GeographicPro
    * compile, instead of those for a regular grid.
    */
   isMultiGrid = false
+  /** Whether to use the programs for GPU time interpolation between two fields. */
+  isBlended = false
 
   constructor(
     gl: WebGL2RenderingContext,
@@ -354,7 +359,8 @@ export class GeographicProgramCache extends ProjectionProgramCache<GeographicPro
           ctx,
           shaderData,
           shouldIncludeCount(),
-          this.isMultiGrid
+          this.isMultiGrid,
+          this.isBlended
         ),
       onReady
     )
@@ -363,7 +369,10 @@ export class GeographicProgramCache extends ProjectionProgramCache<GeographicPro
   }
 
   protected override keyOf(variantName: string): string {
-    return this.isMultiGrid ? `${variantName}|multi-grid` : variantName
+    let key = variantName
+    if (this.isMultiGrid) key += '|multi-grid'
+    if (this.isBlended) key += '|blended'
+    return key
   }
 
   override async prepare(shaderData: ProjectionShaderData): Promise<void> {

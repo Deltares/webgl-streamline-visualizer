@@ -5,6 +5,7 @@ import type {
 } from 'maplibre-gl'
 
 import type { Colormap } from '../utils/colormap'
+import { clampVelocityBlend } from '../utils/field-program'
 import { StyleWatch } from '../utils/style-watch'
 import type { MercatorBounds } from './domain-mesh'
 import { visibleWorldCopies } from './layer'
@@ -60,6 +61,8 @@ export class GeographicArrowLayer implements CustomLayerInterface {
   private styleWatch: StyleWatch | null = null
   private _visualiser: GeographicArrowVisualiser | null = null
   private field: GeographicVelocityField | null = null
+  private fieldTo: GeographicVelocityField | null = null
+  private velocityBlend = 0
   private colormap: Colormap | undefined
   private arrowOptions: GeographicArrowOptions
 
@@ -106,7 +109,11 @@ export class GeographicArrowLayer implements CustomLayerInterface {
 
     try {
       visualiser.initialise(this.colormap)
-      if (this.field) visualiser.setVelocityField(this.field)
+      if (this.field && this.fieldTo) {
+        visualiser.setVelocityFields(this.field, this.fieldTo, this.velocityBlend)
+      } else if (this.field) {
+        visualiser.setVelocityField(this.field)
+      }
       map.triggerRepaint()
     } catch (error) {
       console.error('Failed to initialise the arrow visualiser:', error)
@@ -146,10 +153,58 @@ export class GeographicArrowLayer implements CustomLayerInterface {
    */
   setVelocityField(field: GeographicVelocityField): void {
     resolveVelocityFieldMetadata(field)
-    this.field = field
     const visualiser = this._visualiser
     if (visualiser?.isInitialised) {
       visualiser.setVelocityField(field)
+    }
+    this.field = field
+    this.fieldTo = null
+    this.velocityBlend = 0
+    if (visualiser?.isInitialised) {
+      this.map?.triggerRepaint()
+    }
+  }
+
+  /**
+   * Sets two velocity fields and a blend factor in `[0, 1]` for GPU time
+   * interpolation and triggers a map repaint.
+   *
+   * @throws {RangeError} if `blend` is not finite.
+   */
+  setVelocityFields(
+    from: GeographicVelocityField,
+    to: GeographicVelocityField,
+    blend: number
+  ): void {
+    const clamped = clampVelocityBlend(blend)
+    resolveVelocityFieldMetadata(from)
+    resolveVelocityFieldMetadata(to)
+    const visualiser = this._visualiser
+    if (visualiser?.isInitialised) {
+      visualiser.setVelocityFields(from, to, clamped)
+    }
+    this.field = from
+    this.fieldTo = to
+    this.velocityBlend = clamped
+    if (visualiser?.isInitialised) {
+      this.map?.triggerRepaint()
+    }
+  }
+
+  /**
+   * Updates only the GPU time-interpolation blend factor (`[0, 1]`) and
+   * triggers a map repaint. Has no effect when only a single velocity field is
+   * active or when the clamped blend value is unchanged.
+   *
+   * @throws {RangeError} if `blend` is not finite.
+   */
+  setVelocityBlend(blend: number): void {
+    const clamped = clampVelocityBlend(blend)
+    if (!this.fieldTo || clamped === this.velocityBlend) return
+    this.velocityBlend = clamped
+    const visualiser = this._visualiser
+    if (visualiser?.isInitialised) {
+      visualiser.setVelocityBlend(clamped)
       this.map?.triggerRepaint()
     }
   }

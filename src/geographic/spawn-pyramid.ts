@@ -4,9 +4,9 @@ import spawnMaskFragmentShaderSource from '../shaders/geo_spawn_mask.frag.glsl'
 import spawnReduceFragmentShaderSource from '../shaders/geo_spawn_reduce.frag.glsl'
 
 import { FragmentShader, VertexShader } from '../utils/shader'
-import { FieldProgram, withMultiGridField } from '../utils/field-program'
-import { ShaderProgram, bindTexture, bindUsedTexture } from '../utils/shader-program'
-import type { VelocityFieldMetadata } from './regular-velocity-chunk'
+import { FieldProgram } from '../utils/field-program'
+import { withGeographicFieldDefines } from './blended-shaders'
+import { ShaderProgram, bindTexture } from '../utils/shader-program'
 
 const SPAWN_MATRIX_SCRATCH = new Float32Array(16)
 const SPAWN_PLANE_SCRATCH = new Float32Array(4)
@@ -90,9 +90,14 @@ export class SpawnPyramid {
         new VertexShader(gl, fullscreenVertexShaderSource),
         new FragmentShader(gl, source)
       )
-    const maskProgram = new FieldProgram(
-      createMask(spawnMaskFragmentShaderSource),
-      () => createMask(withMultiGridField(spawnMaskFragmentShaderSource))
+    const maskProgram = new FieldProgram((isMultiGrid, isBlended) =>
+      createMask(
+        withGeographicFieldDefines(
+          spawnMaskFragmentShaderSource,
+          isMultiGrid,
+          isBlended
+        )
+      )
     )
     const reduceProgram = new ShaderProgram(
       gl,
@@ -100,7 +105,7 @@ export class SpawnPyramid {
       new FragmentShader(gl, spawnReduceFragmentShaderSource)
     )
     try {
-      await Promise.all([maskProgram.link(false), reduceProgram.link()])
+      await Promise.all([maskProgram.link(false, false), reduceProgram.link()])
     } catch (error) {
       maskProgram.destruct()
       reduceProgram.destruct()
@@ -190,27 +195,27 @@ export class SpawnPyramid {
   }
 
   /** Whether {@link update} can run for this kind of field. */
-  isReady(isMultiGrid: boolean): boolean {
-    return !!this.maskProgram?.get(isMultiGrid)
+  isReady(isMultiGrid: boolean, isBlended = false): boolean {
+    return !!this.maskProgram?.get(isMultiGrid, isBlended)
   }
 
-  /** Compiles the wet-mask program for multi-grid fields. */
-  async prepareMultiGrid(): Promise<void> {
-    await this.maskProgram?.link(true)
+  /** Compiles the wet-mask program for the requested field variant. */
+  async prepareVariant(isMultiGrid: boolean, isBlended = false): Promise<void> {
+    await this.maskProgram?.link(isMultiGrid, isBlended)
   }
 
   /** Rebuilds the wet-mask level 0 and reduces it up to the 1×1 root. */
   update(
-    velocityTexture: WebGLTexture,
-    fieldMeta: VelocityFieldMetadata,
+    bindVelocity: (program: ShaderProgram) => void,
     spawnTableTexture: WebGLTexture,
     spawnTableWidth: number,
     spawnTableHeight: number,
     projection: ProjectionUniformData,
-    isMultiGrid = false
+    isMultiGrid = false,
+    isBlended = false
   ): void {
     const gl = this.gl
-    const maskProgram = this.maskProgram?.get(isMultiGrid)
+    const maskProgram = this.maskProgram?.get(isMultiGrid, isBlended)
     const reduceProgram = this.reduceProgram
     const pyramidTexture = this.pyramidTexture
     const tempFbo = this.tempFbo
@@ -239,9 +244,8 @@ export class SpawnPyramid {
     gl.viewport(0, 0, this.size, this.size)
     maskProgram.use()
     setSpawnProjection(maskProgram, projection)
-    bindUsedTexture(maskProgram, 'u_velocity_values', 0, velocityTexture)
     bindTexture(maskProgram, 'u_spawn_table', 1, spawnTableTexture)
-    fieldMeta.setUniforms(maskProgram, 'u_velocity_grid')
+    bindVelocity(maskProgram)
     gl.uniform2i(
       maskProgram.getUniformLocation('u_spawn_table_size'),
       spawnTableWidth,

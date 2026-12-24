@@ -12,7 +12,9 @@ precision highp int;
 #include spawn_table;
 #include density;
 
+#ifndef MULTI_GRID_FIELD
 uniform highp sampler2D u_velocity_values;
+#endif
 uniform VelocityGrid u_velocity_grid;
 #include streamline_field;
 
@@ -167,16 +169,18 @@ bool is_visible(vec2 position) {
 bool outside_box(vec2 p) {
     // Row zero may be either north or south. Test the original half-open
     // cell range, matching the nearest-cell rule in sample_velocity.
-    vec2 cell = velocity_grid_position(u_velocity_grid,p)+0.5;
-    return (!u_velocity_grid.wraps && cell.x >= float(u_velocity_grid.size.x)) ||
-        cell.y < 0.0 || cell.y >= float(u_velocity_grid.size.y);
+    VelocityGrid grid = active_box_grid();
+    vec2 cell = velocity_grid_position(grid,p)+0.5;
+    return (!grid.wraps && cell.x >= float(grid.size.x)) ||
+        cell.y < 0.0 || cell.y >= float(grid.size.y);
 }
 
 bool inflow_endpoint(int side, vec2 uv, vec2 normal, float fraction, out vec2 endpoint) {
-    if (side < 2 && u_velocity_grid.wraps) return false;
-    vec2 p = box_lonlat(u_velocity_grid, uv);
+    VelocityGrid grid = active_box_grid();
+    if (side < 2 && grid.wraps) return false;
+    vec2 p = box_lonlat(grid, uv);
     if (abs(p.y) > MAX_MERCATOR_LATITUDE) return false;
-    vec2 v = apply_speed_curve(box_velocity(u_velocity_values, u_velocity_grid, uv));
+    vec2 v = apply_speed_curve(box_velocity(grid, uv));
     if (v == vec2(0.0) || dot(v, normal) <= 0.0) return false;
     endpoint = wrap_longitude(p + lonlat_rate(p, v * u_metres_per_clip_unit) * (fraction * u_dt));
     return abs(endpoint.y) <= MAX_MERCATOR_LATITUDE && !outside_box(endpoint) &&

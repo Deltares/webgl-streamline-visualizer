@@ -1,4 +1,5 @@
 import { blendCanvas } from './canvas-blend'
+import { PlanarVelocityBinding } from './planar-blend'
 import type { Colormap } from '../utils/colormap'
 import { createRectangleVertexArray } from '../utils/geometry'
 import { ShaderProgram, bindTexture } from '../utils/shader-program'
@@ -33,30 +34,29 @@ export class FinalRenderer {
   public particleColor: [number, number, number] = [0, 0, 0]
 
   private readonly program: ShaderProgram
+  private readonly velocity: PlanarVelocityBinding
   private positionBuffer: WebGLBuffer | null
   private texCoordBuffer: WebGLBuffer | null
   private vertexArray: WebGLVertexArrayObject | null
-  private velocityImage: PlanarVelocityEncoding | null
   private colormap: Colormap
   private colormapTexture: WebGLTexture | null
-  private velocityTexture: WebGLTexture | null
 
   constructor(
     program: ShaderProgram,
     style: StreamlineStyle,
     colormap: Colormap,
-    particleOverlayOpacity: number = 1.0
+    particleOverlayOpacity: number = 1.0,
+    createBlendedProgram?: () => ShaderProgram
   ) {
     this.program = program
+    this.velocity = new PlanarVelocityBinding(createBlendedProgram)
     this.style = style
     this.particleOverlayOpacity = particleOverlayOpacity
     this.positionBuffer = null
     this.texCoordBuffer = null
     this.vertexArray = null
-    this.velocityImage = null
     this.colormap = colormap
     this.colormapTexture = null
-    this.velocityTexture = null
   }
 
   initialise(): void {
@@ -91,17 +91,19 @@ export class FinalRenderer {
     gl.deleteBuffer(this.texCoordBuffer)
     gl.deleteVertexArray(this.vertexArray)
     gl.deleteTexture(this.colormapTexture)
+    this.velocity.destruct()
     this.program.destruct()
   }
 
   render(particleTexture: WebGLTexture, scaling: BoundingBoxScaling, applyBlend = blendCanvas): void {
-    const gl = this.program.gl
-    this.program.use()
+    const program = this.velocity.activeProgram(this.program)
+    const gl = program.gl
+    program.use()
 
     gl.bindVertexArray(this.vertexArray)
 
-    this.bindUniforms(scaling)
-    this.bindTextures(particleTexture)
+    this.bindUniforms(program, scaling)
+    this.bindTextures(program, particleTexture)
 
     // Make sure no framebuffer is bound so we render to the canvas.
     gl.bindFramebuffer(gl.FRAMEBUFFER, null)
@@ -114,6 +116,10 @@ export class FinalRenderer {
     gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4)
   }
 
+  get velocityTexture(): WebGLTexture | null {
+    return this.velocity.texture
+  }
+
   /**
    * Sets the velocity image and its texture; the texture is owned by the
    * caller, which is responsible for deleting it.
@@ -122,8 +128,40 @@ export class FinalRenderer {
     velocityImage: PlanarVelocityEncoding,
     velocityTexture: WebGLTexture
   ) {
-    this.velocityImage = velocityImage
-    this.velocityTexture = velocityTexture
+    this.velocity.setSingle(velocityImage, velocityTexture)
+  }
+
+  /** Compiles and links the blended final shader if not already ready. */
+  prepareBlended(): void {
+    this.velocity.prepareBlended()
+  }
+
+  /** Returns the blended final program, creating it without linking if needed. */
+  ensureBlendedProgram(): ShaderProgram {
+    return this.velocity.ensureBlendedProgram()
+  }
+
+  /** Cleans up an unlinked blended final program after a failed batch link. */
+  discardUnlinkedBlended(): void {
+    this.velocity.discardUnlinkedBlended()
+  }
+
+  /**
+   * Sets a pair of velocity images and textures for GPU time interpolation.
+   * Both textures remain owned by the caller.
+   */
+  setVelocityImages(
+    fromImage: PlanarVelocityEncoding,
+    fromTexture: WebGLTexture,
+    toImage: PlanarVelocityEncoding,
+    toTexture: WebGLTexture,
+    blend: number
+  ): void {
+    this.velocity.setPair(fromImage, fromTexture, toImage, toTexture, blend)
+  }
+
+  setVelocityBlend(blend: number): void {
+    this.velocity.setBlend(blend)
   }
 
   setColorMap(colormap: Colormap) {
@@ -135,74 +173,76 @@ export class FinalRenderer {
     )
   }
 
-  private bindUniforms(scaling: BoundingBoxScaling): void {
-    if (!this.velocityImage) {
+  private bindUniforms(program: ShaderProgram, scaling: BoundingBoxScaling): void {
+    const velocityImage = this.velocity.image
+    if (!velocityImage) {
       throw new Error(
         'Velocity image is not defined, no velocity image was set?'
       )
     }
-    const gl = this.program.gl
+    const gl = program.gl
 
     gl.uniform1i(
-      this.program.getUniformLocation('u_boundary_overlay'),
+      program.getUniformLocation('u_boundary_overlay'),
       this.boundaryOverlay ? 1 : 0
     )
     // Scaling parameters for the bounding box.
     gl.uniform2f(
-      this.program.getUniformLocation('u_bbox_scale'),
+      program.getUniformLocation('u_bbox_scale'),
       scaling.scaleX,
       scaling.scaleY
     )
     gl.uniform2f(
-      this.program.getUniformLocation('u_bbox_offset'),
+      program.getUniformLocation('u_bbox_offset'),
       scaling.offsetX,
       scaling.offsetY
     )
 
     // Uniform to set the render style, its values correspond to the values
     // of the StreamlineStyle enum.
-    gl.uniform1i(this.program.getUniformLocation('u_style'), this.style)
+    gl.uniform1i(program.getUniformLocation('u_style'), this.style)
 
     // Uniform to control the opacity of the particle overlay.
     gl.uniform1f(
-      this.program.getUniformLocation('u_particle_opacity'),
+      program.getUniformLocation('u_particle_opacity'),
       this.particleOverlayOpacity
     )
 
     gl.uniform3f(
-      this.program.getUniformLocation('u_particle_color'),
+      program.getUniformLocation('u_particle_color'),
       ...this.particleColor
     )
 
     // Uniforms for the start and end of the colormap.
     gl.uniform1f(
-      this.program.getUniformLocation('u_colormap_start'),
+      program.getUniformLocation('u_colormap_start'),
       this.colormap.start
     )
     gl.uniform1f(
-      this.program.getUniformLocation('u_colormap_end'),
+      program.getUniformLocation('u_colormap_end'),
       this.colormap.end
     )
 
     // Uniforms for correctly scaling the velocity.
     gl.uniform2f(
-      this.program.getUniformLocation('u_scale'),
-      this.velocityImage.uScale,
-      this.velocityImage.vScale
+      program.getUniformLocation('u_scale'),
+      velocityImage.uScale,
+      velocityImage.vScale
     )
     gl.uniform2f(
-      this.program.getUniformLocation('u_offset'),
-      this.velocityImage.uOffset,
-      this.velocityImage.vOffset
+      program.getUniformLocation('u_offset'),
+      velocityImage.uOffset,
+      velocityImage.vOffset
     )
   }
 
-  private bindTextures(particleTexture: WebGLTexture): void {
-    if (this.colormapTexture === null || this.velocityTexture === null) {
+  private bindTextures(program: ShaderProgram, particleTexture: WebGLTexture): void {
+    if (this.colormapTexture === null || this.velocity.texture === null) {
       throw new Error('Textures have not been initialised.')
     }
-    bindTexture(this.program, 'u_particle_texture', 0, particleTexture)
-    bindTexture(this.program, 'u_colormap_texture', 1, this.colormapTexture)
-    bindTexture(this.program, 'u_velocity_texture', 2, this.velocityTexture)
+    bindTexture(program, 'u_particle_texture', 0, particleTexture)
+    bindTexture(program, 'u_colormap_texture', 1, this.colormapTexture)
+    bindTexture(program, 'u_velocity_texture', 2, this.velocity.texture)
+    this.velocity.bindSecondary(program, 3)
   }
 }

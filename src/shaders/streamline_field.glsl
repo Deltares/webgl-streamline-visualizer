@@ -1,13 +1,16 @@
 // The field that particles follow. Without MULTI_GRID_FIELD, it is the regular
 // grid of `u_velocity_values`; shaders for that common case then contain no
-// curvilinear code, which takes long to compile.
+// curvilinear code, which takes long to compile. Without BLENDED_FIELD, it
+// samples a single velocity field with zero time-interpolation overhead.
 //
-// Requires `is_missing_velocity`, `sample_velocity`, and the uniforms
-// `u_velocity_values` and `u_velocity_grid`.
+// Requires `is_missing_velocity`, `sample_velocity`, and `u_velocity_grid`
+// (plus `u_velocity_values` when MULTI_GRID_FIELD is not defined).
 #ifdef MULTI_GRID_FIELD
-#include sample_curvilinear;
-#include sample_field;
-
+#define _MULTI_GRID_FIELD_
+#endif
+#ifdef BLENDED_FIELD
+#define _BLENDED_GEO_FIELD_
+#elif defined(MULTI_GRID_FIELD)
 bool sample_streamline(vec2 p, out vec2 velocity) {
 #ifdef COARSE_FIELD
     return sample_field_coarse(p, velocity);
@@ -16,7 +19,6 @@ bool sample_streamline(vec2 p, out vec2 velocity) {
 #endif
 }
 
-// As sample_streamline, for a position on the edge of the domain; always exact.
 bool sample_streamline_on_edge(vec2 p, out vec2 velocity) {
     return sample_field_on_edge(p, velocity);
 }

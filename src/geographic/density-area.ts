@@ -1,7 +1,8 @@
 import fullscreenVertexShaderSource from '../shaders/geo_fullscreen.vert.glsl'
 import areaFragmentShaderSource from '../shaders/geo_density_area.frag.glsl'
 import { DensityGrid } from '../render/density'
-import { FieldProgram, withMultiGridField } from '../utils/field-program'
+import { FieldProgram } from '../utils/field-program'
+import { withGeographicFieldDefines } from './blended-shaders'
 import { FragmentShader, VertexShader } from '../utils/shader'
 import { ShaderProgram } from '../utils/shader-program'
 
@@ -20,8 +21,14 @@ export function createGeographicDensityGrid(
     )
   return new DensityGrid(
     gl,
-    new FieldProgram(create(areaFragmentShaderSource), () =>
-      create(withMultiGridField(areaFragmentShaderSource))
+    new FieldProgram((isMultiGrid, isBlended) =>
+      create(
+        withGeographicFieldDefines(
+          areaFragmentShaderSource,
+          isMultiGrid,
+          isBlended
+        )
+      )
     )
   )
 }

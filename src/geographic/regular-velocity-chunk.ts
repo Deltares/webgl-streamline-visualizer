@@ -153,6 +153,7 @@ type Values =
 export class RegularVelocityChunk {
   /** Whether the grid covers the whole earth in x, and so wraps around. */
   readonly wraps: boolean
+  private cachedMaxVelocity: [number, number] | null = null
 
   private constructor(
     readonly grid: Readonly<RegularGrid>,
@@ -296,12 +297,14 @@ export class RegularVelocityChunk {
 
   /** Largest absolute u and v of all valid cells. */
   maxVelocity(): [number, number] {
+    if (this.cachedMaxVelocity) return this.cachedMaxVelocity
     if (this.values.encoding === 'rg8') {
       const { uOffset, uScale, vOffset, vScale } = this.values.image
-      return [
+      this.cachedMaxVelocity = [
         Math.max(Math.abs(uOffset), Math.abs(uOffset + uScale)),
         Math.max(Math.abs(vOffset), Math.abs(vOffset + vScale))
       ]
+      return this.cachedMaxVelocity
     }
     let uMax = 0
     let vMax = 0
@@ -313,7 +316,8 @@ export class RegularVelocityChunk {
       uMax = Math.max(uMax, Math.abs(ui))
       vMax = Math.max(vMax, Math.abs(vi))
     }
-    return [uMax, vMax]
+    this.cachedMaxVelocity = [uMax, vMax]
+    return this.cachedMaxVelocity
   }
 
   /**
@@ -492,6 +496,125 @@ function periodOf(crs: RegularGridCrs): number {
 
 function positiveModulo(value: number, period: number): number {
   return value - period * Math.floor(value / period)
+}
+
+interface PreviousRegularPair {
+  field: unknown
+  fieldTo: unknown
+  texture: WebGLTexture | null
+  textureTo: WebGLTexture | null
+  owns: boolean
+  ownsTo: boolean
+}
+
+function findReusableRegularTexture(
+  target: GeographicVelocityField,
+  prev: PreviousRegularPair
+): WebGLTexture | null {
+  if (!(target instanceof RegularVelocityChunk)) return null
+  if (target === prev.field && prev.texture) return prev.texture
+  if (target === prev.fieldTo && prev.textureTo) return prev.textureTo
+  return null
+}
+
+function collectSpareRegularTextures(
+  prev: PreviousRegularPair,
+  kept: ReadonlySet<WebGLTexture>
+): WebGLTexture[] {
+  const spare: WebGLTexture[] = []
+  if (prev.owns && prev.texture && !kept.has(prev.texture)) {
+    spare.push(prev.texture)
+  }
+  if (
+    prev.ownsTo &&
+    prev.textureTo &&
+    prev.textureTo !== prev.texture &&
+    !kept.has(prev.textureTo)
+  ) {
+    spare.push(prev.textureTo)
+  }
+  return spare
+}
+
+function acquireRegularTexture(
+  gl: WebGL2RenderingContext,
+  target: GeographicVelocityField,
+  reusable: WebGLTexture | null,
+  spare: WebGLTexture[],
+  newlyAllocated: WebGLTexture[]
+): { texture: WebGLTexture; owns: boolean } {
+  if (reusable) return { texture: reusable, owns: true }
+  if (target instanceof RegularVelocityChunk) {
+    const old = spare.pop() ?? null
+    const texture = target.createTexture(gl, old)
+    if (old && old !== texture) spare.push(old)
+    if (texture !== old) newlyAllocated.push(texture)
+    return { texture, owns: true }
+  }
+  return { texture: target.texture, owns: false }
+}
+
+/**
+ * Resolves and reuses GPU textures for a pair of regular geographic velocity
+ * fields, deleting any previously owned textures that are no longer needed.
+ */
+export function resolveRegularPairTextures(
+  gl: WebGL2RenderingContext,
+  from: GeographicVelocityField,
+  to: GeographicVelocityField,
+  prev: PreviousRegularPair
+): {
+  texFrom: WebGLTexture
+  texTo: WebGLTexture
+  ownsFrom: boolean
+  ownsTo: boolean
+} {
+  const reusableFrom = findReusableRegularTexture(from, prev)
+  const reusableTo = findReusableRegularTexture(to, prev)
+  const kept = new Set<WebGLTexture>()
+  if (reusableFrom) kept.add(reusableFrom)
+  if (reusableTo) kept.add(reusableTo)
+
+  const spare = collectSpareRegularTextures(prev, kept)
+  const newlyAllocated: WebGLTexture[] = []
+
+  let texFrom: WebGLTexture
+  let ownsFrom: boolean
+  let texTo: WebGLTexture
+  let ownsTo: boolean
+  try {
+    const first = acquireRegularTexture(
+      gl,
+      from,
+      reusableFrom,
+      spare,
+      newlyAllocated
+    )
+    texFrom = first.texture
+    ownsFrom = first.owns
+    if (to === from) {
+      texTo = texFrom
+      ownsTo = false
+    } else {
+      const second = acquireRegularTexture(
+        gl,
+        to,
+        reusableTo,
+        spare,
+        newlyAllocated
+      )
+      texTo = second.texture
+      ownsTo = second.owns
+    }
+  } catch (error) {
+    for (const tex of newlyAllocated) gl.deleteTexture(tex)
+    throw error
+  }
+
+  for (const unused of spare) {
+    if (unused !== texFrom && unused !== texTo) gl.deleteTexture(unused)
+  }
+  return { texFrom, texTo, ownsFrom, ownsTo }
 }
 
 export function validateGrid(grid: RegularGrid): void {

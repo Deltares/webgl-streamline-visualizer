@@ -24,16 +24,10 @@ out vec4 color;
 #include composite_style;
 
 float get_speed(vec2 pos) {
-    vec4 velocity_raw = planar_velocity(u_velocity_texture, pos);
-
-    // Set missing velocities to zero.
-    if (velocity_raw.a == 0.0) {
-        return 0.0;
-    }
-
-    // Compute velocity in physical units.
-    vec2 velocity = velocity_raw.rg * u_scale + u_offset;
-    return length(velocity);
+    vec2 velocity;
+    return sample_planar_velocity(u_velocity_texture, pos, u_scale, u_offset, velocity)
+        ? length(velocity)
+        : 0.0;
 }
 
 #include boundary_overlay;
@@ -44,8 +38,9 @@ void main() {
         int side = boundary_side(uv,false);
         if (side >= 0) {
             vec2 edge = edge_point(side,side < 2 ? uv.y : uv.x);
-            vec4 raw = planar_velocity(u_velocity_texture,vec2(edge.x,1.0-edge.y));
-            color = boundary_color(side,raw.a == 0.0 ? vec2(0.0) : raw.rg*u_scale+u_offset);
+            vec2 edge_velocity;
+            bool valid = sample_planar_velocity(u_velocity_texture, vec2(edge.x,1.0-edge.y), u_scale, u_offset, edge_velocity);
+            color = boundary_color(side, valid ? edge_velocity : vec2(0.0));
             return;
         }
     }

@@ -1,3 +1,4 @@
+import { sameRegularGridGeometry } from './blended-shaders'
 import { CurvilinearLookupBuilder } from './curvilinear-lookup'
 import { isMultiGridField, VelocityFieldTextures, type StreamlineVelocityField } from './velocity-field'
 import { blendCanvas, blendTransparentCanvas } from '../render/canvas-blend'
@@ -36,8 +37,10 @@ import type { StreamlineVisualiserOptions } from '../visualiser'
 import {
   createDomainMeshData,
   mercatorBoundsOf,
+  unionOfBounds,
   type MercatorBounds
 } from './domain-mesh'
+import { blendCoverageChanged, clampVelocityBlend } from '../utils/field-program'
 import {
   ATTRIBUTE_LOCATIONS,
   GeographicProgramCache,
@@ -48,6 +51,7 @@ import {
 } from './programs'
 import {
   RegularVelocityChunk,
+  resolveRegularPairTextures,
   resolveVelocityFieldMetadata,
   setVelocityGridUniforms,
   type VelocityFieldMetadata
@@ -145,11 +149,19 @@ export class GeographicStreamlineVisualiser {
   private speedCurve: SpeedCurve | null = null
 
   private field: StreamlineVelocityField | null = null
+  private fieldTo: StreamlineVelocityField | null = null
+  private _velocityBlend = 0
+  private lastPerimeterBlend = 0
+  private blendChangedSinceFrame = false
+  private sameRegularGrid = false
   private fieldMeta: VelocityFieldMetadata | null = null
+  private fieldMetaTo: VelocityFieldMetadata | null = null
   private meshBounds: MercatorBounds | null = null
   private fieldTextures: VelocityFieldTextures | null = null
   private velocityTexture: WebGLTexture | null = null
+  private velocityTextureTo: WebGLTexture | null = null
   private ownsVelocityTexture = false
+  private ownsVelocityTextureTo = false
   private dtMin = Infinity
 
   private view: GeographicView | null = null
@@ -211,6 +223,11 @@ export class GeographicStreamlineVisualiser {
   /** The velocity field, or null if none has been set. */
   get velocityField(): StreamlineVelocityField | null {
     return this.field
+  }
+
+  /** Current time-interpolation blend factor in `[0, 1]`. */
+  get velocityBlend(): number {
+    return this._velocityBlend
   }
 
   async initialise(colormap: Colormap): Promise<void> {
@@ -280,28 +297,36 @@ export class GeographicStreamlineVisualiser {
   /**
    * Compiles the programs for a projection ahead of the first frame.
    *
-   * Curvilinear and nested fields have programs of their own: set the field
-   * first to compile those.
+   * Curvilinear, nested, and blended fields have programs of their own: set the
+   * field(s) first to compile those.
    */
   async prepare(shaderData: ProjectionShaderData): Promise<void> {
+    const { isMultiGrid, isBlended } = this.programs
     await Promise.all([
       this.programs.prepare(shaderData),
-      this.programs.isMultiGrid ? this.prepareMultiGrid() : undefined
+      isMultiGrid || isBlended
+        ? this.prepareFieldVariant(isMultiGrid, isBlended)
+        : undefined
     ])
   }
 
-  /** Compiles the multi-grid programs that do not depend on the projection. */
-  private async prepareMultiGrid(): Promise<void> {
+  /** Compiles the field-variant programs that do not depend on the projection. */
+  private async prepareFieldVariant(
+    isMultiGrid: boolean,
+    isBlended: boolean
+  ): Promise<void> {
     const { density, spawnPyramid } = this
     if (!spawnPyramid) return
-    const wasReady = spawnPyramid.isReady(true) && density?.isReady(true) !== false
+    const wasReady =
+      spawnPyramid.isReady(isMultiGrid, isBlended) &&
+      density?.isReady(isMultiGrid, isBlended) !== false
     try {
       await Promise.all([
-        spawnPyramid.prepareMultiGrid(),
-        density?.prepareMultiGrid()
+        spawnPyramid.prepareVariant(isMultiGrid, isBlended),
+        density?.prepareVariant(isMultiGrid, isBlended)
       ])
     } catch (error) {
-      console.error('Failed to compile shaders for multi-grid fields:', error)
+      console.error('Failed to compile shaders for velocity field variant:', error)
       throw error
     }
     if (!wasReady && !this.isDestroyed) this.onProgramsReady?.()
@@ -354,6 +379,10 @@ export class GeographicStreamlineVisualiser {
       this.spriteTexture,
       this.colormapTexture,
       this.ownsVelocityTexture ? this.velocityTexture : null,
+      this.ownsVelocityTextureTo &&
+      this.velocityTextureTo !== this.velocityTexture
+        ? this.velocityTextureTo
+        : null,
       this.spawnTableTexture
     ]) {
       gl.deleteTexture(texture)
@@ -365,9 +394,14 @@ export class GeographicStreamlineVisualiser {
     this.fieldTextures?.destruct()
     this.fieldTextures = null
     this.velocityTexture = null
+    this.velocityTextureTo = null
     this.ownsVelocityTexture = false
+    this.ownsVelocityTextureTo = false
     this.field = null
+    this.fieldTo = null
+    this._velocityBlend = 0
     this.fieldMeta = null
+    this.fieldMetaTo = null
     this.meshBounds = null
     this.spawnTable = null
     this.spawnTableTexture = null
@@ -448,56 +482,185 @@ export class GeographicStreamlineVisualiser {
     let metadata: VelocityFieldMetadata
     if (multi) {
       textures.setField(field)
-      // Perimeter passes use a rectangular envelope. Sample the actual
-      // fields at the envelope edges, including any gaps between grids.
-      const world = 2 * Math.PI * 6378137
-      const dx = (bounds.east - bounds.west) * world
-      const dy = (bounds.north - bounds.south) * world
-      const grid = {
-        crs: 'EPSG:3857' as const, nx: 1, ny: 1, dx, dy,
-        x0: (bounds.west - 0.5) * world + dx / 2,
-        y0: (0.5 - bounds.north) * world + dy / 2
-      }
-      const wraps = dx >= world * (1 - 1e-6)
-      metadata = {
-        grid, wraps, maxVelocity: field.maxVelocity(),
-        setUniforms(program, name) {
-          setVelocityGridUniforms(program, name, grid, wraps, { type: 'float' })
-          // Units 0–5 are reserved for the regular field and render passes.
-          textures.bind(program, 6)
-        }
-      }
+      metadata = createEnvelopeMetadata(bounds, field.maxVelocity())
     } else {
       metadata = resolveVelocityFieldMetadata(field)
     }
+
+    const prevFrom = this.ownsVelocityTexture ? this.velocityTexture : null
+    const prevTo =
+      this.ownsVelocityTextureTo &&
+      this.velocityTextureTo !== this.velocityTexture
+        ? this.velocityTextureTo
+        : null
+    let texture: WebGLTexture
+    if (multi) {
+      texture = textures.firstTexture
+    } else {
+      texture = field instanceof RegularVelocityChunk
+        ? field.createTexture(this.gl, prevFrom)
+        : field.texture
+    }
+    if (prevFrom && prevFrom !== texture) this.gl.deleteTexture(prevFrom)
+    if (prevTo && prevTo !== texture) this.gl.deleteTexture(prevTo)
+    if (!multi) textures.clear()
+    this.applyVelocityState({
+      multi,
+      blended: false,
+      bounds,
+      from: field,
+      to: null,
+      blend: 0,
+      metaFrom: metadata,
+      metaTo: null,
+      texFrom: texture,
+      texTo: null,
+      ownsFrom: field instanceof RegularVelocityChunk,
+      ownsTo: false,
+      doResetParticles
+    })
+  }
+
+  /**
+   * Sets two velocity fields and a blend factor in `[0, 1]` for GPU time
+   * interpolation.
+   *
+   * Already-uploaded GPU textures are reused when sliding across consecutive
+   * forecast intervals (e.g. `[t0, t1]` to `[t1, t2]`). Call
+   * {@link setVelocityBlend} to scrub between the two fields without uploading
+   * textures or resetting particles.
+   *
+   * Curvilinear and nested field pairs must have the same number of slots and
+   * share the same {@link CurvilinearGrid} instance for every curvilinear slot.
+   *
+   * @throws {RangeError} if `blend` is not finite.
+   */
+  setVelocityFields(
+    from: StreamlineVelocityField,
+    to: StreamlineVelocityField,
+    blend: number,
+    doResetParticles: boolean
+  ): void {
+    if (!this.isInitialised) {
+      throw new Error('Cannot set velocity fields for uninitialised visualiser.')
+    }
+    const clamped = clampVelocityBlend(blend)
+    const textures = this.fieldTextures!
+    const multi = isMultiGridField(from) || isMultiGridField(to)
+    const bounds = unionOfBounds(mercatorBoundsOf(from), mercatorBoundsOf(to))
+    let metaFrom: VelocityFieldMetadata
+    let metaTo: VelocityFieldMetadata | null = null
+    let texFrom: WebGLTexture
+    let texTo: WebGLTexture | null = null
+    let ownsFrom = false
+    let ownsTo = false
+
+    const prevFrom = this.ownsVelocityTexture ? this.velocityTexture : null
+    const prevTo =
+      this.ownsVelocityTextureTo &&
+      this.velocityTextureTo !== this.velocityTexture
+        ? this.velocityTextureTo
+        : null
+
+    if (multi) {
+      textures.setFields(from, to)
+      metaFrom = createEnvelopeMetadata(
+        bounds,
+        maxVelocityPair(fieldMaxVelocity(from), fieldMaxVelocity(to))
+      )
+      texFrom = textures.firstTexture
+      if (prevFrom) this.gl.deleteTexture(prevFrom)
+      if (prevTo) this.gl.deleteTexture(prevTo)
+    } else {
+      metaFrom = resolveVelocityFieldMetadata(from)
+      metaTo = resolveVelocityFieldMetadata(to)
+      const resolved = resolveRegularPairTextures(this.gl, from, to, {
+        field: this.field,
+        fieldTo: this.fieldTo,
+        texture: this.velocityTexture,
+        textureTo: this.velocityTextureTo,
+        owns: this.ownsVelocityTexture,
+        ownsTo: this.ownsVelocityTextureTo
+      })
+      texFrom = resolved.texFrom
+      texTo = resolved.texTo
+      ownsFrom = resolved.ownsFrom
+      ownsTo = resolved.ownsTo
+      textures.clear()
+    }
+
+    this.applyVelocityState({
+      multi,
+      blended: true,
+      bounds,
+      from,
+      to,
+      blend: clamped,
+      metaFrom,
+      metaTo,
+      texFrom,
+      texTo,
+      ownsFrom,
+      ownsTo,
+      doResetParticles
+    })
+  }
+
+  private applyVelocityState(state: VelocityState): void {
+    const {
+      multi,
+      blended,
+      bounds,
+      from,
+      to,
+      blend,
+      metaFrom,
+      metaTo,
+      texFrom,
+      texTo,
+      ownsFrom,
+      ownsTo,
+      doResetParticles
+    } = state
     const domainChanged =
       bounds.west !== this.meshBounds?.west ||
       bounds.east !== this.meshBounds?.east ||
       bounds.north !== this.meshBounds?.north ||
       bounds.south !== this.meshBounds?.south
 
-    const previous = this.ownsVelocityTexture ? this.velocityTexture : null
-    let texture: WebGLTexture
-    if (multi) {
-      texture = textures.firstTexture
-    } else {
-      texture = field instanceof RegularVelocityChunk
-        ? field.createTexture(this.gl, previous)
-        : field.texture
-    }
-    if (previous && previous !== texture) this.gl.deleteTexture(previous)
-    if (!multi) textures.clear()
     this.programs.isMultiGrid = multi
-    if (multi) this.prepareMultiGrid().catch(() => {})
-    this.velocityTexture = texture
-    this.ownsVelocityTexture = field instanceof RegularVelocityChunk
-    this.field = field
-    this.fieldMeta = metadata
-    this.density?.reset()
-    this.isSpawnPyramidStale = true
-    this.isInflowTreeStale = true
-    this.isViewportTreeStale = true
-    this.invalidateMagnitudeCache()
+    this.programs.isBlended = blended
+    if (multi || blended) this.prepareFieldVariant(multi, blended).catch(() => {})
+    this.velocityTexture = texFrom
+    this.velocityTextureTo = texTo
+    this.ownsVelocityTexture = ownsFrom
+    this.ownsVelocityTextureTo = ownsTo
+    const prevField = this.field
+    const prevFieldTo = this.fieldTo
+    const prevBlend = this._velocityBlend
+    const prevActive = prevFieldTo && prevBlend >= 0.5 ? prevFieldTo : prevField
+    const nextActive = to && blend >= 0.5 ? to : from
+    const sameInstantaneousField =
+      prevActive !== null &&
+      prevActive === nextActive &&
+      ((prevBlend === 1 && blend === 0) || (prevBlend === 0 && blend === 1))
+
+    this.field = from
+    this.fieldTo = to
+    this._velocityBlend = blend
+    this.lastPerimeterBlend = blend
+    this.blendChangedSinceFrame = false
+    this.sameRegularGrid =
+      !multi && metaTo !== null && sameRegularGridGeometry(metaFrom, metaTo)
+    this.fieldMeta = metaFrom
+    this.fieldMetaTo = metaTo
+    if (!sameInstantaneousField) {
+      this.density?.reset()
+      this.isSpawnPyramidStale = true
+      this.isInflowTreeStale = true
+      this.isViewportTreeStale = true
+      this.invalidateMagnitudeCache()
+    }
     if (domainChanged) {
       this.createMesh(bounds)
       this.meshBounds = bounds
@@ -507,6 +670,32 @@ export class GeographicStreamlineVisualiser {
     if (doResetParticles) {
       this.resetParticleStorage()
       this.fadeRenderer?.clear()
+    }
+  }
+
+  /**
+   * Updates only the GPU time-interpolation blend factor (`[0, 1]`), without
+   * uploading textures, rebuilding the domain mesh, or resetting particles.
+   *
+   * Has no effect when only a single velocity field is active.
+   *
+   * @throws {RangeError} if `blend` is not finite.
+   */
+  setVelocityBlend(blend: number): void {
+    const clamped = clampVelocityBlend(blend)
+    if (!this.fieldTo || clamped === this._velocityBlend) return
+    const prev = this._velocityBlend
+    this._velocityBlend = clamped
+    this.blendChangedSinceFrame = true
+    this.invalidateMagnitudeCache()
+    const coverageChanged = blendCoverageChanged(prev, clamped)
+    if (coverageChanged || Math.abs(clamped - this.lastPerimeterBlend) >= 0.05) {
+      this.isInflowTreeStale = true
+      this.isViewportTreeStale = true
+    }
+    if (coverageChanged) {
+      this.isSpawnPyramidStale = true
+      this.density?.reset()
     }
   }
 
@@ -601,33 +790,42 @@ export class GeographicStreamlineVisualiser {
     if (!this.densityInit) {
       const density = createGeographicDensityGrid(this.gl)
       this.pendingDensity = density
-      const pending = density
-        .initialise()
-        .then(() =>
-          this.programs.isMultiGrid ? density.prepareMultiGrid() : undefined
-        )
-        .then(() => {
-          if (this.pendingDensity === density) this.pendingDensity = null
-          if (this.isDestroyed) {
-            density.destruct()
-            return
-          }
-          this.density = density
-          this.onProgramsReady?.()
-        })
-        .catch(error => {
-          if (this.pendingDensity === density) this.pendingDensity = null
-          density.destruct()
-          if (this.isDestroyed) return
-          throw error
-        })
-        .finally(() => {
-          if (this.pendingDensity === density) this.pendingDensity = null
-          if (this.densityInit === pending) this.densityInit = null
-        })
+      const pending = this.initialiseDensity(density).finally(() => {
+        if (this.pendingDensity === density) this.pendingDensity = null
+        if (this.densityInit === pending) this.densityInit = null
+      })
       this.densityInit = pending
     }
     await this.densityInit
+  }
+
+  private async initialiseDensity(density: DensityGrid): Promise<void> {
+    try {
+      await density.initialise()
+      while (!this.isDestroyed) {
+        const { isMultiGrid, isBlended } = this.programs
+        if (!isMultiGrid && !isBlended) break
+        await density.prepareVariant(isMultiGrid, isBlended)
+        if (
+          this.programs.isMultiGrid === isMultiGrid &&
+          this.programs.isBlended === isBlended
+        ) {
+          break
+        }
+      }
+      if (this.pendingDensity === density) this.pendingDensity = null
+      if (this.isDestroyed) {
+        density.destruct()
+        return
+      }
+      this.density = density
+      this.onProgramsReady?.()
+    } catch (error) {
+      if (this.pendingDensity === density) this.pendingDensity = null
+      density.destruct()
+      if (this.isDestroyed) return
+      throw error
+    }
   }
 
   /** Sets the per-frame input; call it before every {@link renderFrame}. */
@@ -684,7 +882,14 @@ export class GeographicStreamlineVisualiser {
 
     const programs = this.programs.get(this.view.shaderData)
     if (!programs) return
-    if (!this.spawnPyramid?.isReady(this.programs.isMultiGrid)) return
+    if (
+      !this.spawnPyramid?.isReady(
+        this.programs.isMultiGrid,
+        this.programs.isBlended
+      )
+    ) {
+      return
+    }
 
     const cameraMoving = this.isCameraMoving
     this.isCameraMoving = false
@@ -816,9 +1021,8 @@ export class GeographicStreamlineVisualiser {
       count,
       p => {
         setSpawnProjection(p, view.projectionData)
-        bindUsedTexture(p, 'u_velocity_values', 0, velocityTexture)
         bindTexture(p, 'u_spawn_table', 1, spawnTableTexture)
-        fieldMeta.setUniforms(p, 'u_velocity_grid')
+        this.bindVelocity(p, 0)
 
         gl.uniform2i(
           p.getUniformLocation('u_spawn_table_size'),
@@ -835,7 +1039,8 @@ export class GeographicStreamlineVisualiser {
           gl.drawArrays(gl.POINTS, 0, this._numParticles)
         }
       },
-      this.programs.isMultiGrid
+      this.programs.isMultiGrid,
+      this.programs.isBlended
     )
 
     if (
@@ -913,7 +1118,6 @@ export class GeographicStreamlineVisualiser {
     if (firstStep) {
       // Readback may have left a future feedback target bound as ARRAY_BUFFER.
       gl.bindBuffer(gl.ARRAY_BUFFER, null)
-      bindUsedTexture(program, 'u_velocity_values', 0, this.velocityTexture)
       bindTexture(program, 'u_spawn_table', 1, this.spawnTableTexture)
       gl.uniform1i(
         program.getUniformLocation('u_inflow_seeding'),
@@ -934,7 +1138,7 @@ export class GeographicStreamlineVisualiser {
         program,
         this._options.adaptiveDensity ? this.density?.texture : undefined
       )
-      fieldMeta.setUniforms(program, 'u_velocity_grid')
+      this.bindVelocity(program, 0)
       setProjectionUniforms(program, view.projectionData)
 
       gl.uniform2i(
@@ -1063,7 +1267,10 @@ export class GeographicStreamlineVisualiser {
     const view = this.view
     if (!view) return
 
-    if (view.cameraChanged) {
+    const blendChanged = this.blendChangedSinceFrame
+    this.blendChangedSinceFrame = false
+
+    if (view.cameraChanged || blendChanged) {
       this.invalidateMagnitudeCache()
       this.drawCompositeDirect(programs)
       return
@@ -1119,8 +1326,7 @@ export class GeographicStreamlineVisualiser {
     bindTexture(program, 'u_particle_texture', 0, this.trailTexture)
     gl.uniform2f(program.getUniformLocation('u_output_size'), this.width, this.height)
     bindTexture(program, 'u_colormap_texture', 1, this.colormapTexture)
-    bindUsedTexture(program, 'u_velocity_values', 2, this.velocityTexture)
-    this.fieldMeta.setUniforms(program, 'u_velocity_grid')
+    this.bindVelocity(program, 2)
     setProjectionUniforms(program, view.projectionData)
 
     gl.uniform1i(
@@ -1182,8 +1388,7 @@ export class GeographicStreamlineVisualiser {
 
     gl.bindVertexArray(this.meshVertexArray)
     bindTexture(program, 'u_colormap_texture', 0, this.colormapTexture)
-    bindUsedTexture(program, 'u_velocity_values', 1, this.velocityTexture)
-    this.fieldMeta.setUniforms(program, 'u_velocity_grid')
+    this.bindVelocity(program, 1)
     setProjectionUniforms(program, view.projectionData)
 
     gl.uniform1i(
@@ -1322,11 +1527,17 @@ export class GeographicStreamlineVisualiser {
 
   private computeMinimumTimeStep(): number {
     if (!this.fieldMeta || !this.speedCurve) return Infinity
-    const [maxU, maxV] =
-      this.fieldMeta.maxVelocity ??
-      (this.colormap ? [this.colormap.end, 0] : [0, 0])
+    const fallback: [number, number] = this.colormap
+      ? [this.colormap.end, 0]
+      : [0, 0]
+    const [maxUFrom, maxVFrom] = this.fieldMeta.maxVelocity ?? fallback
+    let maxSpeed = Math.hypot(maxUFrom, maxVFrom)
+    if (this.fieldMetaTo) {
+      const [maxUTo, maxVTo] = this.fieldMetaTo.maxVelocity ?? fallback
+      maxSpeed = Math.max(maxSpeed, Math.hypot(maxUTo, maxVTo))
+    }
     return this.speedCurve.minimumTimeStep(
-      Math.hypot(maxU, maxV),
+      maxSpeed,
       this.height,
       maxStepLength(this._options)
     )
@@ -1421,6 +1632,36 @@ export class GeographicStreamlineVisualiser {
     this.spawnTable = table
   }
 
+  private bindVelocity(program: ShaderProgram, regularUnit: number): void {
+    const fieldMeta = this.fieldMeta
+    if (!fieldMeta) return
+    fieldMeta.setUniforms(program, 'u_velocity_grid')
+    // Units 0–5 are reserved for regular fields, spawn/perimeter integer
+    // textures (units 2 and 4), and render passes (including particle texture
+    // on unit 5 across substeps). Secondary/multi-grid textures start at unit
+    // 6 (using at most 8 units: 6–13), well within the WebGL2 16-unit minimum.
+    if (this.programs.isMultiGrid) {
+      this.fieldTextures!.bind(program, 6, this._velocityBlend)
+      return
+    }
+    if (this.velocityTexture) {
+      bindUsedTexture(program, 'u_velocity_values', regularUnit, this.velocityTexture)
+    }
+    if (this.programs.isBlended && this.fieldMetaTo && this.velocityTextureTo) {
+      bindUsedTexture(
+        program,
+        'u_velocity_values_to',
+        6,
+        this.velocityTextureTo
+      )
+      this.fieldMetaTo.setUniforms(program, 'u_velocity_grid_to')
+      const blendLoc = program.findUniformLocation('u_velocity_blend')
+      if (blendLoc) this.gl.uniform1f(blendLoc, this._velocityBlend)
+      const sameLoc = program.findUniformLocation('u_same_velocity_grid')
+      if (sameLoc) this.gl.uniform1i(sameLoc, this.sameRegularGrid ? 1 : 0)
+    }
+  }
+
   private updateSpawnPyramid(): void {
     if (
       !this.spawnPyramid ||
@@ -1433,13 +1674,13 @@ export class GeographicStreamlineVisualiser {
       return
     }
     this.spawnPyramid.update(
-      this.velocityTexture,
-      this.fieldMeta,
+      program => this.bindVelocity(program, 0),
       this.spawnTableTexture,
       this.spawnTable.width,
       this.spawnTable.height,
       this.view.projectionData,
-      this.programs.isMultiGrid
+      this.programs.isMultiGrid,
+      this.programs.isBlended
     )
     this.isSpawnPyramidStale = false
   }
@@ -1481,7 +1722,6 @@ export class GeographicStreamlineVisualiser {
     const drawRow = (mode: 0 | 1) => {
       perimeterTree.updateRow(mode, () => {
         program.use()
-        bindUsedTexture(program, 'u_velocity_values', 0, velocityTexture)
         bindTexture(program, 'u_spawn_table', 1, spawnTableTexture)
         bindDensity(
           program,
@@ -1489,7 +1729,7 @@ export class GeographicStreamlineVisualiser {
             ? this.density?.texture
             : undefined
         )
-        fieldMeta.setUniforms(program, 'u_velocity_grid')
+        this.bindVelocity(program, 0)
         setSpawnProjection(program, view.projectionData)
         setProjectionUniforms(program, view.projectionData)
         gl.uniform2i(
@@ -1534,6 +1774,7 @@ export class GeographicStreamlineVisualiser {
       this.isViewportTreeStale = false
     }
 
+    this.lastPerimeterBlend = this._velocityBlend
     this.perimeterVariant = view.shaderData.variantName
     this.perimeterWorldCopyMin = view.worldCopies[0]
     this.perimeterWorldCopyMax = view.worldCopies[1]
@@ -1575,12 +1816,74 @@ export class GeographicStreamlineVisualiser {
   }
 }
 
+interface VelocityState {
+  multi: boolean
+  blended: boolean
+  bounds: MercatorBounds
+  from: StreamlineVelocityField
+  to: StreamlineVelocityField | null
+  blend: number
+  metaFrom: VelocityFieldMetadata
+  metaTo: VelocityFieldMetadata | null
+  texFrom: WebGLTexture
+  texTo: WebGLTexture | null
+  ownsFrom: boolean
+  ownsTo: boolean
+  doResetParticles: boolean
+}
+
 function hasMagnitudeBackground(style: StreamlineStyle): boolean {
   return (
     style === StreamlineStyle.LightParticlesOnMagnitude ||
     style === StreamlineStyle.DarkParticlesOnMagnitude ||
     style === StreamlineStyle.ColoredParticles
   )
+}
+
+function createEnvelopeMetadata(
+  bounds: MercatorBounds,
+  maxVelocity: [number, number] | null
+): VelocityFieldMetadata {
+  const world = 2 * Math.PI * 6378137
+  const dx = (bounds.east - bounds.west) * world
+  const dy = (bounds.north - bounds.south) * world
+  const grid = {
+    crs: 'EPSG:3857' as const,
+    nx: 1,
+    ny: 1,
+    dx,
+    dy,
+    x0: (bounds.west - 0.5) * world + dx / 2,
+    y0: (0.5 - bounds.north) * world + dy / 2
+  }
+  const wraps = dx >= world * (1 - 1e-6)
+  return {
+    grid,
+    wraps,
+    maxVelocity,
+    setUniforms(program, name) {
+      setVelocityGridUniforms(program, name, grid, wraps, { type: 'float' })
+    }
+  }
+}
+
+function fieldMaxVelocity(
+  field: StreamlineVelocityField
+): [number, number] | null {
+  if ('maxVelocity' in field && typeof field.maxVelocity === 'function') {
+    return field.maxVelocity()
+  }
+  return resolveVelocityFieldMetadata(
+    field as Parameters<typeof resolveVelocityFieldMetadata>[0]
+  ).maxVelocity
+}
+
+function maxVelocityPair(
+  a: [number, number] | null,
+  b: [number, number] | null
+): [number, number] | null {
+  if (!a || !b) return a ?? b
+  return [Math.max(a[0], b[0]), Math.max(a[1], b[1])]
 }
 
 function copyProjectionData(

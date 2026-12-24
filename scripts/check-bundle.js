@@ -9,32 +9,32 @@ const name = '@deltares/webgl-streamline-visualizer'
 // `./maplibre` is used only for types.
 const consumers = [
   {
-    // 17,843 bytes when this budget was last changed.
+    // 19,587 bytes when this budget was last changed.
     label: 'Core, StreamlineVisualiser only',
     contents: `export { StreamlineVisualiser } from '${name}'`,
     imports: [],
-    budget: 19 * 1024
+    budget: 21 * 1024
   },
   {
-    // 55,103 bytes.
+    // 59,396 bytes.
     label: 'Core, everything',
     contents: `export * from '${name}'`,
     imports: [],
-    budget: 58 * 1024
+    budget: 61 * 1024
   },
   {
-    // 47,332 bytes.
+    // 51,273 bytes.
     label: 'MapLibre, everything',
     contents: `export * from '${name}/maplibre'`,
     imports: [],
-    budget: 50 * 1024
+    budget: 53 * 1024
   },
   {
-    // 26,219 bytes (was 24,413 bytes when geotiff was an external peer dependency).
+    // 28,391 bytes.
     label: 'WMS, everything',
     contents: `export * from '${name}/wms'`,
     imports: ['maplibre-gl (import-statement)'],
-    budget: 27 * 1024
+    budget: 29 * 1024
   }
 ]
 

@@ -5,29 +5,54 @@ import type { VelocityImage } from '../utils/velocity-image'
 type Rectangle = [number, number, number, number]
 type ColorMask = [boolean, boolean, boolean, boolean]
 
+interface MaskSlot {
+  raw: WebGLTexture | null
+  texture: WebGLTexture | null
+  framebuffer: WebGLFramebuffer | null
+  width: number
+  height: number
+}
+
+const newSlot = (): MaskSlot => ({
+  raw: null,
+  texture: null,
+  framebuffer: null,
+  width: 0,
+  height: 0
+})
+
 /**
  * Prepares velocity images for hardware-filtered planar sampling on the GPU.
  *
  * The raw bytes are uploaded unchanged. One full-screen pass then writes the
  * same R, G and coverage as `VelocityImage.toPlanarTexture()`, without scanning
  * the pixels on the main thread. Textures are reused for images of equal size.
+ * Supports two independent slots for GPU time interpolation; slot 1 allocates
+ * nothing in single-field mode.
  */
 export class VelocityMask {
-  private raw: WebGLTexture | null = null
-  private texture: WebGLTexture | null = null
-  private framebuffer: WebGLFramebuffer | null = null
-  private width = 0
-  private height = 0
+  private readonly slots: [MaskSlot, MaskSlot] = [newSlot(), newSlot()]
   private readonly vertexArray: WebGLVertexArrayObject
 
   constructor(private readonly program: ShaderProgram) {
     this.vertexArray = program.gl.createVertexArray()
   }
 
-  /** Returns a texture owned by this object, valid until the next call. */
-  update(image: VelocityImage): WebGLTexture {
+  /** Returns the current texture of a slot, or null if none is allocated. */
+  textureOf(slot: 0 | 1): WebGLTexture | null {
+    return this.slots[slot].texture
+  }
+
+  /** Swaps slots 0 and 1 without uploading or copying textures. */
+  swap(): void {
+    ;[this.slots[0], this.slots[1]] = [this.slots[1], this.slots[0]]
+  }
+
+  /** Returns a texture owned by this object, valid until the next call for this slot. */
+  update(image: VelocityImage, slotIndex: 0 | 1 = 0): WebGLTexture {
     const { gl } = this.program
     const { width, height } = image
+    const slot = this.slots[slotIndex]
 
     // This may run outside a MapLibre render callback, so MapLibre does not
     // expect any state to change. Query before uploading, so that a query that
@@ -45,26 +70,26 @@ export class VelocityMask {
       gl.RASTERIZER_DISCARD
     ].filter(capability => gl.isEnabled(capability))
 
-    const raw = image.toTexture(gl, false, this.raw)
-    if (width !== this.width || height !== this.height) {
-      this.release()
-      this.texture = createTexture(gl, gl.LINEAR, null, width, height)
-      this.framebuffer = gl.createFramebuffer()
-      this.width = width
-      this.height = height
-    } else if (raw !== this.raw) {
+    const raw = image.toTexture(gl, false, slot.raw)
+    if (width !== slot.width || height !== slot.height) {
+      this.releaseSlot(slot, raw)
+      slot.texture = createTexture(gl, gl.LINEAR, null, width, height)
+      slot.framebuffer = gl.createFramebuffer()
+      slot.width = width
+      slot.height = height
+    } else if (raw !== slot.raw) {
       // Same size, but RGB instead of RGBA or the other way round.
-      gl.deleteTexture(this.raw)
+      gl.deleteTexture(slot.raw)
     }
-    this.raw = raw
+    slot.raw = raw
 
     // Leave the read framebuffer alone.
-    gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, this.framebuffer)
+    gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, slot.framebuffer)
     gl.framebufferTexture2D(
       gl.DRAW_FRAMEBUFFER,
       gl.COLOR_ATTACHMENT0,
       gl.TEXTURE_2D,
-      this.texture,
+      slot.texture,
       0
     )
     enabled.forEach(capability => gl.disable(capability))
@@ -88,23 +113,31 @@ export class VelocityMask {
     gl.colorMask(...colorMask)
     enabled.forEach(capability => gl.enable(capability))
     gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, framebuffer)
-    return this.texture!
+    return slot.texture!
   }
 
-  /** Frees the textures, e.g. when a caller-owned texture replaces them. */
-  release(): void {
-    const { gl } = this.program
-    // An attached texture keeps its storage as long as the framebuffer exists.
-    gl.deleteFramebuffer(this.framebuffer)
-    gl.deleteTexture(this.texture)
-    gl.deleteTexture(this.raw)
-    this.raw = null
-    this.width = 0
+  /** Frees one slot's textures, or both slots when omitted. */
+  release(slotIndex?: 0 | 1): void {
+    const targets = slotIndex === undefined ? this.slots : [this.slots[slotIndex]]
+    for (const slot of targets) this.releaseSlot(slot)
   }
 
   destruct(): void {
     this.release()
     this.program.gl.deleteVertexArray(this.vertexArray)
     this.program.destruct()
+  }
+
+  private releaseSlot(slot: MaskSlot, keepRaw?: WebGLTexture | null): void {
+    const { gl } = this.program
+    // An attached texture keeps its storage as long as the framebuffer exists.
+    gl.deleteFramebuffer(slot.framebuffer)
+    gl.deleteTexture(slot.texture)
+    if (slot.raw !== keepRaw) gl.deleteTexture(slot.raw)
+    slot.framebuffer = null
+    slot.texture = null
+    slot.raw = null
+    slot.width = 0
+    slot.height = 0
   }
 }
