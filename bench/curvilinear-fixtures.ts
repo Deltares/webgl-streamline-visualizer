@@ -3,6 +3,59 @@ import {
   CurvilinearVelocityField
 } from '@/geographic/curvilinear-velocity-field'
 import { RegularVelocityChunk } from '@/geographic/regular-velocity-chunk'
+import type { GeographicView } from '@/geographic/visualiser'
+import { WIDTH, mercatorShaderData } from './utils'
+
+export type Box = readonly [number, number, number, number]
+
+/** A Mercator view of a box in degrees: `[west, east, south, north]`. */
+export function viewOf([west, east, south, north]: Box): GeographicView {
+  const mercatorY = (lat: number) =>
+    0.5 - Math.log(Math.tan(Math.PI / 4 + (lat * Math.PI) / 360)) / (2 * Math.PI)
+  const x0 = west / 360 + 0.5
+  const x1 = east / 360 + 0.5
+  const y0 = mercatorY(north)
+  const y1 = mercatorY(south)
+  const sx = 2 / (x1 - x0)
+  const sy = -2 / (y1 - y0)
+  const matrix = [
+    sx, 0, 0, 0,
+    0, sy, 0, 0,
+    0, 0, 1, 0,
+    -1 - x0 * sx, 1 - y0 * sy, 0, 1
+  ]
+  const size = 32
+  const data = new Float32Array(4 * size * size)
+  for (let i = 0; i < size * size; i++) {
+    const x = x0 + ((x1 - x0) * ((i % size) + 0.5)) / size
+    const y = y0 + ((y1 - y0) * (Math.floor(i / size) + 0.5)) / size
+    const lon = (x - 0.5) * 2 * Math.PI
+    const lat = Math.atan(Math.sinh(Math.PI * (1 - 2 * y)))
+    data.set(
+      [
+        Math.cos(lat) * Math.cos(lon),
+        Math.cos(lat) * Math.sin(lon),
+        Math.sin(lat),
+        1
+      ],
+      4 * i
+    )
+  }
+  return {
+    shaderData: mercatorShaderData,
+    projectionData: {
+      mainMatrix: matrix,
+      fallbackMatrix: matrix,
+      tileMercatorCoords: [0, 0, 1, 1],
+      clippingPlane: [0, 0, 0, 0],
+      projectionTransition: 0
+    },
+    metresPerPixel: ((x1 - x0) * 40_075_017 * 0.6) / WIDTH,
+    spawnTable: { width: size, height: size, data },
+    worldCopies: [0, 0],
+    cameraChanged: false
+  }
+}
 
 export interface Coordinates {
   nx: number

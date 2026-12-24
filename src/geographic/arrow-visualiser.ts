@@ -685,12 +685,51 @@ export class GeographicArrowVisualiser {
     program.use()
     gl.bindVertexArray(this.quadVertexArray)
 
-    bindTexture(program, 'u_velocity_values', 0, this.velocityTexture)
+    this.bindArrowUniforms(
+      program,
+      view,
+      pixelRatio,
+      { zCont, levelBase, cellSize },
+      globeWeight
+    )
+
+    const gridOriginLoc = program.getUniformLocation('u_grid_origin')
+    const gridColsLoc = program.getUniformLocation('u_grid_cols')
+    const worldOffsetLoc = program.getUniformLocation('u_world_offset')
+
+    for (const pass of passes) {
+      const cols = pass.ixMax - pass.ixMin + 1
+      const rows = pass.iyMax - pass.iyMin + 1
+      const count = cols * rows
+      if (count <= 0) continue
+
+      gl.uniform2i(gridOriginLoc, pass.ixMin, pass.iyMin)
+      gl.uniform1i(gridColsLoc, cols)
+      gl.uniform1f(worldOffsetLoc, pass.worldOffset)
+      gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, count)
+    }
+
+    gl.bindVertexArray(null)
+    gl.disable(gl.BLEND)
+    gl.blendEquation(gl.FUNC_ADD)
+  }
+
+  private bindArrowUniforms(
+    program: ShaderProgram,
+    view: GeographicArrowView,
+    pixelRatio: number,
+    level: { zCont: number; levelBase: number; cellSize: number },
+    globeWeight: number
+  ): void {
+    const gl = this.gl
+    const opts = this._options
+
+    bindTexture(program, 'u_velocity_values', 0, this.velocityTexture!)
     const colormapTex = this.colormapTexture ?? this.fallbackColormapTexture
     if (colormapTex) {
       bindTexture(program, 'u_colormap_texture', 1, colormapTex)
     }
-    this.fieldMeta.setUniforms(program, 'u_velocity_grid')
+    this.fieldMeta!.setUniforms(program, 'u_velocity_grid')
     if (this.programs.isBlended && this.fieldMetaTo && this.velocityTextureTo) {
       bindTexture(program, 'u_velocity_values_to', 2, this.velocityTextureTo)
       this.fieldMetaTo.setUniforms(program, 'u_velocity_grid_to')
@@ -720,9 +759,9 @@ export class GeographicArrowVisualiser {
       this.colormap ? this.colormap.end : 1
     )
 
-    gl.uniform1f(program.getUniformLocation('u_cell_size'), cellSize)
-    gl.uniform1f(program.getUniformLocation('u_z_cont'), zCont)
-    gl.uniform1i(program.getUniformLocation('u_level_base'), levelBase)
+    gl.uniform1f(program.getUniformLocation('u_cell_size'), level.cellSize)
+    gl.uniform1f(program.getUniformLocation('u_z_cont'), level.zCont)
+    gl.uniform1i(program.getUniformLocation('u_level_base'), level.levelBase)
     gl.uniform1f(program.getUniformLocation('u_globe_weight'), globeWeight)
 
     gl.uniform2f(
@@ -762,26 +801,6 @@ export class GeographicArrowVisualiser {
       program.getUniformLocation('u_calm_style'),
       opts.calmStyle === 'dot' ? 1 : 0
     )
-
-    const gridOriginLoc = program.getUniformLocation('u_grid_origin')
-    const gridColsLoc = program.getUniformLocation('u_grid_cols')
-    const worldOffsetLoc = program.getUniformLocation('u_world_offset')
-
-    for (const pass of passes) {
-      const cols = pass.ixMax - pass.ixMin + 1
-      const rows = pass.iyMax - pass.iyMin + 1
-      const count = cols * rows
-      if (count <= 0) continue
-
-      gl.uniform2i(gridOriginLoc, pass.ixMin, pass.iyMin)
-      gl.uniform1i(gridColsLoc, cols)
-      gl.uniform1f(worldOffsetLoc, pass.worldOffset)
-      gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, count)
-    }
-
-    gl.bindVertexArray(null)
-    gl.disable(gl.BLEND)
-    gl.blendEquation(gl.FUNC_ADD)
   }
 
   destruct(): void {

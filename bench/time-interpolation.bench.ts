@@ -2,18 +2,16 @@
 // CPU-blend + upload vs GPU uniform-only time-slider scrubbing.
 // Run with `npm run bench -- --filter time-interpolation`.
 import { test } from 'vite-plus/test'
-import {
-  CurvilinearVelocityField,
-  type CurvilinearGrid
-} from '@/geographic/curvilinear-velocity-field'
+import { CurvilinearVelocityField } from '@/geographic/curvilinear-velocity-field'
 import { RegularVelocityChunk } from '@/geographic/regular-velocity-chunk'
+import type { StreamlineVelocityField } from '@/geographic/velocity-field'
 import {
   GeographicStreamlineVisualiser,
   type GeographicView
 } from '@/geographic/visualiser'
 import { VelocityImage } from '@/utils/velocity-image'
 import { StreamlineVisualiser } from '@/visualiser'
-import { coastalCoordinates, curvilinearField } from './curvilinear-fixtures'
+import { coastalCoordinates, curvilinearField, viewOf } from './curvilinear-fixtures'
 import {
   DT,
   HEIGHT,
@@ -34,11 +32,16 @@ const hasPlanarBlend = 'setVelocityImages' in StreamlineVisualiser.prototype
 const hasGeoBlend =
   'setVelocityFields' in GeographicStreamlineVisualiser.prototype
 
+interface ComponentPair {
+  u: Float32Array
+  v: Float32Array
+}
+
 function vortexComponents(
   width: number,
   height: number,
   phase: number
-): { u: Float32Array; v: Float32Array } {
+): ComponentPair {
   const u = new Float32Array(width * height)
   const v = new Float32Array(width * height)
   for (let y = 0; y < height; y++) {
@@ -55,29 +58,22 @@ function vortexComponents(
 }
 
 /** CPU-side linear blend matching what callers previously had to do per slider tick. */
-function blendPlanarOnCpu(
-  uA: Float32Array,
-  vA: Float32Array,
-  uB: Float32Array,
-  vB: Float32Array,
-  uOut: Float32Array,
-  vOut: Float32Array,
-  width: number,
-  height: number,
+function blendComponents(
+  from: ComponentPair,
+  to: ComponentPair,
+  out: ComponentPair,
   t: number
-): VelocityImage {
+): void {
   const s = 1 - t
-  for (let i = 0; i < uOut.length; i++) {
-    uOut[i] = s * uA[i]! + t * uB[i]!
-    vOut[i] = s * vA[i]! + t * vB[i]!
+  for (let i = 0; i < out.u.length; i++) {
+    out.u[i] = s * from.u[i]! + t * to.u[i]!
+    out.v[i] = s * from.v[i]! + t * to.v[i]!
   }
-  return VelocityImage.fromComponents(uOut, vOut, width, height)
 }
 
 function landComponents(spacing: number, phase: number): {
   grid: RegularVelocityChunk['grid']
-  u: Float32Array
-  v: Float32Array
+  pair: ComponentPair
 } {
   const base = globalLandField(spacing)
   const { nx, ny, x0, y0, dx, dy } = base.grid
@@ -98,55 +94,53 @@ function landComponents(spacing: number, phase: number): {
       }
     }
   }
-  return { grid: base.grid, u, v }
+  return { grid: base.grid, pair: { u, v } }
 }
 
-function coastViewOf(grid: CurvilinearGrid): GeographicView {
-  const mercatorY = (lat: number) =>
-    0.5 - Math.log(Math.tan(Math.PI / 4 + (lat * Math.PI) / 360)) / (2 * Math.PI)
-  const x0 = grid.west / 360 + 0.5
-  const x1 = grid.east / 360 + 0.5
-  const y0 = mercatorY(grid.north)
-  const y1 = mercatorY(grid.south)
-  const sx = 2 / (x1 - x0)
-  const sy = -2 / (y1 - y0)
-  const matrix = [
-    sx, 0, 0, 0,
-    0, sy, 0, 0,
-    0, 0, 1, 0,
-    -1 - x0 * sx, 1 - y0 * sy, 0, 1
-  ]
-  const size = 32
-  const data = new Float32Array(4 * size * size)
-  for (let i = 0; i < size * size; i++) {
-    const x = x0 + ((x1 - x0) * ((i % size) + 0.5)) / size
-    const y = y0 + ((y1 - y0) * (Math.floor(i / size) + 0.5)) / size
-    const lon = (x - 0.5) * 2 * Math.PI
-    const lat = Math.atan(Math.sinh(Math.PI * (1 - 2 * y)))
-    data.set(
-      [
-        Math.cos(lat) * Math.cos(lon),
-        Math.cos(lat) * Math.sin(lon),
-        Math.sin(lat),
-        1
-      ],
-      4 * i
-    )
-  }
-  return {
-    shaderData: mercatorShaderData,
-    projectionData: {
-      mainMatrix: matrix,
-      fallbackMatrix: matrix,
-      tileMercatorCoords: [0, 0, 1, 1],
-      clippingPlane: [0, 0, 0, 0],
-      projectionTransition: 0
-    },
-    metresPerPixel: ((x1 - x0) * 40_075_017 * 0.6) / WIDTH,
-    spawnTable: { width: size, height: size, data },
-    worldCopies: [0, 0],
-    cameraChanged: false
-  }
+function scrubFactor(step: number): number {
+  return ((step % 20) + 1) / 21
+}
+
+interface GeoCpuScrubConfig {
+  gl: WebGL2RenderingContext
+  visualiser: GeographicStreamlineVisualiser
+  name: string
+  from: ComponentPair
+  to: ComponentPair
+  out: ComponentPair
+  buildField: (u: Float32Array, v: Float32Array) => StreamlineVelocityField
+  viewAt: (step: number) => GeographicView
+}
+
+function measureGeoCpuScrub(config: GeoCpuScrubConfig): void {
+  report(
+    config.name,
+    measure(config.gl, i => {
+      blendComponents(config.from, config.to, config.out, scrubFactor(i))
+      config.visualiser.setVelocityField(
+        config.buildField(config.out.u, config.out.v),
+        false
+      )
+      config.visualiser.setView(config.viewAt(i))
+      config.visualiser.renderFrame(DT)
+    })
+  )
+}
+
+function measureGeoGpuScrub(
+  gl: WebGL2RenderingContext,
+  visualiser: GeographicStreamlineVisualiser,
+  name: string,
+  viewAt: (step: number) => GeographicView
+): void {
+  report(
+    name,
+    measure(gl, i => {
+      visualiser.setVelocityBlend(scrubFactor(i))
+      visualiser.setView(viewAt(i))
+      visualiser.renderFrame(DT)
+    })
+  )
 }
 
 // =============================================================================
@@ -210,8 +204,10 @@ for (const [w, h] of [
       await visualiser.initialise(createColormap())
       const compA = vortexComponents(w, h, 0)
       const compB = vortexComponents(w, h, 1.5)
-      const uOut = new Float32Array(w * h)
-      const vOut = new Float32Array(w * h)
+      const out: ComponentPair = {
+        u: new Float32Array(w * h),
+        v: new Float32Array(w * h)
+      }
       const imgA = VelocityImage.fromComponents(compA.u, compA.v, w, h)
       const imgB = VelocityImage.fromComponents(compB.u, compB.v, w, h)
       visualiser.setVelocityImage(imgA, true)
@@ -220,19 +216,11 @@ for (const [w, h] of [
       report(
         `time-interp planar scrub ${w}x${h} CPU blend+upload + renderFrame`,
         measure(gl, i => {
-          const t = ((i % 20) + 1) / 21
-          const blended = blendPlanarOnCpu(
-            compA.u,
-            compA.v,
-            compB.u,
-            compB.v,
-            uOut,
-            vOut,
-            w,
-            h,
-            t
+          blendComponents(compA, compB, out, scrubFactor(i))
+          visualiser.setVelocityImage(
+            VelocityImage.fromComponents(out.u, out.v, w, h),
+            false
           )
-          visualiser.setVelocityImage(blended, false)
           visualiser.renderFrame(DT)
         })
       )
@@ -241,8 +229,7 @@ for (const [w, h] of [
       report(
         `time-interp planar scrub ${w}x${h} GPU setVelocityBlend + renderFrame`,
         measure(gl, i => {
-          const t = ((i % 20) + 1) / 21
-          visualiser.setVelocityBlend(t)
+          visualiser.setVelocityBlend(scrubFactor(i))
           visualiser.renderFrame(DT)
         })
       )
@@ -272,16 +259,18 @@ test.skipIf(!hasGeoBlend)(
     const compB = landComponents(0.5, 1)
     const fieldA = RegularVelocityChunk.fromComponents(
       compA.grid,
-      compA.u,
-      compA.v
+      compA.pair.u,
+      compA.pair.v
     )
     const fieldB = RegularVelocityChunk.fromComponents(
       compB.grid,
-      compB.u,
-      compB.v
+      compB.pair.u,
+      compB.pair.v
     )
-    const uOut = new Float32Array(compA.u.length)
-    const vOut = new Float32Array(compA.v.length)
+    const out: ComponentPair = {
+      u: new Float32Array(compA.pair.u.length),
+      v: new Float32Array(compA.pair.v.length)
+    }
 
     visualiser.setVelocityField(fieldA, true)
     await visualiser.prepare(mercatorShaderData)
@@ -296,96 +285,76 @@ test.skipIf(!hasGeoBlend)(
       worldCopies: [0, 0],
       cameraChanged
     })
-    const still = view(false)
+    const still = () => view(false)
+    const moving = (i: number) => view(true, (i % 50) * 0.001)
+    const buildRegular = (u: Float32Array, v: Float32Array) =>
+      RegularVelocityChunk.fromComponents(compA.grid, u, v)
 
     report(
       'time-interp geo regular 100k single | static camera',
       measure(gl, () => {
-        visualiser.setView(still)
+        visualiser.setView(still())
         visualiser.renderFrame(DT)
       })
     )
     report(
       'time-interp geo regular 100k single | moving camera',
       measure(gl, i => {
-        visualiser.setView(view(true, (i % 50) * 0.001))
+        visualiser.setView(moving(i))
         visualiser.renderFrame(DT)
       })
     )
 
-    // CPU blend + upload scrubbing (static & moving camera)
-    report(
-      'time-interp geo regular 100k scrub CPU blend+upload | static camera',
-      measure(gl, i => {
-        const t = ((i % 20) + 1) / 21
-        const s = 1 - t
-        for (let k = 0; k < uOut.length; k++) {
-          uOut[k] = s * compA.u[k]! + t * compB.u[k]!
-          vOut[k] = s * compA.v[k]! + t * compB.v[k]!
-        }
-        visualiser.setVelocityField(
-          RegularVelocityChunk.fromComponents(compA.grid, uOut, vOut),
-          false
-        )
-        visualiser.setView(still)
-        visualiser.renderFrame(DT)
-      })
-    )
-    report(
-      'time-interp geo regular 100k scrub CPU blend+upload | moving camera',
-      measure(gl, i => {
-        const t = ((i % 20) + 1) / 21
-        const s = 1 - t
-        for (let k = 0; k < uOut.length; k++) {
-          uOut[k] = s * compA.u[k]! + t * compB.u[k]!
-          vOut[k] = s * compA.v[k]! + t * compB.v[k]!
-        }
-        visualiser.setVelocityField(
-          RegularVelocityChunk.fromComponents(compA.grid, uOut, vOut),
-          false
-        )
-        visualiser.setView(view(true, (i % 50) * 0.001))
-        visualiser.renderFrame(DT)
-      })
-    )
+    measureGeoCpuScrub({
+      gl,
+      visualiser,
+      name: 'time-interp geo regular 100k scrub CPU blend+upload | static camera',
+      from: compA.pair,
+      to: compB.pair,
+      out,
+      buildField: buildRegular,
+      viewAt: still
+    })
+    measureGeoCpuScrub({
+      gl,
+      visualiser,
+      name: 'time-interp geo regular 100k scrub CPU blend+upload | moving camera',
+      from: compA.pair,
+      to: compB.pair,
+      out,
+      buildField: buildRegular,
+      viewAt: moving
+    })
 
-    // GPU blended steady t=0.5 (static & moving camera)
     visualiser.setVelocityFields(fieldA, fieldB, 0.5, false)
     await visualiser.prepare(mercatorShaderData)
 
     report(
       'time-interp geo regular 100k blended t=0.5 | static camera',
       measure(gl, () => {
-        visualiser.setView(still)
+        visualiser.setView(still())
         visualiser.renderFrame(DT)
       })
     )
     report(
       'time-interp geo regular 100k blended t=0.5 | moving camera',
       measure(gl, i => {
-        visualiser.setView(view(true, (i % 50) * 0.001))
+        visualiser.setView(moving(i))
         visualiser.renderFrame(DT)
       })
     )
 
-    // GPU uniform-only scrubbing (draws directly while blend changes, then caches once steady)
-    report(
+    measureGeoGpuScrub(
+      gl,
+      visualiser,
       'time-interp geo regular 100k scrub GPU setVelocityBlend | static camera',
-      measure(gl, i => {
-        const t = ((i % 20) + 1) / 21
-        visualiser.setVelocityBlend(t)
-        visualiser.setView(still)
-        visualiser.renderFrame(DT)
-      })
+      still
     )
-    report(
+    measureGeoGpuScrub(
+      gl,
+      visualiser,
       'time-interp geo regular 100k scrub GPU setVelocityBlend | moving camera',
-      measure(gl, i => {
-        const t = ((i % 20) + 1) / 21
-        visualiser.setVelocityBlend(t)
-        visualiser.setView(view(true, (i % 50) * 0.001))
-        visualiser.renderFrame(DT)
-      })
+      moving
     )
 
     visualiser.destruct()
@@ -412,22 +381,24 @@ test.skipIf(!hasGeoBlend)(
     const compB = landComponents(0.25, 1)
     const fieldA = RegularVelocityChunk.fromComponents(
       compA.grid,
-      compA.u,
-      compA.v
+      compA.pair.u,
+      compA.pair.v
     )
     const fieldB = RegularVelocityChunk.fromComponents(
       compB.grid,
-      compB.u,
-      compB.v
+      compB.pair.u,
+      compB.pair.v
     )
-    const uOut = new Float32Array(compA.u.length)
-    const vOut = new Float32Array(compA.v.length)
+    const out: ComponentPair = {
+      u: new Float32Array(compA.pair.u.length),
+      v: new Float32Array(compA.pair.v.length)
+    }
 
     visualiser.setVelocityField(fieldA, true)
     await visualiser.prepare(mercatorShaderData)
     visualiser.start()
 
-    const still: GeographicView = {
+    const stillView: GeographicView = {
       shaderData: mercatorShaderData,
       projectionData: worldProjection(0),
       metresPerPixel: 20_000,
@@ -435,36 +406,27 @@ test.skipIf(!hasGeoBlend)(
       worldCopies: [0, 0],
       cameraChanged: false
     }
+    const still = () => stillView
 
-    report(
-      'time-interp geo regular 0.25deg 100k scrub CPU blend+upload | static camera',
-      measure(gl, i => {
-        const t = ((i % 20) + 1) / 21
-        const s = 1 - t
-        for (let k = 0; k < uOut.length; k++) {
-          uOut[k] = s * compA.u[k]! + t * compB.u[k]!
-          vOut[k] = s * compA.v[k]! + t * compB.v[k]!
-        }
-        visualiser.setVelocityField(
-          RegularVelocityChunk.fromComponents(compA.grid, uOut, vOut),
-          false
-        )
-        visualiser.setView(still)
-        visualiser.renderFrame(DT)
-      })
-    )
+    measureGeoCpuScrub({
+      gl,
+      visualiser,
+      name: 'time-interp geo regular 0.25deg 100k scrub CPU blend+upload | static camera',
+      from: compA.pair,
+      to: compB.pair,
+      out,
+      buildField: (u, v) => RegularVelocityChunk.fromComponents(compA.grid, u, v),
+      viewAt: still
+    })
 
     visualiser.setVelocityFields(fieldA, fieldB, 0.5, false)
     await visualiser.prepare(mercatorShaderData)
 
-    report(
+    measureGeoGpuScrub(
+      gl,
+      visualiser,
       'time-interp geo regular 0.25deg 100k scrub GPU setVelocityBlend | static camera',
-      measure(gl, i => {
-        const t = ((i % 20) + 1) / 21
-        visualiser.setVelocityBlend(t)
-        visualiser.setView(still)
-        visualiser.renderFrame(DT)
-      })
+      still
     )
 
     visualiser.destruct()
@@ -492,86 +454,80 @@ test.skipIf(!hasGeoBlend)(
     const fieldA = curvilinearField(coords)
     const grid = fieldA.grid
     const n = grid.nx * grid.ny
-    const uA = new Float32Array(n)
-    const vA = new Float32Array(n)
-    const uB = new Float32Array(n)
-    const vB = new Float32Array(n)
+    const compA: ComponentPair = {
+      u: new Float32Array(n),
+      v: new Float32Array(n)
+    }
+    const compB: ComponentPair = {
+      u: new Float32Array(n),
+      v: new Float32Array(n)
+    }
     for (let i = 0; i < n; i++) {
-      const col = i % grid.nx
-      const row = Math.floor(i / grid.nx)
-      const val = fieldA.cellVelocity(col, row)
+      const val = fieldA.cellVelocity(i % grid.nx, Math.floor(i / grid.nx))
       if (val) {
-        uA[i] = val[0]
-        vA[i] = val[1]
-        uB[i] = val[0] * 0.6 - val[1] * 0.5
-        vB[i] = val[1] * 0.6 + val[0] * 0.5
+        compA.u[i] = val[0]
+        compA.v[i] = val[1]
+        compB.u[i] = val[0] * 0.6 - val[1] * 0.5
+        compB.v[i] = val[1] * 0.6 + val[0] * 0.5
       } else {
-        uA[i] = Number.NaN
-        vA[i] = Number.NaN
-        uB[i] = Number.NaN
-        vB[i] = Number.NaN
+        compA.u[i] = Number.NaN
+        compA.v[i] = Number.NaN
+        compB.u[i] = Number.NaN
+        compB.v[i] = Number.NaN
       }
     }
-    const fieldB = new CurvilinearVelocityField(grid, uB, vB)
-    const uOut = new Float32Array(n)
-    const vOut = new Float32Array(n)
+    const fieldB = new CurvilinearVelocityField(grid, compB.u, compB.v)
+    const out: ComponentPair = {
+      u: new Float32Array(n),
+      v: new Float32Array(n)
+    }
 
     visualiser.setVelocityField(fieldA, true)
     await visualiser.prepare(mercatorShaderData)
     visualiser.start()
 
-    const still = coastViewOf(grid)
-    const moving = { ...still, cameraChanged: true }
+    const stillView = viewOf([grid.west, grid.east, grid.south, grid.north])
+    const movingView = { ...stillView, cameraChanged: true }
+    const still = () => stillView
+    const moving = () => movingView
+    const buildCurv = (u: Float32Array, v: Float32Array) =>
+      new CurvilinearVelocityField(grid, u, v)
 
     report(
       'time-interp geo curvilinear 100k single | static camera',
       measure(gl, () => {
-        visualiser.setView(still)
+        visualiser.setView(still())
         visualiser.renderFrame(DT)
       })
     )
     report(
       'time-interp geo curvilinear 100k single | moving camera',
       measure(gl, () => {
-        visualiser.setView(moving)
+        visualiser.setView(moving())
         visualiser.renderFrame(DT)
       })
     )
 
-    report(
-      'time-interp geo curvilinear 100k scrub CPU blend+upload | static camera',
-      measure(gl, i => {
-        const t = ((i % 20) + 1) / 21
-        const s = 1 - t
-        for (let k = 0; k < n; k++) {
-          uOut[k] = s * uA[k]! + t * uB[k]!
-          vOut[k] = s * vA[k]! + t * vB[k]!
-        }
-        visualiser.setVelocityField(
-          new CurvilinearVelocityField(grid, uOut, vOut),
-          false
-        )
-        visualiser.setView(still)
-        visualiser.renderFrame(DT)
-      })
-    )
-    report(
-      'time-interp geo curvilinear 100k scrub CPU blend+upload | moving camera',
-      measure(gl, i => {
-        const t = ((i % 20) + 1) / 21
-        const s = 1 - t
-        for (let k = 0; k < n; k++) {
-          uOut[k] = s * uA[k]! + t * uB[k]!
-          vOut[k] = s * vA[k]! + t * vB[k]!
-        }
-        visualiser.setVelocityField(
-          new CurvilinearVelocityField(grid, uOut, vOut),
-          false
-        )
-        visualiser.setView(moving)
-        visualiser.renderFrame(DT)
-      })
-    )
+    measureGeoCpuScrub({
+      gl,
+      visualiser,
+      name: 'time-interp geo curvilinear 100k scrub CPU blend+upload | static camera',
+      from: compA,
+      to: compB,
+      out,
+      buildField: buildCurv,
+      viewAt: still
+    })
+    measureGeoCpuScrub({
+      gl,
+      visualiser,
+      name: 'time-interp geo curvilinear 100k scrub CPU blend+upload | moving camera',
+      from: compA,
+      to: compB,
+      out,
+      buildField: buildCurv,
+      viewAt: moving
+    })
 
     visualiser.setVelocityFields(fieldA, fieldB, 0.5, false)
     await visualiser.prepare(mercatorShaderData)
@@ -579,35 +535,29 @@ test.skipIf(!hasGeoBlend)(
     report(
       'time-interp geo curvilinear 100k blended t=0.5 | static camera',
       measure(gl, () => {
-        visualiser.setView(still)
+        visualiser.setView(still())
         visualiser.renderFrame(DT)
       })
     )
     report(
       'time-interp geo curvilinear 100k blended t=0.5 | moving camera',
       measure(gl, () => {
-        visualiser.setView(moving)
+        visualiser.setView(moving())
         visualiser.renderFrame(DT)
       })
     )
 
-    report(
+    measureGeoGpuScrub(
+      gl,
+      visualiser,
       'time-interp geo curvilinear 100k scrub GPU setVelocityBlend | static camera',
-      measure(gl, i => {
-        const t = ((i % 20) + 1) / 21
-        visualiser.setVelocityBlend(t)
-        visualiser.setView(still)
-        visualiser.renderFrame(DT)
-      })
+      still
     )
-    report(
+    measureGeoGpuScrub(
+      gl,
+      visualiser,
       'time-interp geo curvilinear 100k scrub GPU setVelocityBlend | moving camera',
-      measure(gl, i => {
-        const t = ((i % 20) + 1) / 21
-        visualiser.setVelocityBlend(t)
-        visualiser.setView(moving)
-        visualiser.renderFrame(DT)
-      })
+      moving
     )
 
     visualiser.destruct()

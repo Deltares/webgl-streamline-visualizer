@@ -68,3 +68,77 @@ export function bindPlanarBlendUniforms(
   gl.uniform2f(program.getUniformLocation('u_offset_to'), encoding.uOffset, encoding.vOffset)
   gl.uniform1f(program.getUniformLocation('u_velocity_blend'), blend)
 }
+
+/** Shared single/blended planar velocity state and lazy blended program cache. */
+export class PlanarVelocityBinding {
+  image: PlanarVelocityEncoding | null = null
+  texture: WebGLTexture | null = null
+  private imageTo: PlanarVelocityEncoding | null = null
+  private textureTo: WebGLTexture | null = null
+  private blend = 0
+  private blendedProgram: ShaderProgram | null = null
+  private readonly createBlendedProgram?: () => ShaderProgram
+
+  constructor(createBlendedProgram?: () => ShaderProgram) {
+    this.createBlendedProgram = createBlendedProgram
+  }
+
+  get isBlended(): boolean {
+    return this.textureTo !== null
+  }
+
+  activeProgram(single: ShaderProgram): ShaderProgram {
+    return this.textureTo ? this.blendedProgram! : single
+  }
+
+  prepareBlended(): void {
+    this.blendedProgram = linkBlendedSync(
+      this.blendedProgram,
+      this.createBlendedProgram!
+    )
+  }
+
+  setSingle(image: PlanarVelocityEncoding, texture: WebGLTexture): void {
+    this.image = image
+    this.texture = texture
+    this.imageTo = null
+    this.textureTo = null
+    this.blend = 0
+  }
+
+  setPair(
+    fromImage: PlanarVelocityEncoding,
+    fromTexture: WebGLTexture,
+    toImage: PlanarVelocityEncoding,
+    toTexture: WebGLTexture,
+    blend: number
+  ): void {
+    this.prepareBlended()
+    this.image = fromImage
+    this.texture = fromTexture
+    this.imageTo = toImage
+    this.textureTo = toTexture
+    this.blend = blend
+  }
+
+  setBlend(blend: number): void {
+    this.blend = blend
+  }
+
+  bindSecondary(program: ShaderProgram, unit: number): void {
+    if (this.imageTo && this.textureTo) {
+      bindPlanarBlendUniforms(
+        program,
+        unit,
+        this.textureTo,
+        this.imageTo,
+        this.blend
+      )
+    }
+  }
+
+  destruct(): void {
+    this.blendedProgram?.destruct()
+    this.blendedProgram = null
+  }
+}

@@ -1,5 +1,5 @@
 import { bindDensity } from './density'
-import { bindPlanarBlendUniforms, linkBlendedSync } from './planar-blend'
+import { PlanarVelocityBinding } from './planar-blend'
 import { SpeedCurve } from '../utils/speedcurve'
 import {
   ShaderProgram,
@@ -101,8 +101,7 @@ export class ParticleBuffers {
 
 export class ParticlePropagator {
   private readonly program: ShaderProgram
-  private readonly createBlendedProgram?: () => ShaderProgram
-  private blendedProgram: ShaderProgram | null = null
+  private readonly velocity: PlanarVelocityBinding
   private width: number
   private height: number
   private numParticles: number
@@ -111,11 +110,6 @@ export class ParticlePropagator {
   private inputBuffers: ParticleBuffers | null
   private outputBuffers: ParticleBuffers | null
   private transformFeedback: WebGLTransformFeedback | null
-  private velocityImage: PlanarVelocityEncoding | null
-  private velocityTexture: WebGLTexture | null
-  private velocityImageTo: PlanarVelocityEncoding | null = null
-  private velocityTextureTo: WebGLTexture | null = null
-  private velocityBlend = 0
 
   constructor(
     program: ShaderProgram,
@@ -127,15 +121,13 @@ export class ParticlePropagator {
     createBlendedProgram?: () => ShaderProgram
   ) {
     this.program = program
-    this.createBlendedProgram = createBlendedProgram
+    this.velocity = new PlanarVelocityBinding(createBlendedProgram)
     this.width = width
     this.height = height
 
     this.numParticles = numParticles
     this.maxAge = maxAge
 
-    this.velocityImage = null
-    this.velocityTexture = null
     this.speedCurve = speedCurve
 
     this.inputBuffers = null
@@ -165,8 +157,7 @@ export class ParticlePropagator {
     if (this.outputBuffers) this.outputBuffers.destroy()
 
     gl.deleteTransformFeedback(this.transformFeedback)
-    this.blendedProgram?.destruct()
-    this.blendedProgram = null
+    this.velocity.destruct()
     this.program.destruct()
   }
 
@@ -183,19 +174,12 @@ export class ParticlePropagator {
     velocityImage: PlanarVelocityEncoding,
     velocityTexture: WebGLTexture
   ): void {
-    this.velocityImage = velocityImage
-    this.velocityTexture = velocityTexture
-    this.velocityImageTo = null
-    this.velocityTextureTo = null
-    this.velocityBlend = 0
+    this.velocity.setSingle(velocityImage, velocityTexture)
   }
 
   /** Compiles and links the blended propagation shader if not already ready. */
   prepareBlended(): void {
-    this.blendedProgram = linkBlendedSync(
-      this.blendedProgram,
-      this.createBlendedProgram!
-    )
+    this.velocity.prepareBlended()
   }
 
   /**
@@ -209,16 +193,11 @@ export class ParticlePropagator {
     toTexture: WebGLTexture,
     blend: number
   ): void {
-    this.prepareBlended()
-    this.velocityImage = fromImage
-    this.velocityTexture = fromTexture
-    this.velocityImageTo = toImage
-    this.velocityTextureTo = toTexture
-    this.velocityBlend = blend
+    this.velocity.setPair(fromImage, fromTexture, toImage, toTexture, blend)
   }
 
   setVelocityBlend(blend: number): void {
-    this.velocityBlend = blend
+    this.velocity.setBlend(blend)
   }
 
   setNumParticles(numParticles: number): void {
@@ -272,8 +251,7 @@ export class ParticlePropagator {
     perimeterTreeTexture?: WebGLTexture | null,
     firstStep = true
   ): void {
-    const isBlended = this.velocityTextureTo !== null
-    const program = isBlended ? this.blendedProgram! : this.program
+    const program = this.velocity.activeProgram(this.program)
     const gl = program.gl
     program.use()
 
@@ -282,7 +260,7 @@ export class ParticlePropagator {
         'Input buffer and/or output buffer is not defined, particle renderer was not initialised?'
       )
     }
-    if (!this.velocityTexture) {
+    if (!this.velocity.texture) {
       throw new Error(
         'Velocity texture is not defined, no velocity image was set?'
       )
@@ -297,7 +275,7 @@ export class ParticlePropagator {
     if (firstStep) {
       // Readback may have left a future feedback target bound as ARRAY_BUFFER.
       gl.bindBuffer(gl.ARRAY_BUFFER, null)
-      bindTexture(program, 'u_velocity_texture', 0, this.velocityTexture)
+      bindTexture(program, 'u_velocity_texture', 0, this.velocity.texture)
       if (perimeterTreeTexture) {
         bindTexture(program, 'u_perimeter_tree', 1, perimeterTreeTexture)
       } else {
@@ -305,15 +283,7 @@ export class ParticlePropagator {
         gl.bindTexture(gl.TEXTURE_2D, null)
         gl.uniform1i(program.getUniformLocation('u_perimeter_tree'), 1)
       }
-      if (isBlended && this.velocityImageTo && this.velocityTextureTo) {
-        bindPlanarBlendUniforms(
-          program,
-          2,
-          this.velocityTextureTo,
-          this.velocityImageTo,
-          this.velocityBlend
-        )
-      }
+      this.velocity.bindSecondary(program, 2)
       gl.uniform1i(
         program.getUniformLocation('u_inflow_seeding'),
         inflowSeeding ? 1 : 0
@@ -347,7 +317,8 @@ export class ParticlePropagator {
   }
 
   private bindUniforms(program: ShaderProgram, dt: number): void {
-    if (!this.velocityImage) {
+    const velocityImage = this.velocity.image
+    if (!velocityImage) {
       throw new Error(
         'Velocity image is not defined, no velocity image was set?'
       )
@@ -365,13 +336,13 @@ export class ParticlePropagator {
     )
     gl.uniform2f(
       program.getUniformLocation('u_scale_in'),
-      this.velocityImage.uScale,
-      this.velocityImage.vScale
+      velocityImage.uScale,
+      velocityImage.vScale
     )
     gl.uniform2f(
       program.getUniformLocation('u_offset_in'),
-      this.velocityImage.uOffset,
-      this.velocityImage.vOffset
+      velocityImage.uOffset,
+      velocityImage.vOffset
     )
     gl.uniform1f(
       program.getUniformLocation('u_speed_factor'),
