@@ -166,6 +166,10 @@ export class ParticlePropagator {
     this.height = height
   }
 
+  get velocityTexture(): WebGLTexture | null {
+    return this.velocity.texture
+  }
+
   /**
    * Sets the velocity image and its texture; the texture is owned by the
    * caller, which is responsible for deleting it.
