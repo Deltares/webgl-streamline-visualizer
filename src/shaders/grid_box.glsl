@@ -1,3 +1,14 @@
+// Active box grid for dataset bounds, inflow seeding, and boundary overlay.
+// Matches nearest-in-time validity when blending two distinct regular grids.
+VelocityGrid active_box_grid() {
+#if !defined(MULTI_GRID_FIELD) && defined(BLENDED_FIELD)
+    if (u_velocity_blend < 0.5) return u_velocity_grid;
+    return u_velocity_grid_to;
+#else
+    return u_velocity_grid;
+#endif
+}
+
 // Convert between the grid's native coordinates and lon/lat radians.
 vec2 box_lonlat(VelocityGrid grid, vec2 uv) {
     if (grid.spacing.y < 0.0) uv.y = 1.0-uv.y;
@@ -24,7 +35,10 @@ vec2 box_uv(VelocityGrid grid, vec2 p) {
 }
 
 // Returns the velocity at a point on the edge of the box, or zero if missing.
-vec2 box_velocity(highp sampler2D values, VelocityGrid grid, vec2 uv) {
+#ifdef BLENDED_FIELD
+#define _BLENDED_GEO_BOX_
+#else
+vec2 box_velocity(VelocityGrid grid, vec2 uv) {
 #ifdef MULTI_GRID_FIELD
     vec2 velocity;
     if (!sample_streamline_on_edge(box_lonlat(grid, uv), velocity)) return vec2(0.0);
@@ -33,7 +47,8 @@ vec2 box_velocity(highp sampler2D values, VelocityGrid grid, vec2 uv) {
     if (grid.spacing.y < 0.0) uv.y = 1.0-uv.y;
     ivec2 cell = clamp(ivec2(uv*vec2(grid.size)),ivec2(0),grid.size-1);
     vec2 v;
-    if (!fetch_velocity(values,grid,cell,v)) return vec2(0.0);
+    if (!fetch_velocity(u_velocity_values,grid,cell,v)) return vec2(0.0);
     return v;
 #endif
 }
+#endif

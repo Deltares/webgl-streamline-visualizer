@@ -16,6 +16,9 @@ in vec2 a_corner;
 
 uniform highp sampler2D u_velocity_values;
 uniform VelocityGrid u_velocity_grid;
+#ifdef BLENDED_FIELD
+#define _BLENDED_ARROW_
+#endif
 
 uniform sampler2D u_colormap_texture;
 uniform float u_colormap_start;
@@ -129,7 +132,11 @@ void main() {
     }
 
     vec2 velocity;
+#ifdef BLENDED_FIELD
+    if (!sample_streamline(lonlat, velocity)) {
+#else
     if (!sample_velocity(u_velocity_values, u_velocity_grid, lonlat, velocity)) {
+#endif
         emit_degenerate();
         return;
     }

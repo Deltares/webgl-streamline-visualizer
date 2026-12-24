@@ -18,9 +18,12 @@ out uvec4 out_weight;
 
 vec2 get_clip_space_velocity(vec2 pos) {
     vec2 pos_texture = vec2(0.5 + 0.5 * pos.x, 0.5 - 0.5 * pos.y);
-    vec4 velocity_raw = planar_velocity(u_velocity_texture, pos_texture);
-    if (velocity_raw.a == 0.0) return vec2(0.0);
-    vec2 velocity = velocity_raw.rg * u_scale_in + u_offset_in;
+    vec2 velocity;
+    if (!sample_planar_velocity(
+        u_velocity_texture, pos_texture, u_scale_in, u_offset_in, velocity
+    )) {
+        return vec2(0.0);
+    }
     float speed = length(velocity);
     if (speed == 0.0) return vec2(0.0);
     vec2 direction = velocity / speed;

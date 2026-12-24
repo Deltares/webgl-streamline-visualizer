@@ -10,11 +10,12 @@ vec2 geographic_position() {
 
 bool geographic_boundary(vec2 lonlat, out vec4 overlay) {
     if (!u_boundary_overlay) return false;
-    vec2 uv = box_uv(u_velocity_grid, lonlat);
-    int side = boundary_side(uv, u_velocity_grid.wraps);
+    VelocityGrid grid = active_box_grid();
+    vec2 uv = box_uv(grid, lonlat);
+    int side = boundary_side(uv, grid.wraps);
     if (side < 0) return false;
     vec2 edge = edge_point(side, side < 2 ? uv.y : uv.x);
-    if (abs(box_lonlat(u_velocity_grid, edge).y) > VELOCITY_MERCATOR_MAX_LATITUDE) return false;
-    overlay = boundary_color(side, box_velocity(u_velocity_values, u_velocity_grid, edge));
+    if (abs(box_lonlat(grid, edge).y) > VELOCITY_MERCATOR_MAX_LATITUDE) return false;
+    overlay = boundary_color(side, box_velocity(grid, edge));
     return true;
 }

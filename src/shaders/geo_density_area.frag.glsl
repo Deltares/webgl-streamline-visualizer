@@ -3,7 +3,9 @@
 precision highp float;
 precision highp int;
 #include is_missing_velocity;
+#ifndef MULTI_GRID_FIELD
 uniform highp sampler2D u_velocity_values;
+#endif
 #include sample_velocity;
 #include spawn_table;
 uniform VelocityGrid u_velocity_grid;

@@ -99,30 +99,16 @@ export class ShaderProgram {
     }
 
     const linkPromise = (async () => {
-      // Make sure our shaders are compiled.
-      this.vertexShader.compile()
-      this.fragmentShader.compile()
-
-      // Request program to link in a background thread, then wait for it to
-      // complete asynchronously.
-      this.gl.linkProgram(this.program)
+      this.beginLink()
       try {
         await this.waitForLinking()
         if (this.isDestroyed) {
           throw new Error('Shader program was destroyed while linking.')
         }
-        if (this.gl.isContextLost()) {
-          throw new Error('WebGL context was lost while linking shader program.')
-        }
-        this.checkLinkStatus()
+        this.finishLink()
       } finally {
         this.detachShaders()
       }
-
-      this.updateActiveAttributes()
-      this.updateActiveUniforms()
-
-      this.isLinked = true
     })()
 
     this.pendingLink = linkPromise
@@ -133,6 +119,46 @@ export class ShaderProgram {
         this.pendingLink = null
       }
     }
+  }
+
+  /**
+   * Synchronously compiles and links the shader program.
+   *
+   * Used for lazily instantiated small variants (such as planar time-blended
+   * shaders) that must be ready immediately before the next synchronous draw.
+   */
+  linkSync(): void {
+    if (this.isLinked) return
+    if (this.isDestroyed) {
+      throw new Error('Cannot link a destroyed shader program.')
+    }
+    if (!this.shadersAttached) {
+      throw new Error(
+        'Shader program cannot be re-linked after a failed link attempt.'
+      )
+    }
+    this.beginLink()
+    try {
+      this.finishLink()
+    } finally {
+      this.detachShaders()
+    }
+  }
+
+  private beginLink(): void {
+    this.vertexShader.compile()
+    this.fragmentShader.compile()
+    this.gl.linkProgram(this.program)
+  }
+
+  private finishLink(): void {
+    if (this.gl.isContextLost()) {
+      throw new Error('WebGL context was lost while linking shader program.')
+    }
+    this.checkLinkStatus()
+    this.updateActiveAttributes()
+    this.updateActiveUniforms()
+    this.isLinked = true
   }
 
   use(): void {

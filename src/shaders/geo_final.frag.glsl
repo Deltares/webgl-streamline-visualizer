@@ -12,7 +12,9 @@ uniform vec3 u_particle_color;
 uniform sampler2D u_particle_texture;
 uniform vec2 u_output_size;
 uniform sampler2D u_colormap_texture;
+#ifndef MULTI_GRID_FIELD
 uniform highp sampler2D u_velocity_values;
+#endif
 #define COARSE_FIELD
 uniform VelocityGrid u_velocity_grid;
 #include streamline_field;

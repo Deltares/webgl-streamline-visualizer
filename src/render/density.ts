@@ -8,6 +8,7 @@ import feedbackFragment from '../shaders/density_feedback.frag.glsl'
 import heatFragment from '../shaders/density_heat.frag.glsl'
 import { FragmentShader, VertexShader } from '../utils/shader'
 import type { FieldProgram } from '../utils/field-program'
+import { linkBlendedSync, withBlendedPlanar } from './planar-blend'
 import { ShaderProgram, bindTexture } from '../utils/shader-program'
 
 export function countProgram(
@@ -78,6 +79,8 @@ interface DensityTargets {
 /** Four additive byte counters per cell, partitioned by particle id. */
 export class DensityGrid {
   private readonly area: Pick<FieldProgram, 'get' | 'link' | 'destruct'>
+  private readonly createPlanarBlendedArea: (() => ShaderProgram) | null = null
+  private planarBlendedArea: ShaderProgram | null = null
   private readonly total: ShaderProgram
   private readonly feedback: ShaderProgram
   private readonly heat: ShaderProgram
@@ -113,6 +116,12 @@ export class DensityGrid {
         link: () => area.link(),
         destruct: () => area.destruct()
       }
+      this.createPlanarBlendedArea = () =>
+        new ShaderProgram(
+          gl,
+          new VertexShader(gl, fullscreen),
+          new FragmentShader(gl, withBlendedPlanar(areaFragment, true))
+        )
     }
     this.total = pass(totalFragment)
     this.feedback = pass(feedbackFragment)
@@ -123,7 +132,7 @@ export class DensityGrid {
   async initialise() {
     const programs = [this.total, this.feedback, this.heat, this.planar]
     const results = await Promise.allSettled([
-      this.area.link(false),
+      this.area.link(false, false),
       ...programs.map(p => p?.link() ?? Promise.resolve())
     ])
     const rejected = results.find(
@@ -136,13 +145,13 @@ export class DensityGrid {
   }
 
   /** Whether {@link update} can run for this kind of field. */
-  isReady(isMultiGrid: boolean): boolean {
-    return !!this.area.get(isMultiGrid)
+  isReady(isMultiGrid: boolean, isBlended = false): boolean {
+    return !!this.area.get(isMultiGrid, isBlended)
   }
 
-  /** Compiles the area program for multi-grid fields. */
-  prepareMultiGrid(): Promise<void> {
-    return this.area.link(true)
+  /** Compiles the area program for the requested field variant. */
+  prepareVariant(isMultiGrid: boolean, isBlended = false): Promise<void> {
+    return this.area.link(isMultiGrid, isBlended)
   }
 
   reset() {
@@ -219,12 +228,14 @@ export class DensityGrid {
     this.vao = null
     for (const p of [
       this.area,
+      this.planarBlendedArea,
       this.total,
       this.feedback,
       this.heat,
       this.planar
     ])
       p?.destruct()
+    this.planarBlendedArea = null
   }
   update(
     dt: number,
@@ -235,10 +246,20 @@ export class DensityGrid {
     count: ShaderProgram,
     setupArea: (p: ShaderProgram) => void,
     draw: () => void,
-    isMultiGrid = false
+    isMultiGrid = false,
+    isBlended = false
   ): boolean {
     if (w <= 0 || h <= 0) return false
-    const areaProgram = this.area.get(isMultiGrid)
+    let areaProgram: ShaderProgram | null
+    if (this.createPlanarBlendedArea && isBlended) {
+      this.planarBlendedArea = linkBlendedSync(
+        this.planarBlendedArea,
+        this.createPlanarBlendedArea
+      )
+      areaProgram = this.planarBlendedArea
+    } else {
+      areaProgram = this.area.get(isMultiGrid, isBlended)
+    }
     if (!areaProgram) return false
     this.elapsed += dt
     if (!this.fresh && this.elapsed < 1 / 30) return false

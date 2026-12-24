@@ -7,6 +7,7 @@ import type {
 } from 'maplibre-gl'
 
 import type { Colormap } from '../utils/colormap'
+import { clampVelocityBlend } from '../utils/field-program'
 import { StyleWatch } from '../utils/style-watch'
 import type { StreamlineVisualiserOptions } from '../visualiser'
 import {
@@ -80,6 +81,8 @@ export class GeographicStreamlineLayer implements CustomLayerInterface {
   private _visualiser: GeographicStreamlineVisualiser | null = null
   private initialisation: Promise<void> | null = null
   private field: StreamlineVelocityField | null = null
+  private fieldTo: StreamlineVelocityField | null = null
+  private velocityBlend = 0
 
   private previousMatrix: Float64Array | null = null
   private previousTransition = Number.NaN
@@ -189,9 +192,21 @@ export class GeographicStreamlineLayer implements CustomLayerInterface {
       if (!field) return
       try {
         this.checkTextureContext(field)
-        visualiser.setVelocityField(field, true)
+        if (this.fieldTo) {
+          this.checkTextureContext(this.fieldTo)
+          visualiser.setVelocityFields(
+            field,
+            this.fieldTo,
+            this.velocityBlend,
+            true
+          )
+        } else {
+          visualiser.setVelocityField(field, true)
+        }
       } catch (error) {
         this.field = null
+        this.fieldTo = null
+        this.velocityBlend = 0
         throw error
       }
       this.requestFrame()
@@ -213,7 +228,13 @@ export class GeographicStreamlineLayer implements CustomLayerInterface {
       this.overlay.destruct()
       this.overlay = null
       // A texture is lost together with the overlay's context.
-      if (this.field && 'texture' in this.field) this.field = null
+      const lostFrom = Boolean(this.field && 'texture' in this.field)
+      const lostTo = Boolean(this.fieldTo && 'texture' in this.fieldTo)
+      if (lostFrom) this.field = null
+      if (lostFrom || lostTo) {
+        this.fieldTo = null
+        this.velocityBlend = 0
+      }
     }
     this.gl = null
     this.camera = null
@@ -253,7 +274,58 @@ export class GeographicStreamlineLayer implements CustomLayerInterface {
       visualiser.setVelocityField(field, doResetParticles)
     }
     this.field = field
+    this.fieldTo = null
+    this.velocityBlend = 0
     if (visualiser?.isInitialised) this.requestFrame()
+  }
+
+  /**
+   * Sets two velocity fields and a blend factor in `[0, 1]` for GPU time
+   * interpolation. Call {@link setVelocityBlend} to scrub between them without
+   * re-uploading textures.
+   *
+   * Curvilinear and nested field pairs must have the same number of slots and
+   * share the same {@link CurvilinearGrid} instance for every curvilinear slot.
+   *
+   * @throws {RangeError} if `blend` is not finite.
+   */
+  setVelocityFields(
+    from: StreamlineVelocityField,
+    to: StreamlineVelocityField,
+    blend: number,
+    doResetParticles: boolean = false
+  ): void {
+    const clamped = clampVelocityBlend(blend)
+    if (!isMultiGridField(from)) resolveVelocityFieldMetadata(from)
+    if (!isMultiGridField(to)) resolveVelocityFieldMetadata(to)
+    this.checkTextureContext(from)
+    this.checkTextureContext(to)
+    const visualiser = this._visualiser
+    if (visualiser?.isInitialised) {
+      visualiser.setVelocityFields(from, to, clamped, doResetParticles)
+    }
+    this.field = from
+    this.fieldTo = to
+    this.velocityBlend = clamped
+    if (visualiser?.isInitialised) this.requestFrame()
+  }
+
+  /**
+   * Updates only the GPU time-interpolation blend factor (`[0, 1]`) and
+   * requests a frame. Has no effect when only a single velocity field is
+   * active or when the clamped blend value is unchanged.
+   *
+   * @throws {RangeError} if `blend` is not finite.
+   */
+  setVelocityBlend(blend: number): void {
+    const clamped = clampVelocityBlend(blend)
+    if (!this.fieldTo || clamped === this.velocityBlend) return
+    this.velocityBlend = clamped
+    const visualiser = this._visualiser
+    if (visualiser?.isInitialised) {
+      visualiser.setVelocityBlend(clamped)
+      this.requestFrame()
+    }
   }
 
   setColorMap(colormap: Colormap): void {

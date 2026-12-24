@@ -159,7 +159,7 @@ export function createDomainMeshData(bounds: MercatorBounds, includeFlatQuad = f
   return { vertices, indices }
 }
 
-function unionOfBounds(a: MercatorBounds, b: MercatorBounds): MercatorBounds {
+export function unionOfBounds(a: MercatorBounds, b: MercatorBounds): MercatorBounds {
   // Longitudes may differ by whole turns; bring b to a's side of the earth.
   const shift = Math.round(0.5 * (a.west + a.east - b.west - b.east))
   const west = Math.min(a.west, b.west + shift)

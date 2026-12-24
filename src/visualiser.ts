@@ -18,6 +18,13 @@ import finalFragmentShaderSource from './shaders/final.frag.glsl'
 import velocityMaskFragmentShaderSource from './shaders/velocity_mask.frag.glsl'
 
 import { ShaderProgram, bindTexture } from './utils/shader-program'
+import {
+  bindPlanarBlendUniforms,
+  blendCoverageChanged,
+  clampVelocityBlend,
+  linkBlendedSync,
+  withBlendedPlanar
+} from './render/planar-blend'
 import { SpeedCurve } from './utils/speedcurve'
 import {
   StreamlineStyle,
@@ -117,6 +124,7 @@ export class StreamlineVisualiser {
   private isDestroyed = false
   private perimeterTree: PerimeterTree | null = null
   private perimeterProgram: ShaderProgram | null = null
+  private blendedPerimeterProgram: ShaderProgram | null = null
   private isPerimeterTreeStale = true
   private speedCurve: SpeedCurve | null = null
   private _options: StreamlineVisualiserOptions
@@ -131,8 +139,12 @@ export class StreamlineVisualiser {
   private trail = { width: 1, height: 1 }
   private trailTexture: WebGLTexture | null
   private velocityImage: PlanarVelocityEncoding | null
+  private velocityImageTo: PlanarVelocityEncoding | null = null
   private velocityMask: VelocityMask | null = null
   private velocityTexture: WebGLTexture | null
+  private velocityTextureTo: WebGLTexture | null = null
+  private maskSources: [VelocityImage | null, VelocityImage | null] = [null, null]
+  private _velocityBlend = 0
   private colorMap: Colormap | null
   private dtMin: number
 
@@ -187,6 +199,11 @@ export class StreamlineVisualiser {
     return this._numParticles
   }
 
+  /** Current time-interpolation blend factor in `[0, 1]`. */
+  get velocityBlend(): number {
+    return this._velocityBlend
+  }
+
   private get isDensityEnabled(): boolean {
     return Boolean(this._options.adaptiveDensity || this._options.densityHeatmap)
   }
@@ -195,11 +212,7 @@ export class StreamlineVisualiser {
     this.colorMap = colormap
     const density = this.isDensityEnabled ? new DensityGrid(this.gl) : null
     const perimeterTree = new PerimeterTree(this.gl, 1)
-    const perimeterProgram = new ShaderProgram(
-      this.gl,
-      new VertexShader(this.gl, fullscreenVertexShaderSource),
-      new FragmentShader(this.gl, planarPerimeterFragmentShaderSource)
-    )
+    const perimeterProgram = this.createPerimeterProgram(false)
 
     const [
       densityResult,
@@ -275,7 +288,8 @@ export class StreamlineVisualiser {
       this.height,
       this._numParticles,
       this._options.maxAge,
-      speedCurve
+      speedCurve,
+      () => this.createUpdateParticlesProgram(true)
     )
 
     this.particleRenderer = new ParticleRenderer(programRenderParticles, {
@@ -294,7 +308,8 @@ export class StreamlineVisualiser {
       programRenderFinal,
       this._options.style,
       colormap,
-      this._options.particleOverlayOpacity
+      this._options.particleOverlayOpacity,
+      () => this.createRenderFinalProgram(true)
     )
 
     this.finalRenderer.boundaryOverlay = !!this._options.boundaryOverlay
@@ -340,6 +355,8 @@ export class StreamlineVisualiser {
     this.perimeterTree = null
     this.perimeterProgram?.destruct()
     this.perimeterProgram = null
+    this.blendedPerimeterProgram?.destruct()
+    this.blendedPerimeterProgram = null
     this.isPerimeterTreeStale = true
     if (this.fadeRenderer) this.fadeRenderer.destruct()
     if (this.particlePropagator) this.particlePropagator.destruct()
@@ -350,6 +367,9 @@ export class StreamlineVisualiser {
     if (this.finalRenderer) this.finalRenderer.destruct()
     this.gl.deleteTexture(this.trailTexture)
     this.velocityMask?.destruct()
+    this.maskSources = [null, null]
+    this.velocityImageTo = null
+    this.velocityTextureTo = null
   }
 
   setScaling(scaling: BoundingBoxScaling): void {
@@ -432,6 +452,63 @@ export class StreamlineVisualiser {
   }
 
   /**
+   * Sets two velocity images and a blend factor in `[0, 1]` for GPU time
+   * interpolation. Use {@link setVelocityBlend} to scrub between them without
+   * re-uploading textures or resetting particles.
+   *
+   * @throws {RangeError} if `blend` is not finite.
+   */
+  setVelocityImages(
+    from: VelocityImage,
+    to: VelocityImage,
+    blend: number,
+    doResetParticles: boolean
+  ): void {
+    if (!this.canUpdateVelocity()) return
+    const clamped = clampVelocityBlend(blend)
+    checkVelocityImage(from)
+    checkVelocityImage(to)
+    const [textureFrom, textureTo] = this.uploadMaskPair(from, to)
+    this.applyVelocityState(from, textureFrom, to, textureTo, clamped, doResetParticles)
+  }
+
+  private uploadMaskPair(
+    from: VelocityImage,
+    to: VelocityImage
+  ): [WebGLTexture, WebGLTexture] {
+    const mask = this.velocityMask!
+    if (from === to) {
+      const [s0, s1] = this.maskSources
+      if (from === s1 && mask.textureOf(1)) {
+        mask.swap()
+        this.maskSources = [s1, s0]
+      }
+      const existing = from === this.maskSources[0] ? mask.textureOf(0) : null
+      const texture = existing ?? mask.update(from, 0)
+      mask.release(1)
+      this.maskSources = [from, null]
+      return [texture, texture]
+    }
+    let [s0, s1] = this.maskSources
+    if ((from === s1 && mask.textureOf(1)) || (to === s0 && mask.textureOf(0))) {
+      mask.swap()
+      ;[s0, s1] = [s1, s0]
+      this.maskSources = [s0, s1]
+    }
+    let t0 = from === s0 ? mask.textureOf(0) : null
+    if (!t0) {
+      t0 = mask.update(from, 0)
+      this.maskSources = [from, this.maskSources[1]]
+    }
+    let t1 = to === s1 ? mask.textureOf(1) : null
+    if (!t1) {
+      t1 = mask.update(to, 1)
+      this.maskSources = [this.maskSources[0], to]
+    }
+    return [t0, t1]
+  }
+
+  /**
    * Use a caller-owned TEXTURE_2D from this context, with the same row order
    * as VelocityImage. Use LINEAR filtering and CLAMP_TO_EDGE on both axes.
    * Store normalized U/V in R/G, with alpha 1 for valid pixels and transparent
@@ -444,10 +521,73 @@ export class StreamlineVisualiser {
     encoding: PlanarVelocityEncoding,
     doResetParticles: boolean
   ): void {
+    this.assertLiveTexture(texture)
+    this.updateVelocityImage({ texture, encoding }, doResetParticles)
+  }
+
+  /**
+   * Sets a pair of caller-owned planar velocity textures and a blend factor in
+   * `[0, 1]` for GPU time interpolation without texture uploads. Both textures
+   * must follow the {@link setVelocityTexture} format and lifetime contract.
+   *
+   * @throws {RangeError} if `blend` is not finite.
+   */
+  setVelocityTextures(
+    fromTexture: WebGLTexture,
+    fromEncoding: PlanarVelocityEncoding,
+    toTexture: WebGLTexture,
+    toEncoding: PlanarVelocityEncoding,
+    blend: number,
+    doResetParticles: boolean
+  ): void {
+    if (!this.canUpdateVelocity()) return
+    const clamped = clampVelocityBlend(blend)
+    this.assertLiveTexture(fromTexture)
+    this.assertLiveTexture(toTexture)
+    this.velocityMask!.release()
+    this.maskSources = [null, null]
+    this.applyVelocityState(
+      fromEncoding,
+      fromTexture,
+      toEncoding,
+      toTexture,
+      clamped,
+      doResetParticles
+    )
+  }
+
+  private assertLiveTexture(texture: WebGLTexture): void {
     if (!this.gl.isTexture(texture)) {
       throw new Error('Expected a live texture from this WebGL context.')
     }
-    this.updateVelocityImage({ texture, encoding }, doResetParticles)
+  }
+
+  private canUpdateVelocity(): boolean {
+    if (this.isDestroyed) return false
+    if (!this.particlePropagator || !this.finalRenderer || !this.velocityMask) {
+      throw new Error('Cannot set velocity image for uninitialised visualiser.')
+    }
+    return true
+  }
+
+  /**
+   * Updates only the GPU time-interpolation blend factor (`[0, 1]`), without
+   * uploading textures or resetting particles. Has no effect when only a
+   * single velocity field is active.
+   *
+   * @throws {RangeError} if `blend` is not finite.
+   */
+  setVelocityBlend(blend: number): void {
+    const clamped = clampVelocityBlend(blend)
+    if (!this.velocityTextureTo || clamped === this._velocityBlend) return
+    const prev = this._velocityBlend
+    this._velocityBlend = clamped
+    this.particlePropagator?.setVelocityBlend(clamped)
+    this.finalRenderer?.setVelocityBlend(clamped)
+    this.isPerimeterTreeStale = true
+    if (blendCoverageChanged(prev, clamped)) {
+      this.density?.reset()
+    }
   }
 
   async updateOptions(options: Partial<StreamlineVisualiserOptions>) {
@@ -656,13 +796,20 @@ export class StreamlineVisualiser {
   }
 
   private updateDensity(dt: number, particleData: WebGLBuffer): void {
-    const { velocityImage: image, velocityTexture, gl } = this
+    const {
+      velocityImage: image,
+      velocityTexture,
+      velocityImageTo: imageTo,
+      velocityTextureTo,
+      gl
+    } = this
     if (
       (this._options.adaptiveDensity || this._options.densityHeatmap) &&
       image &&
       velocityTexture &&
       this.density?.planar
     ) {
+      const isBlended = Boolean(imageTo && velocityTextureTo)
       this.density.update(
         dt,
         this.width,
@@ -679,8 +826,19 @@ export class StreamlineVisualiser {
             image.uOffset,
             image.vOffset
           )
+          if (isBlended && imageTo && velocityTextureTo) {
+            bindPlanarBlendUniforms(
+              p,
+              1,
+              velocityTextureTo,
+              imageTo,
+              this._velocityBlend
+            )
+          }
         },
-        () => gl.drawArrays(gl.POINTS, 0, this._numParticles)
+        () => gl.drawArrays(gl.POINTS, 0, this._numParticles),
+        false,
+        isBlended
       )
       if (this._options.densityHeatmap)
         this.density.overlay(this.width, this.height, this.scaling)
@@ -707,26 +865,54 @@ export class StreamlineVisualiser {
       this.density?.overlay(this.width, this.height, this.scaling)
   }
 
+  private createUpdateParticlesProgram(blended: boolean): ShaderProgram {
+    return new ShaderProgram(
+      this.gl,
+      new VertexShader(
+        this.gl,
+        withBlendedPlanar(particleVertexShaderSource, blended)
+      ),
+      new FragmentShader(this.gl, placeholderFragmentShaderSource),
+      ['v_new_particle_data', 'v_new_particle_age', 'v_new_particle_segment'],
+      { a_particle_data: 0, a_particle_age: 1 }
+    )
+  }
+
+  private createRenderFinalProgram(blended: boolean): ShaderProgram {
+    return new ShaderProgram(
+      this.gl,
+      new VertexShader(this.gl, finalVertexShaderSource),
+      new FragmentShader(
+        this.gl,
+        withBlendedPlanar(finalFragmentShaderSource, blended)
+      ),
+      undefined,
+      { a_position: 0, a_tex_coord: 1 }
+    )
+  }
+
+  private createPerimeterProgram(blended: boolean): ShaderProgram {
+    return new ShaderProgram(
+      this.gl,
+      new VertexShader(this.gl, fullscreenVertexShaderSource),
+      new FragmentShader(
+        this.gl,
+        withBlendedPlanar(planarPerimeterFragmentShaderSource, blended)
+      )
+    )
+  }
+
   private async compileShaderPrograms(): Promise<
     [ShaderProgram, ShaderProgram, ShaderProgram, ShaderProgram, ShaderProgram]
   > {
     // Create vertex shaders.
-    const particleVertexShader = new VertexShader(
-      this.gl,
-      particleVertexShaderSource
-    )
     const renderVertexShader = new VertexShader(
       this.gl,
       renderVertexShaderSource
     )
     const fadeVertexShader = new VertexShader(this.gl, fadeVertexShaderSource)
-    const finalVertexShader = new VertexShader(this.gl, finalVertexShaderSource)
 
     // Create fragment shaders.
-    const placeholderFragmentShader = new FragmentShader(
-      this.gl,
-      placeholderFragmentShaderSource
-    )
     const renderFragmentShader = new FragmentShader(
       this.gl,
       renderFragmentShaderSource
@@ -735,18 +921,9 @@ export class StreamlineVisualiser {
       this.gl,
       fadeFragmentShaderSource
     )
-    const finalFragmentShader = new FragmentShader(
-      this.gl,
-      finalFragmentShaderSource
-    )
 
     // Create shader programs.
-    const programUpdateParticles = new ShaderProgram(
-      this.gl,
-      particleVertexShader,
-      placeholderFragmentShader,
-      ['v_new_particle_data', 'v_new_particle_age', 'v_new_particle_segment']
-    )
+    const programUpdateParticles = this.createUpdateParticlesProgram(false)
     const programRenderParticles = new ShaderProgram(
       this.gl,
       renderVertexShader,
@@ -757,11 +934,7 @@ export class StreamlineVisualiser {
       fadeVertexShader,
       fadeFragmentShader
     )
-    const programRenderFinal = new ShaderProgram(
-      this.gl,
-      finalVertexShader,
-      finalFragmentShader
-    )
+    const programRenderFinal = this.createRenderFinalProgram(false)
     const programVelocityMask = new ShaderProgram(
       this.gl,
       new VertexShader(this.gl, fullscreenVertexShaderSource),
@@ -798,7 +971,11 @@ export class StreamlineVisualiser {
         'Cannot compute minimum time step if velocity image was not set.'
       )
     }
-    const maxSpeed = Math.hypot(...maxVelocity(this.velocityImage))
+    const maxSpeedFrom = Math.hypot(...maxVelocity(this.velocityImage))
+    const maxSpeedTo = this.velocityImageTo
+      ? Math.hypot(...maxVelocity(this.velocityImageTo))
+      : 0
+    const maxSpeed = Math.max(maxSpeedFrom, maxSpeedTo)
     // Nothing moves, even if the speed curve ignores the magnitude.
     if (maxSpeed === 0) return Infinity
     return this.speedCurve.minimumTimeStep(
@@ -847,33 +1024,80 @@ export class StreamlineVisualiser {
     doResetParticles: boolean
   ): void {
     // A late response must not touch a context that may still be in use.
-    if (this.isDestroyed) return
-    if (!this.particlePropagator || !this.finalRenderer || !this.velocityMask) {
-      throw new Error('Cannot set velocity image for uninitialised visualiser.')
-    }
+    if (!this.canUpdateVelocity()) return
     const external = 'texture' in source
     const velocityImage = external ? source.encoding : source
-    const texture = external ? source.texture : this.velocityMask.update(source)
+    const texture = external ? source.texture : this.velocityMask!.update(source, 0)
+    if (external) {
+      this.velocityMask!.release()
+      this.maskSources = [null, null]
+    } else {
+      this.velocityMask!.release(1)
+      this.maskSources = [source, null]
+    }
+    this.applyVelocityState(velocityImage, texture, null, null, 0, doResetParticles)
+  }
+
+  private applyVelocityState(
+    fromImage: PlanarVelocityEncoding,
+    fromTexture: WebGLTexture,
+    toImage: PlanarVelocityEncoding | null,
+    toTexture: WebGLTexture | null,
+    blend: number,
+    doResetParticles: boolean
+  ): void {
+    if (toImage && toTexture) {
+      this.particlePropagator!.prepareBlended()
+      this.finalRenderer!.prepareBlended()
+    }
     if (doResetParticles) this.resetParticles()
-    if (external) this.velocityMask.release()
-    this.velocityTexture = texture
-    this.velocityImage = velocityImage
+    this.velocityImage = fromImage
+    this.velocityTexture = fromTexture
+    this.velocityImageTo = toImage
+    this.velocityTextureTo = toTexture
+    this._velocityBlend = blend
     this.density?.reset()
     this.isPerimeterTreeStale = true
-    this.particlePropagator.setVelocityImage(
-      velocityImage,
-      this.velocityTexture
-    )
-    this.finalRenderer.setVelocityImage(velocityImage, this.velocityTexture)
+    if (toImage && toTexture) {
+      this.particlePropagator!.setVelocityImages(
+        fromImage,
+        fromTexture,
+        toImage,
+        toTexture,
+        blend
+      )
+      this.finalRenderer!.setVelocityImages(
+        fromImage,
+        fromTexture,
+        toImage,
+        toTexture,
+        blend
+      )
+    } else {
+      this.particlePropagator!.setVelocityImage(fromImage, fromTexture)
+      this.finalRenderer!.setVelocityImage(fromImage, fromTexture)
+    }
     this.dtMin = this.computeMinimumTimeStep()
+  }
+
+  private getPerimeterProgram(blended: boolean): ShaderProgram | null {
+    if (!blended) return this.perimeterProgram
+    this.blendedPerimeterProgram = linkBlendedSync(
+      this.blendedPerimeterProgram,
+      () => this.createPerimeterProgram(true)
+    )
+    return this.blendedPerimeterProgram
   }
 
   private updatePerimeterTree(): void {
     const perimeterTree = this.perimeterTree
-    const program = this.perimeterProgram
     const velocityImage = this.velocityImage
     const velocityTexture = this.velocityTexture
+    const velocityImageTo = this.velocityImageTo
+    const velocityTextureTo = this.velocityTextureTo
     const speedCurve = this.speedCurve
+    const isBlended = Boolean(velocityImageTo && velocityTextureTo)
+    const program = this.getPerimeterProgram(isBlended)
     if (
       !perimeterTree ||
       !program ||
@@ -889,6 +1113,15 @@ export class StreamlineVisualiser {
     perimeterTree.updateRow(0, () => {
       program.use()
       bindTexture(program, 'u_velocity_texture', 0, velocityTexture)
+      if (isBlended && velocityImageTo && velocityTextureTo) {
+        bindPlanarBlendUniforms(
+          program,
+          1,
+          velocityTextureTo,
+          velocityImageTo,
+          this._velocityBlend
+        )
+      }
       gl.uniform1f(
         program.getUniformLocation('u_aspect_ratio'),
         this.height / this.width
@@ -926,4 +1159,8 @@ export class StreamlineVisualiser {
       colormap.end
     )
   }
+}
+
+function checkVelocityImage(image: VelocityImage): 3 | 4 {
+  return image.numChannels
 }

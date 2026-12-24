@@ -11,7 +11,9 @@ precision highp int;
 #include density;
 #include boundary;
 
+#ifndef MULTI_GRID_FIELD
 uniform highp sampler2D u_velocity_values;
+#endif
 uniform VelocityGrid u_velocity_grid;
 #include streamline_field;
 #include grid_box;
@@ -68,9 +70,10 @@ bool is_visible(vec2 position) {
 }
 
 bool outside_box(vec2 p) {
-    vec2 cell = velocity_grid_position(u_velocity_grid, p) + 0.5;
-    return (!u_velocity_grid.wraps && cell.x >= float(u_velocity_grid.size.x)) ||
-        cell.y < 0.0 || cell.y >= float(u_velocity_grid.size.y);
+    VelocityGrid grid = active_box_grid();
+    vec2 cell = velocity_grid_position(grid, p) + 0.5;
+    return (!grid.wraps && cell.x >= float(grid.size.x)) ||
+        cell.y < 0.0 || cell.y >= float(grid.size.y);
 }
 
 // Local screen area per unit sphere area without transposing u_spawn_matrix.
@@ -93,20 +96,21 @@ float projected_area_scale(vec2 p) {
 #include viewport_helpers;
 
 float compute_inflow_weight(int side, float t) {
-    if (side < 2 && u_velocity_grid.wraps) return 0.0;
+    VelocityGrid grid = active_box_grid();
+    if (side < 2 && grid.wraps) return 0.0;
     vec2 uv = edge_point(side, t);
-    vec2 p = box_lonlat(u_velocity_grid, uv);
+    vec2 p = box_lonlat(grid, uv);
     if (abs(p.y) > MAX_MERCATOR_LATITUDE) return 0.0;
-    vec2 v = apply_speed_curve(box_velocity(u_velocity_values, u_velocity_grid, uv));
+    vec2 v = apply_speed_curve(box_velocity(grid, uv));
     if (v == vec2(0.0)) return 0.0;
     float flux = dot(v, inward_normal(side));
     if (flux <= 0.0) return 0.0;
 
     vec2 rate = lonlat_rate(p, v * u_metres_per_clip_unit);
-    vec2 cell_rad = u_velocity_grid.crs == VELOCITY_CRS_MERCATOR
-        ? abs(u_velocity_grid.spacing) / MERCATOR_RADIUS
-        : radians(abs(u_velocity_grid.spacing));
-    float lat_rad = u_velocity_grid.crs == VELOCITY_CRS_MERCATOR
+    vec2 cell_rad = grid.crs == VELOCITY_CRS_MERCATOR
+        ? abs(grid.spacing) / MERCATOR_RADIUS
+        : radians(abs(grid.spacing));
+    float lat_rad = grid.crs == VELOCITY_CRS_MERCATOR
         ? cell_rad.y * cos(p.y)
         : cell_rad.y;
     float cell_limit = 0.25 * min(
@@ -121,8 +125,8 @@ float compute_inflow_weight(int side, float t) {
         return 0.0;
     }
 
-    vec2 span = abs(u_velocity_grid.spacing) * vec2(u_velocity_grid.size);
-    if (u_velocity_grid.crs == VELOCITY_CRS_MERCATOR) span *= cos(p.y) / MERCATOR_RADIUS;
+    vec2 span = abs(grid.spacing) * vec2(grid.size);
+    if (grid.crs == VELOCITY_CRS_MERCATOR) span *= cos(p.y) / MERCATOR_RADIUS;
     else span = radians(span) * vec2(cos(p.y), 1.0);
     float w = flux * (side < 2 ? span.y : span.x) * projected_area_scale(probe);
     return (w > 0.0 && !isnan(w) && !isinf(w)) ? w : 0.0;

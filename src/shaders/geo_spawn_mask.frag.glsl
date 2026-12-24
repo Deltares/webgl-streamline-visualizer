@@ -6,7 +6,9 @@ precision highp int;
 #include sample_velocity;
 #include spawn_table;
 
+#ifndef MULTI_GRID_FIELD
 uniform highp sampler2D u_velocity_values;
+#endif
 uniform VelocityGrid u_velocity_grid;
 #include streamline_field;
 uniform highp sampler2D u_spawn_table;
